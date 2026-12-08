@@ -101,6 +101,13 @@ Open PowerShell **as Administrator** on the new laptop and paste:
 irm https://raw.githubusercontent.com/xegio/genesis/main/dist/genesis.ps1 | iex
 ```
 
+**From Linux instead** (your current Genesis laptop making the next one, any Ubuntu box, or the Genesis
+live session cloning its own stick, Tails-style):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xegio/genesis/main/install.sh | bash
+```
+
 > ⚠️ **It wipes the laptop's SSD** (after you type `ERASE`), and the Windows answer file in here wipes
 > disk 0 of whatever it boots on. It's meant only for the Windows VM it builds.
 
@@ -129,6 +136,7 @@ Run it again at any point and it resumes where it stopped. To start over from a 
 
 ## Layout
 - `dist/genesis.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/genesis.ps1`, so the stick gets the exact kit that version shipped with)
+- `install.sh`, `scripts/make-stick.sh` – the same stick builder for Linux (also clones a Genesis stick)
 - `windows/test-vm.ps1` – practice run in VirtualBox. Remove it afterwards with
   `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1))) -Remove`
 - `scripts/genesis.sh` – everything else (live session, then installed Ubuntu)
