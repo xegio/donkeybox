@@ -5,7 +5,7 @@
     - Your laptop's real MSDM table (Windows key) is put into the VM's firmware, so Genesis finds it
       exactly like on the real machine. The file stays in %LOCALAPPDATA%\Genesis\test, never in the repo.
     - Lenovo SMBIOS identity copied from this PC.
-    - 4 TB NVMe disk that only uses the space actually written (sparse VDI).
+    - 4 TB NVMe disk that only uses the space actually written (sparse VDI): expect 150-250 GB on your drive.
     - Nested virtualization on, so Genesis can build its Windows and macOS VMs inside.
     - Boots your real Genesis stick (raw USB passthrough).
     - Writes a genesis.conf to the stick with test-friendly settings (smaller VMs, one small model).
@@ -35,6 +35,8 @@ if (-not (Test-Path $VBox)) {
     throw 'VirtualBox is not installed. Install it with:  winget install Oracle.VirtualBox   then run this again.'
 }
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+$free = (Get-PSDrive ($Dir.Substring(0,1))).Free
+if ($free -lt 250GB) { throw ("Only {0:N0} GB free on {1}: the practice run needs about 150-250 GB. Free some space first." -f ($free/1GB), $Dir.Substring(0,2)) }
 
 if ($Remove) {
     & $VBox controlvm $Name poweroff 2>$null | Out-Null
