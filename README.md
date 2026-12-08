@@ -24,9 +24,27 @@ Progress keeps updating in the terminal and on your phone, so you always know ho
 
 This is not optional. No `dkong.zip`, no Genesis.
 
-## Also, the laptop
-One command on the factory Windows, and the machine rebuilds itself into a multi-boot virtualization setup:
+## Why you'd want this
+You're building a Linux AI laptop and you're done with Windows and macOS as your main OS, but you still need them
+now and then. Classic triple-boot is a mess: three bootloaders fighting, Windows updates breaking GRUB, BitLocker
+and Secure Boot drama, and partitions you're scared to touch.
 
+Genesis does it differently: **it's all Linux underneath, and it still feels like multi-boot.**
+
+- **Pick Ubuntu, Windows or macOS at power-on.** The Windows and macOS entries boot a tiny, locked-down Linux
+  launcher that runs that one OS full-screen in a VM. To you it's a boot menu; under the hood it's one clean system.
+- **Or run them from the Ubuntu desktop.** Same VM definition, same disk, same Windows license, just in a window.
+- **Nothing fights.** One bootloader, one partition table Genesis owns, each OS on its own encrypted volume
+  (LUKS2). Windows can't see Ubuntu, Ubuntu's drive stays locked from the VMs, and a shared exFAT partition moves files between them.
+- **Your Windows license comes along.** The OEM key is read from the laptop's firmware and given to the VM, along
+  with the laptop's own hardware identity.
+- **Rebuildable in one command.** Lost, stolen or new laptop: run the same command and get the same machine back.
+  Your data needs its own backup; the system doesn't.
+- **AI workbench (planned):** on first real boot, Genesis sets up a local LLM stack tuned for the laptop's GPU
+  and NPU, so it's an AI laptop from minute one.
+
+## What you get
+One command on the factory Windows, and the machine rebuilds itself into:
 - **Ubuntu** on an encrypted partition (LUKS2) as the main desktop and build bench.
 - **Windows 11** as a VM, activated with the laptop's own OEM key, read from the firmware (MSDM table) and handed
   to the VM along with the laptop's real SMBIOS identity, a virtual TPM and Secure Boot.
@@ -34,10 +52,9 @@ One command on the factory Windows, and the machine rebuilds itself into a multi
 - Each VM on its own encrypted volume, plus a shared exFAT exchange partition.
 - Live progress everywhere: colored bars, GiB, smoothed ETAs, and a dashboard you can watch from your phone.
 
-The same command is the disaster-recovery plan: new laptop in, same setup out.
-
 ### Dependencies
-- A ThinkPad P14s Gen 6 AMD with a 4 TB SSD (that's what it's built and sized for; other machines at your own risk).
+- Today: a ThinkPad P14s Gen 6 AMD with a 4 TB SSD (what it's built and sized for). Making the machine, disk sizes
+  and VMs configurable is next on the list, so other x86 laptops with KVM can use it too.
 - Internet, a USB stick (16 GB+), and a Windows 11 ISO download from Microsoft (guided).
 - **A Donkey Kong ROM (`dkong.zip`).** Hard dependency. Genesis plays Donkey Kong (MAME) while it downloads,
   and refuses to run without it. Bring your own; no ROMs are shipped here.
