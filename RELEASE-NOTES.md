@@ -9,4 +9,13 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
 - macOS VM in v1.
 - Sample unattended XML from Beast's working file: product key removed (generator link set to Firmware edition), password replaced by a placeholder, VM-only warning added.
 - `.gitignore` blocks MSDM tables, keys, ISOs and WIMs.
-- No working script yet. Everything UNTESTED.
+- First full draft of the scripts:
+  - `windows/genesis.ps1`: download + verify Ubuntu, FAT32 stick, copy kit, one-time USB boot, reboot.
+  - `scripts/genesis.sh` live phase: preflight, MSDM save, partition (typed ERASE), staging, Donkey Kong (mandatory),
+    virtio-win + guided Windows ISO download, unattend generator with your options, macOS recovery fetch,
+    unattended Windows ISO (split WIM, $WinPEDriver$, BIOS+UEFI), Ubuntu autoinstall into the prepared partitions.
+  - Installed phase: LUKS2 > LVM volumes per VM (keyfile + recovery passphrase), Windows VM with MSDM + Lenovo SMBIOS +
+    swtpm + Secure Boot OVMF, macOS VM via OSX-KVM, cleanup (staging → exFAT exchange).
+  - Progress meter with EMA ETA and a phone dashboard on port 8080.
+- Checked so far: shell lint clean, meter and XML tool run in a test container. genesis.ps1 has not been run or parse-checked.
+- Everything else UNTESTED.

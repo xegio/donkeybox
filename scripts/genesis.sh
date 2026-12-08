@@ -1,5 +1,437 @@
 #!/usr/bin/env bash
-# Genesis bootstrap – placeholder. See docs/PLAN.md. UNTESTED.
-set -euo pipefail
-echo "genesis: not implemented yet" >&2
-exit 1
+# Genesis: turns a blank ThinkPad P14s Gen 6 AMD (4 TB Crucial P310) into the multi-boot
+# virtualization setup. Run as root. Resumable: run it again and it continues where it stopped.
+#
+#   Ubuntu live session (from the Genesis stick):  sudo ./genesis/scripts/genesis.sh
+#   After the first boot of the installed Ubuntu:   it starts by itself (or: sudo genesis)
+#
+# STATUS: 0.1.0-alpha. NOTHING HERE HAS RUN ON THE REAL LAPTOP YET. Every phase is UNTESTED.
+set -Eeuo pipefail
+
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+REPO=$(dirname "$(dirname "$SELF")")          # .../genesis
+VERSION=$(cat "$REPO/VERSION" 2>/dev/null || echo unknown)
+export LOG_FILE=/var/log/genesis.log
+# shellcheck source=lib/ui.sh
+source "$REPO/scripts/lib/ui.sh"
+trap 'die "line $LINENO: $BASH_COMMAND"' ERR
+
+# ---------------- layout (GiB), from docs/launcher-vm-design ----------------
+SZ_ESP=1 SZ_BOOT=1 SZ_LAUNCHER=4 SZ_UBUNTU=1229 SZ_WIN=1024 SZ_MAC=512 SZ_STAGING=128
+# Partition numbers are fixed; everything is found by PARTLABEL afterwards.
+P_ESP=1 P_BOOT=2 P_LA=3 P_LB=4 P_UBUNTU=5 P_WIN=6 P_MAC=7 P_STAGING=8
+STAGING=/mnt/staging
+STATE_DIR=$STAGING/genesis
+STATE=$STATE_DIR/state
+LIVE_USER=${SUDO_USER:-ubuntu}
+ROMS=$REPO/roms                          # on the stick: genesis/roms/dkong.zip (never committed)
+PRIVATE=$REPO/private                    # on the stick: MSDM copy (never committed)
+VIRTIO_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso
+WIN_URL=https://www.microsoft.com/software-download/windows11
+OSXKVM_URL=https://github.com/kholia/OSX-KVM
+
+bylabel() { echo "/dev/disk/by-partlabel/$1"; }
+done_phase() { [[ -f $STATE ]] && grep -qx "$1" "$STATE"; }
+mark() { echo "$1" >>"$STATE"; }
+phase() { # phase NAME "Title" function
+  if done_phase "$1"; then printf '%s✓ %s (already done)%s\n' "$C_DIM" "$2" "$C_0"; return; fi
+  banner "$2"; "$3"; mark "$1"
+}
+as_user() { # run a GUI program as the desktop user
+  local uid; uid=$(id -u "$LIVE_USER")
+  sudo -u "$LIVE_USER" env XDG_RUNTIME_DIR=/run/user/$uid WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0} \
+    DISPLAY=${DISPLAY:-:0} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus "$@"
+}
+is_live() { [[ -d /cdrom/casper || -d /run/live || $(findmnt -no FSTYPE /) == overlay ]]; }
+
+# ============================== LIVE SESSION ==============================
+
+pick_disk() {
+  local boot_dev; boot_dev=$(lsblk -no PKNAME "$(findmnt -no SOURCE /cdrom 2>/dev/null || echo /dev/null)" 2>/dev/null || true)
+  info "Disks found:"
+  lsblk -dno NAME,SIZE,MODEL,SERIAL,TRAN | grep -v '^loop' | sed 's/^/    /'
+  local guess; guess=$(lsblk -dnpo NAME,MODEL | awk '/P310/{print $1; exit}')
+  local d; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}
+  [[ -b $d ]] || die "$d is not a disk"
+  [[ $(basename "$d") != "$boot_dev" ]] || die "$d is the stick we booted from"
+  local size; size=$(lsblk -bdno SIZE "$d")
+  (( size > 3500 * 1024**3 )) || die "$d is $(human "$size"); Genesis expects the 4 TB drive"
+  TARGET=$d
+}
+
+p_preflight() {
+  [[ $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) == LENOVO ]] || warn "Not a Lenovo. Continuing anyway."
+  info "Model: $(cat /sys/class/dmi/id/product_version 2>/dev/null)  CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
+  grep -q AuthenticAMD /proc/cpuinfo || warn "Not an AMD CPU. This kit was written for the AMD P14s Gen 6."
+  [[ -e /dev/kvm ]] || warn "/dev/kvm missing: turn on SVM/virtualization in the BIOS before the VM phases."
+  curl -fsI --max-time 10 https://www.microsoft.com >/dev/null || die "No internet. Connect Wi-Fi and run again."
+  ok "Preflight passed"
+}
+
+p_msdm() {
+  local t=/sys/firmware/acpi/tables/MSDM
+  [[ -w $REPO ]] || mount -o remount,rw "$(findmnt -no TARGET -T "$REPO")" || warn "Stick is read-only; MSDM copy not saved." 
+  if [[ ! -r $t ]]; then warn "No MSDM table in firmware: Windows will need a key later."; return; fi
+  mkdir -p "$PRIVATE"; cp "$t" "$PRIVATE/msdm.bin"
+  ok "Saved firmware MSDM table to the stick (private/, never committed)"
+  secret "OEM Windows key (shown once, not logged): $(tail -c 29 "$t")"
+}
+
+p_partition() {
+  pick_disk
+  printf '\n%sThis ERASES EVERYTHING on %s (%s %s).%s\n' "$C_BOLD$C_R" "$TARGET" \
+    "$(lsblk -dno MODEL "$TARGET")" "$(lsblk -dno SERIAL "$TARGET")" "$C_0"
+  ask_exact "Last chance." ERASE || die "Stopped. Nothing was changed."
+  wipefs -a "$TARGET" >>"$LOG_FILE"
+  sfdisk --wipe always --wipe-partitions always "$TARGET" >>"$LOG_FILE" <<EOF
+label: gpt
+size=${SZ_ESP}GiB,      type=U, name=genesis-esp
+size=${SZ_BOOT}GiB,     type=L, name=genesis-boot
+size=${SZ_LAUNCHER}GiB, type=L, name=genesis-launcher-a
+size=${SZ_LAUNCHER}GiB, type=L, name=genesis-launcher-b
+size=${SZ_UBUNTU}GiB,   type=L, name=genesis-ubuntu
+size=${SZ_WIN}GiB,      type=L, name=genesis-win
+size=${SZ_MAC}GiB,      type=L, name=genesis-mac
+size=${SZ_STAGING}GiB,  type=L, name=genesis-staging
+EOF
+  partprobe "$TARGET"; udevadm settle
+  mkfs.ext4 -q -F -L GENESIS-STAGE "$(bylabel genesis-staging)"
+  ok "Partitioned $TARGET (rest of the disk stays free for the exchange partition at the end)"
+  lsblk -o NAME,SIZE,PARTLABEL "$TARGET" | sed 's/^/    /'
+}
+
+mount_staging() {
+  mkdir -p "$STAGING"
+  mountpoint -q "$STAGING" || mount "$(bylabel genesis-staging)" "$STAGING"
+  mkdir -p "$STATE_DIR" "$STAGING/downloads"
+  touch "$STATE"
+  # Move the log onto the SSD so it survives the reboot.
+  [[ -f $STATE_DIR/genesis.log ]] || cp -f "$LOG_FILE" "$STATE_DIR/genesis.log" 2>/dev/null || true
+  LOG_FILE=$STATE_DIR/genesis.log
+}
+
+p_deps_live() {
+  run_metered "Enable universe + apt update" 0 "echo 0" -- bash -c 'add-apt-repository -y universe && apt-get update'
+  run_metered "Install build tools + MAME" 0 \
+    "du -sb /var/cache/apt/archives | cut -f1" -- \
+    apt-get install -y wimtools xorriso curl python3 mame qemu-utils
+}
+
+p_donkey_kong() {
+  # Mandatory. Beast's orders.
+  while [[ ! -f $ROMS/dkong.zip ]]; do
+    warn "Donkey Kong is a mandatory install step. Put your ROM at $ROMS/dkong.zip on the stick."
+    ask_yes "Found it? (n = skip, and feel bad about it)" y || { warn "Skipped Donkey Kong. Shameful."; return; }
+  done
+  as_user mame dkong -rompath "$ROMS" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 &
+  ok "Donkey Kong is up. Play while the downloads run; progress stays here and on the dashboard."
+}
+
+download() { # download URL FILE LABEL
+  local url=$1 out=$2 label=$3 total
+  total=$(curl -fsIL "$url" | awk 'tolower($1)=="content-length:"{v=$2} END{gsub(/\r/,"",v); print v+0}')
+  if [[ -f $out ]] && (( $(stat -c %s "$out") == total && total > 0 )); then ok "$label already downloaded"; return; fi
+  run_metered "$label" "$total" "stat -c %s '$out' 2>/dev/null || echo 0" -- curl -fsSL -C - -o "$out" "$url"
+}
+
+p_downloads() {
+  download "$VIRTIO_URL" "$STAGING/downloads/virtio-win.iso" "virtio-win.iso"
+  # Windows ISO: Microsoft's links expire, so you click through it in Firefox.
+  # Downloads goes straight to the SSD (bind mount), never to RAM or the stick.
+  local dl; dl=$(eval echo "~$LIVE_USER")/Downloads
+  mkdir -p "$dl" "$STAGING/downloads/firefox"; chown "$LIVE_USER" "$STAGING/downloads/firefox"
+  mountpoint -q "$dl" || mount --bind "$STAGING/downloads/firefox" "$dl"
+  if ! ls "$dl"/Win11*.iso >/dev/null 2>&1; then
+    info "Opening Microsoft's Windows 11 page. Choose: Download Windows 11 Disk Image (ISO) for x64 devices → English (United States) → 64-bit Download."
+    as_user firefox "$WIN_URL" >>"$LOG_FILE" 2>&1 &
+    run_metered "Windows 11 ISO (in Firefox)" 0 \
+      "stat -c %s $dl/Win11*.iso* 2>/dev/null | sort -n | tail -1" -- \
+      bash -c "until ls $dl/Win11*.iso >/dev/null 2>&1 && ! ls $dl/*.part >/dev/null 2>&1; do sleep 3; done"
+  fi
+  WIN_ISO=$(ls -t "$dl"/Win11*.iso | head -1); ok "Windows ISO: $(basename "$WIN_ISO") $(human "$(stat -c %s "$WIN_ISO")")"
+  info "SHA256 (compare with Microsoft's list on the download page):"; sha256sum "$WIN_ISO" | tee -a "$LOG_FILE"
+
+  # Unattended XML: open the generator with your saved options so you can tweak them.
+  local url; url=$(sed -n 's/.*<!--\(https:\/\/schneegans\.de\/windows\/unattend-generator\/?[^<]*\)-->.*/\1/p' \
+    "$REPO/windows/autounattend.sample.xml" | head -1)
+  info "Opening the unattend generator with your options pre-selected (edition = Firmware, no key)."
+  info "Change anything you like, then Download the XML. Or just close it to use the sample."
+  as_user firefox "$url" >>"$LOG_FILE" 2>&1 &
+  read -r -p "Press Enter when done. " _
+}
+
+p_macos_fetch() {
+  local k=$STAGING/downloads/OSX-KVM
+  [[ -d $k/.git ]] || run_metered "Clone OSX-KVM" 0 "du -sb '$k' 2>/dev/null | cut -f1" -- git clone --depth 1 "$OSXKVM_URL" "$k"
+  local v; read -r -p "macOS version [tahoe = last Intel release; or sequoia]: " v; v=${v:-tahoe}
+  echo "$v" >"$STATE_DIR/macos-version"
+  # fetch-macOS-v2.py draws its own progress bar.
+  (cd "$k" && python3 fetch-macOS-v2.py -s "$v") | tee -a "$LOG_FILE"
+  local dmg; dmg=$(ls "$k"/com.apple.recovery.boot/*.dmg 2>/dev/null | head -1 || true)
+  [[ -n $dmg ]] || dmg=$(ls "$k"/*.dmg | head -1)
+  run_metered "Convert macOS recovery image" "$(stat -c %s "$dmg")" \
+    "stat -c %s '$STAGING/downloads/BaseSystem.img' 2>/dev/null || echo 0" -- \
+    qemu-img convert "$dmg" -O raw "$STAGING/downloads/BaseSystem.img"
+}
+
+p_winiso() {
+  local dl tree=$STAGING/build/win src=/mnt/genesis-winsrc vio=/mnt/genesis-virtio out=$STAGING/downloads/Win11_genesis_autounattend.iso
+  dl=$(eval echo "~$LIVE_USER")/Downloads
+  WIN_ISO=$(ls -t "$dl"/Win11*.iso | head -1)
+  rm -rf "$tree"; mkdir -p "$tree" "$src" "$vio"
+  mount -o loop,ro "$WIN_ISO" "$src"
+  run_metered "Copy Windows ISO contents" "$(du -sb "$src" | cut -f1)" "du -sb '$tree' | cut -f1" -- cp -a "$src/." "$tree/"
+  umount "$src"; chmod -R u+w "$tree"
+
+  local wim=$tree/sources/install.wim
+  if [[ -f $wim ]] && (( $(stat -c %s "$wim") > 4000 * 1024**2 )); then
+    run_metered "Split install.wim under 4 GB" "$(stat -c %s "$wim")" \
+      "cat '$tree'/sources/install*.swm 2>/dev/null | wc -c" -- \
+      wimlib-imagex split "$wim" "$tree/sources/install.swm" 3800
+    rm -f "$wim"
+  fi
+
+  mount -o loop,ro "$STAGING/downloads/virtio-win.iso" "$vio"
+  local d; for d in viostor vioscsi NetKVM; do
+    mkdir -p "$tree/\$WinPEDriver\$/$d"; cp -a "$vio/$d/w11/amd64/." "$tree/\$WinPEDriver\$/$d/"
+  done
+  umount "$vio"; ok "VirtIO disk + network drivers added to \$WinPEDriver\$"
+
+  # Newest XML you downloaded from the generator wins; otherwise the sample.
+  local xml; xml=$(ls -t "$dl"/autounattend*.xml 2>/dev/null | head -1 || true)
+  if [[ -n $xml ]]; then info "Using your XML: $(basename "$xml")"; else xml=$REPO/windows/autounattend.sample.xml; info "Using the sample XML"; fi
+  if grep -q '@@GENESIS_PASSWORD_B64@@' "$xml"; then
+    local pw; ask_secret pw "Windows account password"; export GENESIS_WIN_PASSWORD=$pw
+  fi
+  python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
+  unset GENESIS_WIN_PASSWORD
+
+  local efi=efi/microsoft/boot/efisys_noprompt.bin; [[ -f $tree/$efi ]] || efi=efi/microsoft/boot/efisys.bin
+  run_metered "Build unattended Windows ISO (BIOS + UEFI)" "$(du -sb "$tree" | cut -f1)" \
+    "stat -c %s '$out' 2>/dev/null || echo 0" -- \
+    xorriso -as mkisofs -iso-level 3 -J -joliet-long -R -V WIN11_GENESIS \
+      -b boot/etfsboot.com -no-emul-boot -boot-load-size 8 \
+      -eltorito-alt-boot -e "$efi" -no-emul-boot -o "$out" "$tree"
+  rm -rf "$tree"
+  ok "Built $(basename "$out") (VM ONLY: wipes the VM's disk 0)"
+}
+
+p_ubuntu_install() {
+  # Copy the kit onto the SSD so the installed system can pick it up after the reboot.
+  rm -rf "$STATE_DIR/repo"; mkdir -p "$STATE_DIR/repo"
+  tar -C "$REPO" --exclude=private --exclude=roms --exclude=.git -cf - . | tar -C "$STATE_DIR/repo" -xf -
+
+  local user pw pass hash disk
+  read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}
+  ask_secret pw "Ubuntu login password for $user"
+  ask_secret pass "Ubuntu disk encryption passphrase (LUKS, asked at every boot)"
+  hash=$(openssl passwd -6 -stdin <<<"$pw"); unset pw
+  disk=$(lsblk -no PKNAME "$(bylabel genesis-ubuntu)"); disk=/dev/$disk
+  psize() { lsblk -bno SIZE "$(bylabel "$1")"; }
+  local ai=$STAGING/autoinstall; mkdir -p "$ai"; chmod 700 "$ai"
+  local q=${pass//\'/\'\'}
+  cat >"$ai/autoinstall.yaml" <<EOF
+autoinstall:
+  version: 1
+  interactive-sections: []
+  locale: en_US.UTF-8
+  keyboard: {layout: us}
+  timezone: America/Denver
+  identity: {hostname: genesis, realname: '$user', username: '$user', password: '$hash'}
+  storage:
+    config:
+    - {type: disk, id: disk0, path: $disk, ptable: gpt, preserve: true}
+    - {type: partition, id: p1, device: disk0, number: $P_ESP, size: $(psize genesis-esp), preserve: true, flag: boot, grub_device: true}
+    - {type: partition, id: p2, device: disk0, number: $P_BOOT, size: $(psize genesis-boot), preserve: true}
+    - {type: partition, id: p3, device: disk0, number: $P_LA, size: $(psize genesis-launcher-a), preserve: true}
+    - {type: partition, id: p4, device: disk0, number: $P_LB, size: $(psize genesis-launcher-b), preserve: true}
+    - {type: partition, id: p5, device: disk0, number: $P_UBUNTU, size: $(psize genesis-ubuntu), preserve: true}
+    - {type: partition, id: p6, device: disk0, number: $P_WIN, size: $(psize genesis-win), preserve: true}
+    - {type: partition, id: p7, device: disk0, number: $P_MAC, size: $(psize genesis-mac), preserve: true}
+    - {type: partition, id: p8, device: disk0, number: $P_STAGING, size: $(psize genesis-staging), preserve: true}
+    - {type: format, id: f1, volume: p1, fstype: fat32}
+    - {type: format, id: f2, volume: p2, fstype: ext4}
+    - {type: dm_crypt, id: c5, volume: p5, key: '$q'}
+    - {type: format, id: f5, volume: c5, fstype: ext4}
+    - {type: mount, id: m5, device: f5, path: /}
+    - {type: mount, id: m2, device: f2, path: /boot}
+    - {type: mount, id: m1, device: f1, path: /boot/efi}
+  packages: [qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
+  late-commands:
+    - cp -a $STATE_DIR/repo /target/opt/genesis
+    - ln -sf /opt/genesis/scripts/genesis.sh /target/usr/local/sbin/genesis
+    - cp /target/opt/genesis/scripts/genesis-autostart.desktop /target/etc/xdg/autostart/genesis.desktop
+    - touch $STATE_DIR/ubuntu-installed
+EOF
+  unset q pass
+  chmod 600 "$ai/autoinstall.yaml"
+  ( cd "$ai" && exec python3 -m http.server 8081 --bind 127.0.0.1 >/dev/null 2>&1 ) & local srv=$!
+  info "Starting the Ubuntu installer. Pick:"
+  secret "   Automated installation  →  URL: http://127.0.0.1:8081/autoinstall.yaml"
+  info "It installs into the prepared partitions and never touches the VM or staging partitions."
+  if command -v ubuntu-desktop-bootstrap >/dev/null; then as_user ubuntu-desktop-bootstrap >>"$LOG_FILE" 2>&1 & disown
+  else info "Click 'Install Ubuntu' on the desktop."; fi
+  run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel genesis-ubuntu)" -- \
+    bash -c "until [[ -f $STATE_DIR/ubuntu-installed ]]; do sleep 3; done"
+  kill "$srv" 2>/dev/null || true
+  shred -u "$ai/autoinstall.yaml"; rmdir "$ai"
+  ok "Ubuntu installed. The installer file with your passphrase is shredded."
+}
+
+live_main() {
+  banner "Genesis $VERSION (live session)"
+  warn "ALPHA: none of this has run on the real laptop yet."
+  if [[ -e $(bylabel genesis-staging) ]]; then mount_staging; info "Resuming from $STATE"
+  else
+    p_preflight; p_msdm; banner "Partition the SSD"; p_partition; mount_staging
+    mark preflight; mark msdm; mark partition
+  fi
+  dash_start "$STAGING/dash" 8080
+  phase deps_live   "Live-session tools"           p_deps_live
+  p_donkey_kong   # every run, not just the first: it's mandatory
+  phase downloads   "Downloads"                    p_downloads
+  phase macos_fetch "macOS recovery image"         p_macos_fetch
+  phase winiso      "Unattended Windows ISO"       p_winiso
+  phase ubuntu      "Install Ubuntu"               p_ubuntu_install
+  banner "Reboot"
+  info "Remove the stick and reboot. After you log in, Genesis opens by itself to build the VMs."
+}
+
+# ============================ INSTALLED UBUNTU ============================
+
+VM_DIR=/var/lib/genesis
+KEYS=/etc/genesis/keys
+
+p_deps_host() {
+  run_metered "Install VM packages" 0 "du -sb /var/cache/apt/archives | cut -f1" -- \
+    apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode
+}
+
+make_volume() { # make_volume win|mac STATE_GIB
+  local vm=$1 sgib=$2 part; part=$(bylabel "genesis-$vm")
+  mkdir -p "$KEYS"; chmod 700 "$KEYS"
+  [[ -f $KEYS/$vm.key ]] || { dd if=/dev/urandom of="$KEYS/$vm.key" bs=512 count=8 status=none; chmod 400 "$KEYS/$vm.key"; }
+  local rp; ask_secret rp "RECOVERY passphrase for the $vm volume (write it down)"
+  printf '%s' "$rp" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$part"
+  printf '%s' "$rp" | cryptsetup luksAddKey --key-file=- "$part" "$KEYS/$vm.key"; unset rp
+  cryptsetup open --key-file "$KEYS/$vm.key" "$part" "genesis-$vm"
+  grep -q "genesis-$vm" /etc/crypttab 2>/dev/null ||
+    echo "genesis-$vm UUID=$(blkid -s UUID -o value "$part") $KEYS/$vm.key luks,discard" >>/etc/crypttab
+  pvcreate -q "/dev/mapper/genesis-$vm"; vgcreate -q "vg_$vm" "/dev/mapper/genesis-$vm"
+  lvcreate -q -L "${sgib}G" -n state "vg_$vm"; lvcreate -q -l 100%FREE -n disk "vg_$vm"
+  mkfs.ext4 -q -L "genesis-$vm-state" "/dev/vg_$vm/state"
+  mkdir -p "$VM_DIR/$vm"
+  grep -q "vg_$vm/state" /etc/fstab || echo "/dev/vg_$vm/state $VM_DIR/$vm ext4 defaults,nofail 0 2" >>/etc/fstab
+  mount "$VM_DIR/$vm"; chmod 700 "$VM_DIR/$vm"
+  ok "$vm volume: LUKS2 → LVM (state $(human $((sgib * 1024**3))), disk = the rest)"
+}
+
+dmi() { dmidecode -s "$1" 2>/dev/null | head -1 | tr -d ',' ; }
+
+p_win_prep() {
+  make_volume win 2
+  local s=$VM_DIR/win
+  if [[ -r /sys/firmware/acpi/tables/MSDM ]]; then
+    install -m 600 /sys/firmware/acpi/tables/MSDM "$s/msdm.bin"; ok "Firmware MSDM table attached to the Windows VM"
+  else warn "No MSDM table: Windows will ask for activation."; fi
+  cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$s/OVMF_VARS.fd"
+  cat >"$s/vm.conf" <<EOF
+# Windows VM definition. Back this folder up: TPM state + UUID keep the digital license.
+VCPUS=12
+MEM=24G
+DISK=/dev/vg_win/disk
+OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.ms.fd
+BIOS_VENDOR="$(dmi bios-vendor)"
+BIOS_VERSION="$(dmi bios-version)"
+BIOS_DATE="$(dmi bios-release-date)"
+SYS_VENDOR="$(dmi system-manufacturer)"
+SYS_PRODUCT="$(dmi system-product-name)"
+SYS_VERSION="$(dmi system-version)"
+SYS_SERIAL="$(dmi system-serial-number)"
+SYS_UUID="$(dmi system-uuid)"
+SYS_SKU="$(dmi system-sku-number)"
+SYS_FAMILY="$(dmi system-family)"
+EOF
+  chmod 600 "$s/vm.conf"; ok "Windows VM defined with the laptop's own Lenovo SMBIOS values"
+}
+
+allow_root_display() { # QEMU runs as root (raw LVs) but shows its window on your desktop
+  local u=${SUDO_USER:-}; [[ -n $u ]] || return 0
+  sudo -u "$u" env DISPLAY=:0 xhost +SI:localuser:root >/dev/null 2>&1 || warn "xhost failed; the VM window may not appear"
+  export DISPLAY=:0
+}
+
+p_win_install() {
+  allow_root_display
+  info "Windows installs by itself in the window that opens (wipes only the VM's own disk)."
+  info "When you reach the Windows desktop, shut Windows down. Genesis continues after that."
+  run_metered "Windows install (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- \
+    "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_genesis_autounattend.iso" "$STAGING/downloads/virtio-win.iso"
+}
+
+p_mac_prep() {
+  make_volume mac 8
+  local s=$VM_DIR/mac
+  run_metered "Copy OSX-KVM + recovery image" \
+    "$(( $(du -sb "$STAGING/downloads/OSX-KVM" | cut -f1) + $(stat -c %s "$STAGING/downloads/BaseSystem.img") ))" \
+    "du -sb '$s' | cut -f1" -- \
+    bash -c "cp -a '$STAGING/downloads/OSX-KVM' '$s/' && cp '$STAGING/downloads/BaseSystem.img' '$s/'"
+  cp "$s/OSX-KVM/OVMF_VARS-1920x1080.fd" "$s/"
+  cat >"$s/vm.conf" <<'EOF'
+# macOS VM definition (OSX-KVM). CPU line from OSX-KVM for Sequoia/Tahoe. UNTESTED on Zen 5.
+VCPUS=8
+MEM=16G
+DISK=/dev/vg_mac/disk
+MAC_CPU="Skylake-Client,-hle,-rtm,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check"
+EOF
+}
+
+p_mac_install() {
+  allow_root_display
+  info "macOS installs by hand in the window that opens:"
+  info "  1. Pick the macOS installer in the OpenCore menu."
+  info "  2. Disk Utility → the big QEMU HARDDISK → Erase as APFS → quit Disk Utility."
+  info "  3. Reinstall macOS onto it. It reboots several times: pick the disk in OpenCore each time."
+  info "  4. When you reach the macOS desktop, shut macOS down."
+  run_metered "macOS install (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- \
+    "$REPO/scripts/vm/run-macos.sh" --install
+}
+
+p_cleanup() {
+  ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run genesis again when ready."
+  local disk; disk=/dev/$(lsblk -no PKNAME "$(bylabel genesis-staging)")
+  cp "$LOG_FILE" /var/log/genesis.log; LOG_FILE=/var/log/genesis.log
+  [[ -n ${DASH_PID:-} ]] && kill "$DASH_PID" 2>/dev/null || true
+  umount "$STAGING"
+  sfdisk --delete "$disk" "$P_STAGING" >>"$LOG_FILE"
+  # New exchange partition fills the freed staging space plus the rest of the disk.
+  echo ",,L" | sfdisk --append "$disk" >>"$LOG_FILE"
+  partprobe "$disk"; udevadm settle
+  local n; n=$(sfdisk -d "$disk" | grep -c '^/dev/')
+  sfdisk --part-label "$disk" "$n" genesis-exchange >>"$LOG_FILE"; udevadm settle
+  mkfs.exfat -L EXCHANGE "$(bylabel genesis-exchange)" >>"$LOG_FILE"
+  mkdir -p /srv/exchange
+  grep -q genesis-exchange /etc/fstab || echo "PARTLABEL=genesis-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=1000,gid=1000,nofail 0 0" >>/etc/fstab
+  mount /srv/exchange
+  rm -f /etc/xdg/autostart/genesis.desktop
+  ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel genesis-exchange)")"), exFAT) mounted at /srv/exchange"
+}
+
+installed_main() {
+  banner "Genesis $VERSION (installed Ubuntu)"
+  [[ -e $(bylabel genesis-exchange) ]] && { ok "Genesis already finished. Run VMs with /opt/genesis/scripts/vm/run-*.sh"; exit 0; }
+  mount_staging
+  dash_start "$STAGING/dash" 8080
+  phase deps_host    "VM packages"                p_deps_host
+  phase win_prep     "Windows VM volume + config" p_win_prep
+  phase win_install  "Install Windows (unattended)" p_win_install
+  phase mac_prep     "macOS VM volume + config"   p_mac_prep
+  phase mac_install  "Install macOS"              p_mac_install
+  phase cleanup      "Delete staging, create exchange" p_cleanup
+  banner "Done"
+  ok "Genesis finished. Windows: /opt/genesis/scripts/vm/run-windows.sh  macOS: /opt/genesis/scripts/vm/run-macos.sh"
+}
+
+[[ $EUID -eq 0 ]] || exec sudo -E "$SELF" "$@"
+touch "$LOG_FILE"
+if is_live; then live_main; else installed_main; fi

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2054  # commas are QEMU option syntax
+# Run the Windows 11 VM. UNTESTED on the real ThinkPad.
+# Usage: run-windows.sh [--install WIN.iso VIRTIO.iso]
+# Config: /var/lib/genesis/win/vm.conf (written by genesis.sh). Same definition is meant
+# to be used later by the no-login launcher.
+set -euo pipefail
+STATE=/var/lib/genesis/win
+# shellcheck source=/dev/null
+source "$STATE/vm.conf"
+exec 9>"$STATE/.lock"; flock -n 9 || { echo "Windows VM is already running." >&2; exit 1; }
+
+mkdir -p "$STATE/tpm"
+swtpm socket --tpm2 --tpmstate dir="$STATE/tpm" \
+  --ctrl type=unixio,path="$STATE/swtpm.sock" --daemon --terminate
+for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
+
+args=(
+  -name windows,process=genesis-windows
+  -machine q35,accel=kvm,smm=on
+  -global driver=cfi.pflash01,property=secure,value=on
+  -cpu "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies"
+  -smp "$VCPUS" -m "$MEM"
+  -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF_CODE"
+  -drive "if=pflash,format=raw,unit=1,file=$STATE/OVMF_VARS.fd"
+  -chardev "socket,id=chrtpm,path=$STATE/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0
+  -drive "file=$DISK,if=none,id=d0,format=raw,cache=none,aio=native,discard=unmap"
+  -device virtio-blk-pci,drive=d0,bootindex=0
+  -nic user,model=virtio-net-pci
+  -device virtio-vga -display gtk,zoom-to-fit=on
+  -device qemu-xhci -device usb-tablet
+  -smbios "type=0,vendor=$BIOS_VENDOR,version=$BIOS_VERSION,date=$BIOS_DATE"
+  -smbios "type=1,manufacturer=$SYS_VENDOR,product=$SYS_PRODUCT,version=$SYS_VERSION,serial=$SYS_SERIAL,uuid=$SYS_UUID,sku=$SYS_SKU,family=$SYS_FAMILY"
+)
+# OEM key: pass the laptop's own MSDM table. Windows reads the key from it.
+[[ -f $STATE/msdm.bin ]] && args+=(-acpitable "file=$STATE/msdm.bin")
+
+# Disk boots first: empty on the first boot so the installer CD runs; once Windows is on the
+# disk it wins, so the no-prompt installer can never start a second wipe-and-install loop.
+if [[ ${1:-} == --install ]]; then
+  args+=(-drive "file=$2,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bus=ide.0,bootindex=1
+         -drive "file=$3,media=cdrom,if=none,id=cd1,readonly=on" -device ide-cd,drive=cd1,bus=ide.1)
+fi
+exec qemu-system-x86_64 "${args[@]}"

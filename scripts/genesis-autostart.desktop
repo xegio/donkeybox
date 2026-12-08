@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Genesis (finish setup)
+Comment=Builds the Windows and macOS VMs. Removed automatically when Genesis finishes.
+Exec=gnome-terminal --title=Genesis -- sudo /usr/local/sbin/genesis
+X-GNOME-Autostart-enabled=true

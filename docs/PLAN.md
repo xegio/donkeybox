@@ -20,7 +20,8 @@ Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0),
   Holds downloads, the built Windows ISO, virtio-win and the macOS image (20–30 GB+). The VM installs
   attach their install media straight from it.
 
-## Phase 2 – Downloads into staging (live progress)
+## Phase 2 – Downloads into staging (live progress, Donkey Kong mandatory)
+- MAME starts Donkey Kong from `genesis/roms/dkong.zip` on the stick while everything downloads.
 - Latest Ubuntu 24.04.x ISO + SHA256 check; latest stable virtio-win.iso.
 - Windows 11 ISO: opens Firefox on Microsoft's download page, waits for the file to appear in staging (links expire, so guided).
 - Opens the unattended-XML generator from the link inside the sample XML (your options pre-selected, edition = Firmware, no key), so you can tweak and save a new XML.

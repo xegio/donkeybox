@@ -11,3 +11,7 @@ secrets/
 *.img
 *.qcow2
 staging/
+# ROMs are yours, never committed
+roms/
+*.zip
+private/
