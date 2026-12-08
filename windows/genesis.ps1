@@ -108,7 +108,11 @@ foreach ($w in 'phase','done','fail') {
 
 Say 'Stick ready. In the live session run:  sudo /cdrom/genesis/scripts/genesis.sh' Green
 
-# ---- 5. One-time boot into the stick ----
+# ---- 5. One-time boot into the stick (only if you reboot now; answer N for a VirtualBox practice run) ----
+if ((Read-Host 'Reboot into the stick now? [Y/n]  (N = keep Windows running, e.g. for test-vm.ps1)') -match '^[Nn]') {
+    Say 'Not rebooting. Stick is ready.' Green
+    return
+}
 $fw = bcdedit /enum firmware
 $entry = $null; $id = $null
 foreach ($line in $fw) {
@@ -122,4 +126,5 @@ if ($entry) {
     Say 'No USB boot entry found in firmware. At the Lenovo logo press F12 and pick the stick.' Yellow
 }
 Say 'Turn off Secure Boot only if the stick refuses to start (Ubuntu normally boots with it on).'
-if ((Read-Host 'Reboot now? [Y/n]') -notmatch '^[Nn]') { shutdown /r /t 5 }
+Read-Host 'Press Enter to reboot' | Out-Null
+shutdown /r /t 5
