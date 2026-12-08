@@ -1,33 +1,44 @@
 <#
-  Genesis Stage 0: run on the factory Windows of a new laptop.
-  The seed stick holds just two files in its root:  genesis.ps1  and  dkong.zip
-  This file carries the whole Genesis kit inside it (the repo is private, so nothing is fetched from GitHub).
+  Genesis Stage 0: run on the factory Windows of a new laptop. Needs: internet, a blank USB stick (16 GB+), your dkong.zip.
+  This one file carries the whole Genesis kit inside it.
 
-  Dumb on purpose: rebuilds that same stick as the Ubuntu live stick with the kit on it, then reboots into it.
+  One-liner (Administrator PowerShell):
+      irm https://raw.githubusercontent.com/xegio/genesis/main/dist/genesis.ps1 | iex
+  Or from a file:   powershell -ExecutionPolicy Bypass -File .\genesis.ps1
+
+  Dumb on purpose: asks for the ROM, builds the Ubuntu live stick with the kit and ROM on it, reboots into it.
   Nothing on the laptop's SSD is touched. Firmware key, SSD wipe and installs happen in the live session.
 
-  Run from an elevated PowerShell:   powershell -ExecutionPolicy Bypass -File E:\genesis.ps1
-
-  STATUS: 0.1.0-alpha, UNTESTED. Build this file with tools/bundle.sh; dist/genesis.ps1 is the one to use.
+  STATUS: 0.1.0-alpha, UNTESTED. Build with tools/bundle.sh; dist/genesis.ps1 is the one to use.
 #>
-#Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
-$Seed     = $PSScriptRoot                          # the stick this was started from
-$Work     = Join-Path $env:LOCALAPPDATA 'Genesis'   # laptop SSD: downloads + a safe copy of the seed files
+$Seed     = $PSScriptRoot                          # empty when run through irm | iex
+$Work     = Join-Path $env:LOCALAPPDATA 'Genesis'   # laptop SSD: downloads + a safe copy of the ROM
 $Release  = 'https://releases.ubuntu.com/24.04'
 $Kit      = '@@GENESIS_KIT@@'                       # base64 zip of the repo, filled in by tools/bundle.sh
 
-# Donkey Kong is a mandatory install step. No ROM, no Genesis.
-if (-not (Test-Path (Join-Path $Seed 'dkong.zip'))) {
-    Write-Host "No dkong.zip next to genesis.ps1 in $Seed. Genesis refuses to run without Donkey Kong." -ForegroundColor Red
-    exit 1
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this from PowerShell opened as Administrator.'
 }
 if ($Kit.StartsWith('@@')) { throw 'This is the unbundled template. Use dist/genesis.ps1 (built by tools/bundle.sh).' }
 
+# ---- Donkey Kong is a mandatory install step. No ROM, no Genesis. ----
+$Rom = if ($Seed -and (Test-Path (Join-Path $Seed 'dkong.zip'))) { Join-Path $Seed 'dkong.zip' } else { $null }
+if (-not $Rom) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = 'Genesis: pick your Donkey Kong ROM (dkong.zip). This step is mandatory.'
+    $dlg.Filter = 'Donkey Kong ROM (dkong.zip)|dkong.zip|ZIP files (*.zip)|*.zip'
+    if ($dlg.ShowDialog() -ne 'OK') { throw 'No ROM, no Genesis.' }
+    $Rom = $dlg.FileName
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+try { $z = [IO.Compression.ZipFile]::OpenRead($Rom); $n = $z.Entries.Count; $z.Dispose() } catch { $n = 0 }
+if ($n -lt 5) { throw "$Rom doesn't look like a Donkey Kong ROM set. No ROM, no Genesis." }
+
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 Set-Location $Work                                   # never sit on the stick we are about to erase
-Copy-Item (Join-Path $Seed 'dkong.zip') $Work -Force
-Copy-Item $PSCommandPath (Join-Path $Work 'genesis.ps1') -Force
+Copy-Item $Rom (Join-Path $Work 'dkong.zip') -Force
 $KitDir = Join-Path $Work 'kit'
 if (Test-Path $KitDir) { Remove-Item $KitDir -Recurse -Force }
 [IO.File]::WriteAllBytes("$Work\kit.zip", [Convert]::FromBase64String($Kit))
@@ -51,9 +62,8 @@ Say 'Checksum OK' Green
 $usb = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' })
 if (-not $usb) { throw 'No USB stick found. Plug one in (16 GB or larger) and run again.' }
 $usb | Format-Table Number, FriendlyName, @{n='Size';e={Human $_.Size}} | Out-Host
-$seedDisk = (Get-Partition -DriveLetter $Seed.Substring(0,1) -ErrorAction SilentlyContinue).DiskNumber
-$default = if ($null -ne $seedDisk) { $seedDisk } else { $usb[0].Number }
-$num = Read-Host "Disk number of the stick [$default = the stick genesis.ps1 came from]"
+$default = $usb[0].Number
+$num = Read-Host "Disk number of the stick [$default]"
 if (-not $num) { $num = $default }
 $disk = Get-Disk -Number $num
 if ($disk.BusType -ne 'USB') { throw "Disk $num is not a USB disk. Refusing." }
@@ -88,7 +98,7 @@ Say 'Copying the Genesis kit and Donkey Kong to the stick'
 robocopy $KitDir "${dst}genesis" /E /NFL /NDL /NJH /NJS | Out-Null
 New-Item -ItemType Directory -Force -Path "${dst}genesis\roms" | Out-Null
 Copy-Item "$Work\dkong.zip" "${dst}genesis\roms\dkong.zip"
-Copy-Item "$Work\dkong.zip", "$Work\genesis.ps1" $dst
+
 Say 'Stick ready. In the live session run:  sudo /cdrom/genesis/scripts/genesis.sh' Green
 
 # ---- 5. One-time boot into the stick ----

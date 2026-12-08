@@ -17,6 +17,6 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   - Installed phase: LUKS2 > LVM volumes per VM (keyfile + recovery passphrase), Windows VM with MSDM + Lenovo SMBIOS +
     swtpm + Secure Boot OVMF, macOS VM via OSX-KVM, cleanup (staging → exFAT exchange).
   - Progress meter with EMA ETA and a phone dashboard on port 8080.
-- Seed stick = two files: `genesis.ps1` (kit embedded, `tools/bundle.sh`) + `dkong.zip`. Hard fail without the ROM, in Windows and in the live session.
+- Windows start: one-liner (`irm …/dist/genesis.ps1 | iex`) or the downloaded file; kit embedded by `tools/bundle.sh`. File chooser for `dkong.zip`; hard fail without it, in Windows and in the live session.
 - Checked so far: shell lint clean, meter and XML tool run in a test container. genesis.ps1 has not been run or parse-checked.
 - Everything else UNTESTED.

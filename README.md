@@ -11,11 +11,12 @@ exFAT exchange partition. The same kit is the disaster-recovery path.
 > injection, cleanup. The progress meter and the XML tool are the only parts exercised so far.
 
 ## How to run
-1. **Seed stick:** put two files in the root of a blank stick (16 GB+): `dist/genesis.ps1` and your `dkong.zip`.
-   On the new laptop's factory Windows, in an elevated PowerShell: `powershell -ExecutionPolicy Bypass -File E:\genesis.ps1`
-   It hard-fails without `dkong.zip` (Donkey Kong is a mandatory install step). It copies both files to the laptop,
-   downloads Ubuntu 24.04.x (checksum verified), rebuilds the same stick as the live stick with the kit and ROM on it,
-   puts the two seed files back in its root, and reboots into it.
+1. **On the new laptop's factory Windows**, open PowerShell as Administrator and paste:
+   `irm https://raw.githubusercontent.com/xegio/genesis/main/dist/genesis.ps1 | iex`
+   (works only while the repo is public; otherwise download `dist/genesis.ps1` and run it with
+   `powershell -ExecutionPolicy Bypass -File .\genesis.ps1`).
+   A file chooser asks for your `dkong.zip`; no ROM, no Genesis. It downloads Ubuntu 24.04.x (checksum
+   verified), builds a blank stick (16 GB+) into the live stick with the kit and ROM on it, and reboots into it.
 2. **In the Ubuntu live session:** open a terminal and run `sudo /cdrom/genesis/scripts/genesis.sh`.
    It saves the firmware key, wipes the SSD (asks you to type ERASE), downloads everything to a
    staging partition on the SSD while you play Donkey Kong, builds the unattended Windows ISO and installs Ubuntu.
