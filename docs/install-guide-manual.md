@@ -257,7 +257,7 @@ If `--boot` rejects the firmware feature syntax on your libvirt version, create 
 **Performance notes**
 
 - Leave `cache=none` and `discard=unmap` on the disk so the qcow2 file stays thin and trims.
-- Give Windows about half the CPU threads; the HX PRO 370 has 12 cores and 24 threads.
+- Give Windows about half the CPU threads; the AI 7 PRO 350 has 8 cores and 16 threads.
 - Share files with the host through a SPICE folder or `virtiofs`, which needs the **WinFsp** installer and the virtio-win guest tools' VirtIO FS service. Network shares via Samba are an easier alternative.
 - 3D acceleration for the VM through virtio-gpu is not practical for Windows guests here; for GPU-heavy Windows work, dual boot would be needed. For office, browsers and development the default QXL display is fine.
 
