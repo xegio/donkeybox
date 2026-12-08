@@ -1,0 +1,13 @@
+# NEVER commit firmware tables or keys
+MSDM*
+*.msdm
+*.key
+*key*.txt
+secrets/
+# big build artifacts
+*.iso
+*.wim
+*.esd
+*.img
+*.qcow2
+staging/
