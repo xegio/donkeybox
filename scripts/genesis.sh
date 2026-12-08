@@ -119,10 +119,6 @@ p_deps_live() {
 
 p_donkey_kong() {
   # Mandatory. Beast's orders.
-  while [[ ! -f $ROMS/dkong.zip ]]; do
-    warn "Donkey Kong is a mandatory install step. Put your ROM at $ROMS/dkong.zip on the stick."
-    ask_yes "Found it? (n = skip, and feel bad about it)" y || { warn "Skipped Donkey Kong. Shameful."; return; }
-  done
   as_user mame dkong -rompath "$ROMS" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 &
   ok "Donkey Kong is up. Play while the downloads run; progress stays here and on the dashboard."
 }
@@ -280,6 +276,7 @@ EOF
 
 live_main() {
   banner "Genesis $VERSION (live session)"
+  [[ -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. Genesis refuses to run without Donkey Kong."
   warn "ALPHA: none of this has run on the real laptop yet."
   if [[ -e $(bylabel genesis-staging) ]]; then mount_staging; info "Resuming from $STATE"
   else

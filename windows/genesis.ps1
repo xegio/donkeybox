@@ -1,68 +1,38 @@
 <#
   Genesis Stage 0: run on the factory Windows of a new laptop.
-  Dumb on purpose: builds the Genesis stick and reboots into it. Nothing on the laptop's SSD is touched.
-  Everything else (firmware key, wiping the SSD, installs) happens in the Ubuntu live session.
+  The seed stick holds just two files in its root:  genesis.ps1  and  dkong.zip
+  This file carries the whole Genesis kit inside it (the repo is private, so nothing is fetched from GitHub).
 
-  Run from an elevated PowerShell in the unzipped genesis folder:
-      powershell -ExecutionPolicy Bypass -File .\windows\genesis.ps1
+  Dumb on purpose: rebuilds that same stick as the Ubuntu live stick with the kit on it, then reboots into it.
+  Nothing on the laptop's SSD is touched. Firmware key, SSD wipe and installs happen in the live session.
 
-  STATUS: 0.1.0-alpha, UNTESTED.
+  Run from an elevated PowerShell:   powershell -ExecutionPolicy Bypass -File E:\genesis.ps1
+
+  STATUS: 0.1.0-alpha, UNTESTED. Build this file with tools/bundle.sh; dist/genesis.ps1 is the one to use.
 #>
 #Requires -RunAsAdministrator
 $ErrorActionPreference = 'Stop'
-$Repo     = Split-Path -Parent $PSScriptRoot
-$Version  = (Get-Content "$Repo\VERSION" -ErrorAction SilentlyContinue) -join ''
-$Work     = Join-Path $env:LOCALAPPDATA 'Genesis'   # downloads go to the laptop SSD, never the stick
+$Seed     = $PSScriptRoot                          # the stick this was started from
+$Work     = Join-Path $env:LOCALAPPDATA 'Genesis'   # laptop SSD: downloads + a safe copy of the seed files
 $Release  = 'https://releases.ubuntu.com/24.04'
+$Kit      = '@@GENESIS_KIT@@'                       # base64 zip of the repo, filled in by tools/bundle.sh
+
+# Donkey Kong is a mandatory install step. No ROM, no Genesis.
+if (-not (Test-Path (Join-Path $Seed 'dkong.zip'))) {
+    Write-Host "No dkong.zip next to genesis.ps1 in $Seed. Genesis refuses to run without Donkey Kong." -ForegroundColor Red
+    exit 1
+}
+if ($Kit.StartsWith('@@')) { throw 'This is the unbundled template. Use dist/genesis.ps1 (built by tools/bundle.sh).' }
+
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
-
-function Say($m, $c = 'Cyan') { Write-Host ("[{0}] {1}" -f (Get-Date -f HH:mm:ss), $m) -ForegroundColor $c }
-function Human([double]$b) { $u = 'B','KiB','MiB','GiB','TiB'; $i = 0; while ($b -ge 1024 -and $i -lt 4) { $b /= 1024; $i++ }; '{0:N2} {1}' -f $b, $u[$i] }
-
-# Colored bar, percent, GiB, rate and an ETA smoothed by an exponential moving average.
-function Show-Meter($label, [long]$done, [long]$total, [ref]$ema, [ref]$last) {
-    $now = Get-Date
-    $dt = ($now - $last.Value.t).TotalSeconds
-    if ($dt -lt 0.5) { return }
-    $inst = ($done - $last.Value.b) / $dt
-    $ema.Value = if ($ema.Value -eq 0) { $inst } else { 0.15 * $inst + 0.85 * $ema.Value }
-    $last.Value = @{ t = $now; b = $done }
-    $pct = if ($total -gt 0) { [math]::Min(100, [int](100 * $done / $total)) } else { 0 }
-    $fill = [int]($pct * 30 / 100)
-    $eta = if ($ema.Value -gt 0 -and $total -gt 0) { [TimeSpan]::FromSeconds(($total - $done) / $ema.Value).ToString('hh\:mm\:ss') } else { '--:--:--' }
-    Write-Host -NoNewline ("`r{0} " -f $label)
-    Write-Host -NoNewline (('█' * $fill) + ('░' * (30 - $fill))) -ForegroundColor Green
-    Write-Host -NoNewline (" {0,3}%  {1} / {2}  {3}/s  ETA {4}   " -f $pct, (Human $done), (Human $total), (Human $ema.Value), $eta)
-}
-
-function Copy-Metered($label, $src, $dst, [long]$total, [ref]$doneRef, [ref]$ema, [ref]$last) {
-    $in = [IO.File]::OpenRead($src); $out = [IO.File]::Create($dst)
-    try {
-        $buf = New-Object byte[] (4MB)
-        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-            $out.Write($buf, 0, $n); $doneRef.Value += $n
-            Show-Meter $label $doneRef.Value $total $ema $last
-        }
-    } finally { $in.Close(); $out.Close() }
-}
-
-function Get-Download($url, $file) {
-    $h = New-Object Net.Http.HttpClient
-    $r = $h.GetAsync($url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
-    $r.EnsureSuccessStatusCode() | Out-Null
-    $total = $r.Content.Headers.ContentLength
-    if ((Test-Path $file) -and (Get-Item $file).Length -eq $total) { Say "Already downloaded: $(Split-Path -Leaf $file)" Green; return }
-    $in = $r.Content.ReadAsStreamAsync().Result; $out = [IO.File]::Create($file)
-    $ema = 0; $last = @{ t = Get-Date; b = 0 }; [long]$done = 0
-    try {
-        $buf = New-Object byte[] (1MB)
-        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-            $out.Write($buf, 0, $n); $done += $n
-            Show-Meter 'Download' $done $total ([ref]$ema) ([ref]$last)
-        }
-    } finally { $out.Close(); $in.Close(); $h.Dispose() }
-    Write-Host ''
-}
+Set-Location $Work                                   # never sit on the stick we are about to erase
+Copy-Item (Join-Path $Seed 'dkong.zip') $Work -Force
+Copy-Item $PSCommandPath (Join-Path $Work 'genesis.ps1') -Force
+$KitDir = Join-Path $Work 'kit'
+if (Test-Path $KitDir) { Remove-Item $KitDir -Recurse -Force }
+[IO.File]::WriteAllBytes("$Work\kit.zip", [Convert]::FromBase64String($Kit))
+Expand-Archive "$Work\kit.zip" $KitDir -Force
+$Version  = (Get-Content "$KitDir\VERSION" -ErrorAction SilentlyContinue) -join ''
 
 Say "Genesis $Version - Stage 0 (Windows): build the stick, then reboot into it" Yellow
 
@@ -81,8 +51,10 @@ Say 'Checksum OK' Green
 $usb = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' })
 if (-not $usb) { throw 'No USB stick found. Plug one in (16 GB or larger) and run again.' }
 $usb | Format-Table Number, FriendlyName, @{n='Size';e={Human $_.Size}} | Out-Host
-$num = Read-Host "Disk number of the stick [$($usb[0].Number)]"
-if (-not $num) { $num = $usb[0].Number }
+$seedDisk = (Get-Partition -DriveLetter $Seed.Substring(0,1) -ErrorAction SilentlyContinue).DiskNumber
+$default = if ($null -ne $seedDisk) { $seedDisk } else { $usb[0].Number }
+$num = Read-Host "Disk number of the stick [$default = the stick genesis.ps1 came from]"
+if (-not $num) { $num = $default }
 $disk = Get-Disk -Number $num
 if ($disk.BusType -ne 'USB') { throw "Disk $num is not a USB disk. Refusing." }
 Write-Host "This ERASES disk $num ($($disk.FriendlyName), $(Human $disk.Size))." -ForegroundColor Red
@@ -111,13 +83,13 @@ try {
     Write-Host ''
 } finally { Dismount-DiskImage -ImagePath $iso | Out-Null }
 
-# ---- 4. The Genesis kit itself (plus roms/ if you put dkong.zip there) ----
-Say 'Copying the Genesis kit to the stick'
-robocopy $Repo "${dst}genesis" /E /XD .git private /NFL /NDL /NJH /NJS | Out-Null
-if (-not (Test-Path "${dst}genesis\roms\dkong.zip")) {
-    Say 'Reminder: Donkey Kong is mandatory. Put dkong.zip in genesis\roms\ on the stick.' Yellow
-}
-Say 'Stick ready' Green
+# ---- 4. The Genesis kit, the ROM, and the two seed files back in the root ----
+Say 'Copying the Genesis kit and Donkey Kong to the stick'
+robocopy $KitDir "${dst}genesis" /E /NFL /NDL /NJH /NJS | Out-Null
+New-Item -ItemType Directory -Force -Path "${dst}genesis\roms" | Out-Null
+Copy-Item "$Work\dkong.zip" "${dst}genesis\roms\dkong.zip"
+Copy-Item "$Work\dkong.zip", "$Work\genesis.ps1" $dst
+Say 'Stick ready. In the live session run:  sudo /cdrom/genesis/scripts/genesis.sh' Green
 
 # ---- 5. One-time boot into the stick ----
 $fw = bcdedit /enum firmware

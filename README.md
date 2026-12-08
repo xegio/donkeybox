@@ -11,10 +11,11 @@ exFAT exchange partition. The same kit is the disaster-recovery path.
 > injection, cleanup. The progress meter and the XML tool are the only parts exercised so far.
 
 ## How to run
-1. **On the new laptop's factory Windows** (elevated PowerShell, in the unzipped repo):
-   `powershell -ExecutionPolicy Bypass -File .\windows\genesis.ps1`
-   Downloads Ubuntu 24.04.x (checksum verified), builds the stick, copies this kit to it, reboots into it.
-   Put your `dkong.zip` in `genesis\roms\` on the stick. Donkey Kong is a mandatory install step.
+1. **Seed stick:** put two files in the root of a blank stick (16 GB+): `dist/genesis.ps1` and your `dkong.zip`.
+   On the new laptop's factory Windows, in an elevated PowerShell: `powershell -ExecutionPolicy Bypass -File E:\genesis.ps1`
+   It hard-fails without `dkong.zip` (Donkey Kong is a mandatory install step). It copies both files to the laptop,
+   downloads Ubuntu 24.04.x (checksum verified), rebuilds the same stick as the live stick with the kit and ROM on it,
+   puts the two seed files back in its root, and reboots into it.
 2. **In the Ubuntu live session:** open a terminal and run `sudo /cdrom/genesis/scripts/genesis.sh`.
    It saves the firmware key, wipes the SSD (asks you to type ERASE), downloads everything to a
    staging partition on the SSD while you play Donkey Kong, builds the unattended Windows ISO and installs Ubuntu.
@@ -25,7 +26,7 @@ Live progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/
 Run it again at any point and it resumes where it stopped.
 
 ## Layout
-- `windows/genesis.ps1` – Stage 0 on factory Windows: build the stick, reboot
+- `dist/genesis.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/genesis.ps1`; the repo is private, so nothing is downloaded from GitHub)
 - `scripts/genesis.sh` – everything else (live session, then installed Ubuntu)
 - `scripts/lib/ui.sh` – progress meter (bar, %, GiB, EMA-smoothed ETA) and phone dashboard
 - `scripts/prep_xml.py` – checks the unattended XML: refuses product keys, adds the VM disk layout, fills the password
