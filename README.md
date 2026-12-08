@@ -14,8 +14,18 @@
   <img alt="Status alpha" src="https://img.shields.io/badge/status-0.1.0--alpha_(untested)-yellow?style=flat-square">
 </p>
 
-**Turns a brand-new laptop into the best laptop ever.** One command on the factory Windows, and the machine
-rebuilds itself into a multi-boot virtualization setup:
+**Turns a brand-new laptop into the best laptop ever, and lets you play Donkey Kong while it does.**
+
+## 🦍 The main feature: Donkey Kong
+Rebuilding a laptop means gigabytes of downloads and ISO builds, so Genesis hands you something better to do.
+The moment the heavy lifting starts, it launches **Donkey Kong** (via MAME) in its own window on the new machine.
+You climb girders and dodge barrels while Genesis partitions, downloads, and builds your system in the background.
+Progress keeps updating in the terminal and on your phone, so you always know how long until Mario has to stop.
+
+This is not optional. No `dkong.zip`, no Genesis.
+
+## Also, the laptop
+One command on the factory Windows, and the machine rebuilds itself into a multi-boot virtualization setup:
 
 - **Ubuntu** on an encrypted partition (LUKS2) as the main desktop and build bench.
 - **Windows 11** as a VM, activated with the laptop's own OEM key, read from the firmware (MSDM table) and handed
