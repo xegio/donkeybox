@@ -15,7 +15,8 @@
     2. Administrator PowerShell:  irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1 | iex
     3. Watch it run in the VirtualBox window. In the live session: sudo /cdrom/genesis/scripts/genesis.sh
 
-  Undo afterwards:  .\test-vm.ps1 -Remove   (deletes the VM and its disk, puts the stick back online)
+  Undo afterwards (deletes the VM and its disk, puts the stick back online):
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1))) -Remove
 
   STATUS: 0.1.0-alpha, UNTESTED.
 #>
@@ -138,4 +139,4 @@ Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse NVMe, nested virtualization, 
 VBM startvm $Name | Out-Null
 Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow
 Say 'In the live session open a terminal:  sudo /cdrom/genesis/scripts/genesis.sh' Yellow
-Say "When you're done testing:  .\test-vm.ps1 -Remove  (and undo the hypervisor change if you made it)" Yellow
+Say "When you're done testing, remove it with the -Remove command in the README (and undo the hypervisor change)." Yellow
