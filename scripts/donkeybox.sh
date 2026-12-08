@@ -134,6 +134,11 @@ p_donkey_kong() {
   [[ ${CABINET_PANEL:-yes} == yes ]] || view="Game Only"
   [[ -d $sysplug ]] || sysplug=/usr/share/mame/plugins
   [[ -n $DASH_DIR ]] && _dash_write "" 0 ""
+  # Arcade ROM sets must match what this MAME version expects; check before launching.
+  if ! mame -verifyroms dkong -rompath "$ROMS" >>"$LOG_FILE" 2>&1; then
+    mame -verifyroms dkong -rompath "$ROMS" 2>&1 | tail -n 8
+    die "$ROMS/dkong.zip doesn't match this MAME ($(mame -version 2>/dev/null | cut -d' ' -f1)). Get a dkong set for that version."
+  fi
   as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" \
     mame dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
     -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
