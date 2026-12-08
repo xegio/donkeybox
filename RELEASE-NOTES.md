@@ -6,6 +6,9 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
 ## 0.2.0-alpha (2026-12-08) – DonkeyBox
 - Renamed from Genesis to **DonkeyBox** (repo: `xegio/donkeybox`). Files, stick folder (`/cdrom/donkeybox`),
   partition labels (`donkeybox-*`), install paths (`/opt/donkeybox`, `/etc/donkeybox`, `/var/lib/donkeybox`) and one-liner URLs follow.
+- Arcade cabinet: MAME opens straight into Donkey Kong with a DonkeyBox artwork view (girder frame) and a Lua plugin
+  that draws the install progress in a side panel. `CABINET_PANEL=no` (or Tab > Video Options > Game Only) hides it.
+  Prompts flag "waiting for you in the terminal" on the panel and the phone dashboard.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)

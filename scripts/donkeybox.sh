@@ -128,9 +128,17 @@ p_deps_live() {
 }
 
 p_donkey_kong() {
-  # Mandatory. Beast's orders.
-  as_user mame dkong -rompath "$ROMS" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 &
-  ok "Donkey Kong is up. Play while the downloads run; progress stays here and on the dashboard."
+  # Mandatory. Beast's orders. Donkey Kong is the main event; the install progress
+  # rides along in a side panel of the arcade cabinet (CABINET_PANEL=no for the game alone).
+  local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins
+  [[ ${CABINET_PANEL:-yes} == yes ]] || view="Game Only"
+  [[ -d $sysplug ]] || sysplug=/usr/share/mame/plugins
+  [[ -n $DASH_DIR ]] && _dash_write "" 0 ""
+  as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" \
+    mame dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
+    -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
+    -view "$view" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 &
+  ok "Donkey Kong is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
 }
 
 

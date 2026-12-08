@@ -1,0 +1,10 @@
+{
+  "plugin": {
+    "name": "donkeybox",
+    "description": "Draws the DonkeyBox install progress on the cabinet panel",
+    "version": "0.2",
+    "author": "DonkeyBox",
+    "type": "plugin",
+    "start": "true"
+  }
+}

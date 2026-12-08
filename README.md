@@ -18,9 +18,12 @@
 
 ## 🦍 The main feature: Donkey Kong
 Rebuilding a laptop means gigabytes of downloads and ISO builds, so DonkeyBox hands you something better to do.
-The moment the heavy lifting starts, it launches **Donkey Kong** (via MAME) in its own window on the new machine.
-You climb girders and dodge barrels while DonkeyBox partitions, downloads, and builds your system in the background.
-Progress keeps updating in the terminal and on your phone, so you always know how long until Mario has to stop.
+The moment the heavy lifting starts, it opens straight into **Donkey Kong** (via MAME) in an arcade cabinet on the new machine:
+the game in the main window inside a red girder frame, and the laptop build in a side panel next to it
+(elevator floor, current step, a girder progress bar with a rolling barrel, and the latest log lines).
+If a question needs your answer, the panel says **WAITING FOR YOU IN THE TERMINAL**.
+Don't want the panel? Set `CABINET_PANEL=no` in `donkeybox.conf`, or switch views in-game (Tab > Video Options).
+Progress also keeps updating in the terminal and on your phone, so you always know how long until Mario has to stop.
 
 This is not optional. No `dkong.zip`, no DonkeyBox.
 
@@ -141,6 +144,7 @@ Run it again at any point and it resumes where it stopped. To start over from a 
   `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove`
 - `scripts/donkeybox.sh` – everything else (live session, then installed Ubuntu)
 - `scripts/lib/ui.sh` – progress meter (bar, %, GiB, EMA-smoothed ETA) and phone dashboard
+- `scripts/mame/` – the Donkey Kong cabinet: artwork view (`artwork/dkong/default.lay`) and the progress-panel plugin (`plugins/donkeybox`)
 - `scripts/prep_xml.py` – checks the unattended XML: refuses product keys, adds the VM disk layout, fills the password
 - `scripts/vm/run-windows.sh`, `run-macos.sh` – the VM definitions (also meant for the launcher later)
 - `windows/autounattend.sample.xml` – **VM ONLY: wipes disk 0.** No key, no password; its top comment is the generator link with your options

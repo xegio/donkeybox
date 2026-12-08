@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<!-- DonkeyBox cabinet: the game on the left, the install progress panel on the right.
+     All shapes are original; the live text in the panel is drawn by plugins/donkeybox. -->
+<mamelayout version="2">
+	<element name="bg"><rect><color red="0.03" green="0.03" blue="0.06" /></rect></element>
+	<element name="girder"><rect><color red="0.70" green="0.10" blue="0.10" /></rect></element>
+	<element name="rivet"><disk><color red="1.0" green="0.55" blue="0.15" /></disk></element>
+	<element name="panel"><rect><color red="0.06" green="0.06" blue="0.10" /></rect></element>
+	<element name="title"><text string="DONKEYBOX"><color red="1.0" green="0.80" blue="0.10" /></text></element>
+	<element name="sub"><text string="BUILDING THE BEST LAPTOP EVER"><color red="0.9" green="0.3" blue="0.3" /></text></element>
+
+	<view name="DonkeyBox Cabinet">
+		<element ref="bg"><bounds x="0" y="0" width="1600" height="1000" /></element>
+		<!-- girder frame around the game -->
+		<element ref="girder"><bounds x="20" y="40" width="720" height="20" /></element>
+		<element ref="girder"><bounds x="20" y="940" width="720" height="20" /></element>
+		<element ref="girder"><bounds x="20" y="40" width="20" height="920" /></element>
+		<element ref="girder"><bounds x="720" y="40" width="20" height="920" /></element>
+		<repeat count="12">
+			<param name="x" start="40" increment="56" />
+			<element ref="rivet"><bounds x="~x~" y="44" width="12" height="12" /></element>
+			<element ref="rivet"><bounds x="~x~" y="944" width="12" height="12" /></element>
+		</repeat>
+		<screen index="0"><bounds x="50" y="70" width="660" height="860" /></screen>
+		<!-- progress panel -->
+		<element ref="girder"><bounds x="780" y="40" width="800" height="20" /></element>
+		<element ref="girder"><bounds x="780" y="940" width="800" height="20" /></element>
+		<element ref="panel"><bounds x="780" y="60" width="800" height="880" /></element>
+		<element ref="title"><bounds x="800" y="0" width="420" height="40" /></element>
+		<element ref="sub"><bounds x="1100" y="964" width="480" height="30" /></element>
+	</view>
+
+	<view name="Game Only">
+		<screen index="0"><bounds x="0" y="0" width="3" height="4" /></screen>
+	</view>
+</mamelayout>

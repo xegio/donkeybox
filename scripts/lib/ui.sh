@@ -33,23 +33,25 @@ banner() {
 ask_yes() { # ask_yes "Question" [default y|n]
   local q=$1 d=${2:-n} a hint='[y/N]'
   [[ $d == y ]] && hint='[Y/n]'
-  read -r -p "$C_BOLD$q $hint $C_0" a || true
+  _waiting; read -r -p "$C_BOLD$q $hint $C_0" a || true; _resumed
   a=${a:-$d}; [[ $a =~ ^[Yy] ]]
 }
 
 ask_exact() { # ask_exact "Prompt" "WORD"  -> must type WORD exactly
-  local a; read -r -p "$C_BOLD$C_R$1 Type ${2} to continue: $C_0" a || true
+  local a; _waiting; read -r -p "$C_BOLD$C_R$1 Type ${2} to continue: $C_0" a || true; _resumed
   [[ $a == "$2" ]]
 }
 
 ask_secret() { # ask_secret VAR "Prompt" (asks twice)
   local __v=$1 a b
+  _waiting
   while :; do
     read -r -s -p "$2: " a; echo
     read -r -s -p "Again: " b; echo
     [[ -n $a && $a == "$b" ]] && break
     warn "Empty or did not match, try again."
   done
+  _resumed
   printf -v "$__v" '%s' "$a"
 }
 
@@ -204,4 +206,12 @@ _dash_write() {
   printf '{"status":"%s","label":"%s","pct":%s,"detail":"%s"}\n' "$_dash_status_txt" "${1//\"/\'}" "${2:-0}" "${3//\"/\'}" >"$DASH_DIR/status.json.tmp" &&
     mv "$DASH_DIR/status.json.tmp" "$DASH_DIR/status.json"
   tail -n 60 "$LOG_FILE" >"$DASH_DIR/log.txt" 2>/dev/null || true
+  # Plain ASCII copy for the Donkey Kong cabinet panel (MAME's font has no emoji).
+  { printf '%s\n%s\n%s\n%s\n' "$_dash_status_txt" "$1" "${2:-0}" "$3"
+    cat "$DASH_DIR/floor.txt" 2>/dev/null || echo "-"
+    tail -n 12 "$LOG_FILE" 2>/dev/null | cut -c1-80; } | tr -cd '\11\12\40-\176' >"$DASH_DIR/status.txt.tmp" &&
+    mv "$DASH_DIR/status.txt.tmp" "$DASH_DIR/status.txt"
 }
+# While a prompt waits for typing, tell the phone dashboard and the arcade panel.
+_waiting() { [[ -n $DASH_DIR ]] || return 0; _dash_prev=$_dash_status_txt; dash_status ">>> WAITING FOR YOU IN THE TERMINAL <<<"; }
+_resumed() { [[ -n $DASH_DIR ]] || return 0; dash_status "${_dash_prev:-working}"; }
