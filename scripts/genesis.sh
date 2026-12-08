@@ -226,6 +226,9 @@ p_ubuntu_install() {
   # Copy the kit onto the SSD so the installed system can pick it up after the reboot.
   rm -rf "$STATE_DIR/repo"; mkdir -p "$STATE_DIR/repo"
   tar -C "$REPO" --exclude=private --exclude=roms --exclude=.git -cf - . | tar -C "$STATE_DIR/repo" -xf -
+  # Settings from the stick's own genesis.conf follow you into the installed Ubuntu.
+  local over; over="$(dirname "$REPO")/genesis.conf"
+  [[ -f $over ]] && { printf '\n# ---- from the stick ----\n'; cat "$over"; } >>"$STATE_DIR/repo/genesis.conf"
 
   local user pw pass hash disk
   read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}
@@ -349,8 +352,8 @@ p_win_prep() {
   cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$s/OVMF_VARS.fd"
   cat >"$s/vm.conf" <<EOF
 # Windows VM definition. Back this folder up: TPM state + UUID keep the digital license.
-VCPUS=12
-MEM=24G
+VCPUS=$WIN_VCPUS
+MEM=$WIN_MEM
 DISK=/dev/vg_win/disk
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.ms.fd
 BIOS_VENDOR="$(dmi bios-vendor)"
@@ -389,10 +392,10 @@ p_mac_prep() {
     "du -sb '$s' | cut -f1" -- \
     bash -c "cp -a '$STAGING/downloads/OSX-KVM' '$s/' && cp '$STAGING/downloads/BaseSystem.img' '$s/'"
   cp "$s/OSX-KVM/OVMF_VARS-1920x1080.fd" "$s/"
-  cat >"$s/vm.conf" <<'EOF'
+  cat >"$s/vm.conf" <<EOF
 # macOS VM definition (OSX-KVM). CPU line from OSX-KVM for Sequoia/Tahoe. UNTESTED on Zen 5.
-VCPUS=8
-MEM=16G
+VCPUS=$MAC_VCPUS
+MEM=$MAC_MEM
 DISK=/dev/vg_mac/disk
 MAC_CPU="Skylake-Client,-hle,-rtm,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check"
 EOF

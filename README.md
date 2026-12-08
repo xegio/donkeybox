@@ -119,11 +119,17 @@ irm https://raw.githubusercontent.com/xegio/genesis/main/dist/genesis.ps1 | iex
 3. **After the reboot:** log in and Genesis reopens by itself: it sets up the AI workbench and pulls the models,
    builds the Windows and macOS VMs, then deletes staging and creates the exchange partition.
 
+**Practice run first (recommended):** `windows/test-vm.ps1` builds a VirtualBox VM that looks like the laptop
+(your real Windows key table in its firmware, Lenovo identity, 4 TB sparse NVMe disk, nested virtualization) and
+boots your real stick in it, with test-sized settings. Build the stick, answer N at reboot, then in Administrator PowerShell:
+`irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1 | iex`
+
 Live progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/`.
 Run it again at any point and it resumes where it stopped.
 
 ## Layout
 - `dist/genesis.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/genesis.ps1`, so the stick gets the exact kit that version shipped with)
+- `windows/test-vm.ps1` – practice run in VirtualBox (removes itself with `-Remove`)
 - `scripts/genesis.sh` – everything else (live session, then installed Ubuntu)
 - `scripts/lib/ui.sh` – progress meter (bar, %, GiB, EMA-smoothed ETA) and phone dashboard
 - `scripts/prep_xml.py` – checks the unattended XML: refuses product keys, adds the VM disk layout, fills the password

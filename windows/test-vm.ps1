@@ -1,0 +1,141 @@
+<#
+  Genesis practice run: a VirtualBox VM that looks like the real laptop, so the whole install can be
+  rehearsed without wiping anything real.
+
+    - Your laptop's real MSDM table (Windows key) is put into the VM's firmware, so Genesis finds it
+      exactly like on the real machine. The file stays in %LOCALAPPDATA%\Genesis\test, never in the repo.
+    - Lenovo SMBIOS identity copied from this PC.
+    - 4 TB NVMe disk that only uses the space actually written (sparse VDI).
+    - Nested virtualization on, so Genesis can build its Windows and macOS VMs inside.
+    - Boots your real Genesis stick (raw USB passthrough).
+    - Writes a genesis.conf to the stick with test-friendly settings (smaller VMs, one small model).
+
+  Steps:
+    1. Build the stick as normal (the one-liner), but answer N at "Reboot now?".
+    2. Administrator PowerShell:  irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1 | iex
+    3. Watch it run in the VirtualBox window. In the live session: sudo /cdrom/genesis/scripts/genesis.sh
+
+  Undo afterwards:  .\test-vm.ps1 -Remove   (deletes the VM and its disk, puts the stick back online)
+
+  STATUS: 0.1.0-alpha, UNTESTED.
+#>
+param([switch]$Remove)
+$ErrorActionPreference = 'Stop'
+$Name  = 'genesis-test'
+$Dir   = Join-Path $env:LOCALAPPDATA 'Genesis\test'
+$VBox  = Join-Path $env:ProgramFiles 'Oracle\VirtualBox\VBoxManage.exe'
+function Say($m, $c = 'Cyan') { Write-Host ("[{0}] {1}" -f (Get-Date -f HH:mm:ss), $m) -ForegroundColor $c }
+function VBM { & $VBox @args; if ($LASTEXITCODE) { throw "VBoxManage $($args[0]) failed" } }
+
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Run this from PowerShell opened as Administrator (raw USB access needs it).'
+}
+if (-not (Test-Path $VBox)) {
+    throw 'VirtualBox is not installed. Install it with:  winget install Oracle.VirtualBox   then run this again.'
+}
+New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+
+if ($Remove) {
+    & $VBox controlvm $Name poweroff 2>$null | Out-Null
+    & $VBox unregistervm $Name --delete 2>$null | Out-Null
+    Get-ChildItem $Dir -Filter *.vmdk -ErrorAction SilentlyContinue | Remove-Item -Force
+    Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.IsOffline } | Set-Disk -IsOffline $false
+    Say 'Test VM removed, stick is back online.' Green
+    return
+}
+
+# ---- 1. VirtualBox needs the CPU's virtualization to itself for nested VMs ----
+$vbs = (Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue).VirtualizationBasedSecurityStatus
+$hv  = (bcdedit /enum '{current}' | Select-String 'hypervisorlaunchtype\s+(\w+)').Matches.Groups[1].Value
+if ($vbs -eq 2 -or $hv -eq 'Auto') {
+    Write-Host @"
+Windows' own hypervisor is on (Hyper-V / Memory Integrity / VBS). VirtualBox then runs on top of it and
+the nested VMs Genesis builds won't work. To turn it off for the test:
+  1. Windows Security > Device security > Core isolation > Memory integrity: Off
+  2. bcdedit /set hypervisorlaunchtype off
+  3. Reboot, then run this script again.
+Undo after testing: Memory integrity On, and  bcdedit /set hypervisorlaunchtype auto  then reboot.
+"@ -ForegroundColor Yellow
+    if ((Read-Host 'Run step 2 now? (you still do step 1 and the reboot) [y/N]') -match '^[Yy]') {
+        bcdedit /set hypervisorlaunchtype off | Out-Null; Say 'Done. Turn off Memory integrity, reboot, run again.' Green
+    }
+    return
+}
+
+# ---- 2. This PC's MSDM table (the OEM Windows key) ----
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Fw {
+  [DllImport("kernel32.dll")] public static extern uint GetSystemFirmwareTable(uint p, uint id, byte[] buf, uint size);
+}
+'@
+$ACPI = [uint32]0x41435049
+$msdm = $null
+foreach ($id in [uint32]0x4D44534D, [uint32]0x4D53444D) {
+    $n = [Fw]::GetSystemFirmwareTable($ACPI, $id, $null, 0)
+    if ($n -gt 0) { $msdm = New-Object byte[] $n; [void][Fw]::GetSystemFirmwareTable($ACPI, $id, $msdm, $n); break }
+}
+$msdmFile = Join-Path $Dir 'msdm.bin'
+if ($msdm -and [Text.Encoding]::ASCII.GetString($msdm, 0, 4) -eq 'MSDM') {
+    [IO.File]::WriteAllBytes($msdmFile, $msdm)
+    Say "MSDM table saved ($($msdm.Length) bytes). It goes into the VM's firmware, never into the repo." Green
+} else {
+    Say 'This PC has no MSDM table: the test VM will have no OEM key (Genesis warns and carries on).' Yellow
+    $msdmFile = $null
+}
+
+# ---- 3. The stick ----
+$usb = @(Get-Disk | Where-Object BusType -eq 'USB')
+if (-not $usb) { throw 'No USB stick found. Build it with genesis.ps1 first (answer N at reboot).' }
+$usb | Format-Table Number, FriendlyName, @{n='GB';e={[int]($_.Size/1GB)}} | Out-Host
+$num = Read-Host "Disk number of the Genesis stick [$($usb[0].Number)]"; if (-not $num) { $num = $usb[0].Number }
+$stick = Get-Disk -Number $num
+$vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'GENESIS'
+if (-not $vol) { throw "Disk $num has no GENESIS volume. Is it the stick genesis.ps1 built?" }
+
+# Test settings ride on the stick (genesis.sh reads <stick>\genesis.conf and carries it into the installed Ubuntu).
+@'
+# Written by test-vm.ps1: practice run inside VirtualBox (8 cores, 32 GB)
+WIN_VCPUS=4
+WIN_MEM=8G
+MAC_VCPUS=4
+MAC_MEM=8G
+AI_GTT_GIB=4
+OLLAMA_MODELS="llama3.2:3b"
+'@ | Set-Content -Encoding ascii "$($vol.DriveLetter):\genesis.conf"
+Say 'Test settings written to the stick (smaller VMs, one small model).' Green
+
+# Windows must let go of the stick before the VM can own it.
+$stick | Set-Disk -IsOffline $true
+$rawVmdk = Join-Path $Dir 'stick.vmdk'
+if (Test-Path $rawVmdk) { & $VBox closemedium disk $rawVmdk 2>$null | Out-Null; Remove-Item $rawVmdk -Force }
+VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null
+
+# ---- 4. The fake laptop ----
+if (& $VBox list vms | Select-String "`"$Name`"") { & $VBox unregistervm $Name --delete | Out-Null }
+VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
+VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
+    --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `
+    --usb-xhci on --mouse usbtablet --clipboard-mode bidirectional
+$ssd = Join-Path $Dir "$Name\genesis-ssd.vdi"
+VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
+VBM storagectl $Name --name NVMe --add pcie --controller NVMe --portcount 2
+VBM storageattach $Name --storagectl NVMe --port 0 --device 0 --type hdd --medium $ssd --nonrotational on
+# The stick sits on SATA: VirtualBox's EFI boots from that reliably (the live session sees it as /dev/sda).
+VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 1
+VBM storageattach $Name --storagectl SATA --port 0 --device 0 --type hdd --medium $rawVmdk
+
+# Firmware: your MSDM table + this PC's Lenovo identity.
+if ($msdmFile) { VBM setextradata $Name 'VBoxInternal/Devices/acpi/0/Config/CustomTable0' $msdmFile }
+$cs = Get-CimInstance Win32_ComputerSystemProduct; $bios = Get-CimInstance Win32_BIOS
+$dmi = 'VBoxInternal/Devices/efi/0/Config'
+VBM setextradata $Name "$dmi/DmiSystemVendor"  $cs.Vendor
+VBM setextradata $Name "$dmi/DmiSystemProduct" $cs.Name
+VBM setextradata $Name "$dmi/DmiSystemVersion" $cs.Version
+VBM setextradata $Name "$dmi/DmiBIOSVendor"    $bios.Manufacturer
+Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse NVMe, nested virtualization, your stick, your key table." Green
+
+VBM startvm $Name | Out-Null
+Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow
+Say 'In the live session open a terminal:  sudo /cdrom/genesis/scripts/genesis.sh' Yellow
+Say "When you're done testing:  .\test-vm.ps1 -Remove  (and undo the hypervisor change if you made it)" Yellow
