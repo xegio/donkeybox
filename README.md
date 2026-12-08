@@ -33,6 +33,7 @@ Genesis does it differently: **it's all Linux underneath, and it still feels lik
 
 - **Pick Ubuntu, Windows or macOS at power-on.** The Windows and macOS entries boot a tiny, locked-down Linux
   launcher that runs that one OS full-screen in a VM. To you it's a boot menu; under the hood it's one clean system.
+  *(Designed in `docs/launcher-vm-design.md`, not built yet. v0.1 runs the VMs from the Ubuntu desktop.)*
 - **Or run them from the Ubuntu desktop.** Same VM definition, same disk, same Windows license, just in a window.
 - **Nothing fights.** One bootloader, one partition table Genesis owns, each OS on its own encrypted volume
   (LUKS2). Windows can't see Ubuntu, Ubuntu's drive stays locked from the VMs, and a shared exFAT partition moves files between them.
