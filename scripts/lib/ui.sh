@@ -23,10 +23,8 @@ secret() { printf '%s%s%s\n' "$C_BOLD$C_Y" "$*" "$C_0"; }
 
 banner() {
   local t="$*"
-  printf '\n%s     ,%%%%%%%%%%%%,%s\n' "$C_Y" "$C_0"
-  printf '%s    %%%%(o  o)%%%%   %sBARRELS INCOMING%s\n' "$C_Y" "$C_R$C_BOLD" "$C_0"
-  printf '%s   %%%%%%( ^^ )%%%%%%  %s%s%s\n' "$C_Y" "$C_BOLD" "$t" "$C_0"
-  printf '%s  %%%%%%/`'"'"'--'"'"'`\\%%%%%% %s%s%s' "$C_Y" "$C_R" "$(printf '▀▄%.0s' $(seq 1 25))" "$C_0"; echo
+  printf '\n%s' "$C_Y"; cat "$(dirname "${BASH_SOURCE[0]}")/ape.txt"; printf '%s' "$C_0"
+  printf '%s%s%s  %sBARRELS INCOMING:%s %s%s%s\n' "$C_R" "$(printf '▀▄%.0s' $(seq 1 15))" "$C_0" "$C_R$C_BOLD" "$C_0" "$C_BOLD" "$t" "$C_0"
   _logfile "==== $t"; dash_status "Phase: $t"
 }
 

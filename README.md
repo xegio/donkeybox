@@ -27,10 +27,16 @@ This is not optional. No `dkong.zip`, no Genesis.
 The theme goes all the way down. Every long step is a girder with an ape at one end, and a rolling barrel marks the progress:
 
 ```
-     ,%%%%%%,
-    %%(o  o)%%   BARRELS INCOMING
-   %%%( ^^ )%%%  Downloads
-  %%%/`'--'`\%%% ▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄
+          _,.-------.,_
+        ,'   _______   `.
+       /   ,'(o) (o)`.   \
+      |   (  _______  )   |
+      |    \( () () )/    |
+       \    `-.___.-'    /
+     ,-'`-.___________.-'`-.
+    /  ,'   |  ||  |   `.  \
+   (__/  ___|__||__|___  \__)
+▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄  BARRELS INCOMING: Downloads
    ╔═══╗  FLOOR 2 OF 5
    ║ ┃ ║ Install Ubuntu
    ║ ┃ ║ Unattended Windows ISO
