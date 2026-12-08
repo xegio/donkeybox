@@ -1,11 +1,11 @@
 # Ubuntu 24.04 install guide: ThinkPad P14s Gen 6 with Windows and macOS VMs
 
 
-This guide takes the empty 4TB Crucial P310 in a ThinkPad P14s Gen 6 (Ryzen AI 9 HX PRO 370) to Ubuntu 24.04 LTS with full-disk encryption, hosting a Windows 11 VM and a macOS Sequoia VM.
+This guide takes the empty 4TB Crucial P310 in a ThinkPad P14s Gen 6 (Ryzen AI 7 PRO 350) to Ubuntu 24.04 LTS with full-disk encryption, hosting a Windows 11 VM and a macOS Sequoia VM.
 
 ## 1. Downloads and checksum verification
 
-Use Ubuntu 24.04.5.1 LTS desktop, the current and final 24.04 point release, because its HWE kernel is Linux 7.0 and supports the Zen 5 chip and Radeon 890M well. The desktop ISO was rebuilt as 24.04.5.1 after the original 24.04.5 installer crashed on the Extended install option, so do not use an older copy of the 24.04.5 desktop ISO ([announcement](https://discourse.ubuntu.com/t/ubuntu-24-04-5-lts-released/87608), [kernel details](https://phoronix.com/news/Ubuntu-24.04.5-LTS)). Lenovo's P14s Gen 6 AMD is also [Ubuntu certified](https://ubuntu.com/certified/platforms/15330) for 24.04 LTS.
+Use Ubuntu 24.04.5.1 LTS desktop, the current and final 24.04 point release, because its HWE kernel is Linux 7.0 and supports the Zen 5 chip and Radeon 860M well. The desktop ISO was rebuilt as 24.04.5.1 after the original 24.04.5 installer crashed on the Extended install option, so do not use an older copy of the 24.04.5 desktop ISO ([announcement](https://discourse.ubuntu.com/t/ubuntu-24-04-5-lts-released/87608), [kernel details](https://phoronix.com/news/Ubuntu-24.04.5-LTS)). Lenovo's P14s Gen 6 AMD is also [Ubuntu certified](https://ubuntu.com/certified/platforms/15330) for 24.04 LTS.
 
 | Item | Where from | Used for |
 | --- | --- | --- |
@@ -133,14 +133,14 @@ sudo fwupdmgr update
 
 This delivers ThinkPad BIOS/UEFI and Embedded Controller updates from the Linux Vendor Firmware Service where Lenovo publishes them. If a BIOS version shows on [Lenovo support](https://support.lenovo.com) but not in fwupd, apply it from the Lenovo bootable ISO or Windows.
 
-**AMD graphics (Radeon 890M)**
+**AMD graphics (Radeon 860M)**
 
 The open-source `amdgpu` driver and Mesa ship with Ubuntu; do not install AMD's proprietary packages. Check it is active:
 
 ```bash
 lspci -nnk | grep -A3 -i 'vga'      # Kernel driver in use: amdgpu
 sudo apt install -y mesa-utils vulkan-tools radeontop
-glxinfo -B | grep -i 'renderer'      # AMD Radeon 890M
+glxinfo -B | grep -i 'renderer'      # AMD Radeon 860M
 vulkaninfo --summary | head -20
 ```
 
