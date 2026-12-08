@@ -47,7 +47,7 @@ Live progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/
 Run it again at any point and it resumes where it stopped.
 
 ## Layout
-- `dist/genesis.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/genesis.ps1`; the repo is private, so nothing is downloaded from GitHub)
+- `dist/genesis.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/genesis.ps1`, so the stick gets the exact kit that version shipped with)
 - `scripts/genesis.sh` – everything else (live session, then installed Ubuntu)
 - `scripts/lib/ui.sh` – progress meter (bar, %, GiB, EMA-smoothed ETA) and phone dashboard
 - `scripts/prep_xml.py` – checks the unattended XML: refuses product keys, adds the VM disk layout, fills the password
