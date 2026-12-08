@@ -23,7 +23,10 @@ secret() { printf '%s%s%s\n' "$C_BOLD$C_Y" "$*" "$C_0"; }
 
 banner() {
   local t="$*"
-  printf '\n%s━━━ %s %s%s\n' "$C_BOLD$C_B" "$t" "$(printf '━%.0s' $(seq 1 $((60 - ${#t}))))" "$C_0"
+  printf '\n%s     .-"""-.%s\n' "$C_Y" "$C_0"
+  printf '%s    ( o   o )   %sBARRELS INCOMING%s\n' "$C_Y" "$C_R$C_BOLD" "$C_0"
+  printf '%s     \\  ~  /    %s%s%s\n' "$C_Y" "$C_BOLD" "$t" "$C_0"
+  printf '%s   /`-.___.-`\\  %s%s%s\n' "$C_Y" "$C_R" "$(printf '▀▄%.0s' $(seq 1 26))" "$C_0"
   _logfile "==== $t"; dash_status "Phase: $t"
 }
 
@@ -80,13 +83,13 @@ run_metered() {
     if ((total > 0)); then
       pct=$(( cur * 100 / total )); ((pct > 100)) && pct=100
       fill=$(( pct * w / 100 ))
-      bar="$(printf '█%.0s' $(seq 1 $fill) 2>/dev/null)$(printf '░%.0s' $(seq 1 $((w - fill))) 2>/dev/null)"
-      ((fill == 0)) && bar=$(printf '░%.0s' $(seq 1 $w))
+      bar=$(girder "$fill" "$w" "$elapsed")
       if ((ema > 0)); then eta=$(fmt_t $(( (total - cur) / ema ))); else eta='--:--:--'; fi
-      line=$(printf '%s %s%s%s %3d%%  %s / %s  %s  ETA %s' "$label" "$C_G" "$bar" "$C_0" "$pct" "$(human "$cur")" "$(human "$total")" "$rate" "$eta")
+      line=$(printf '%s %s %3d%%  %s / %s  %s  ETA %s' "$label" "$bar" "$pct" "$(human "$cur")" "$(human "$total")" "$rate" "$eta")
       dash_progress "$label" "$pct" "$(human "$cur") / $(human "$total")  $rate  ETA $eta"
     else
-      line=$(printf '%s %s%s%s  %s  %s  elapsed %s' "$label" "$C_C" "⟳" "$C_0" "$(human "$cur")" "$rate" "$(fmt_t "$elapsed")")
+      local pos=$(( elapsed % (2 * (w - 1)) )); ((pos >= w)) && pos=$(( 2 * (w - 1) - pos ))
+      line=$(printf '%s %s  %s  %s  elapsed %s' "$label" "$(girder_bounce "$pos" "$w" "$elapsed")" "$(human "$cur")" "$rate" "$(fmt_t "$elapsed")")
       dash_progress "$label" -1 "$(human "$cur")  $rate  elapsed $(fmt_t "$elapsed")"
     fi
     printf '\r\e[K%s' "$line"
@@ -95,6 +98,43 @@ run_metered() {
   printf '\r\e[K'
   if ((rc == 0)); then ok "$label done in $(fmt_t $(( $(date +%s) - start )))"; dash_progress "" 0 ""
   else die "$label failed (exit $rc). See $LOG_FILE"; fi
+}
+
+# ---------- Donkey Kong-flavored meters (original art: girders, barrels, one ape) ----------
+_BARREL=(◐ ◓ ◑ ◒)
+# girder FILL WIDTH TICK: the ape throws barrels down a red girder; the rolling barrel marks progress.
+girder() {
+  local fill=$1 w=$2 t=$3 done='' todo='' b
+  b=${_BARREL[$(( t % 4 ))]}
+  ((fill > 0)) && done=$(printf '═%.0s' $(seq 1 "$fill"))
+  ((w - fill - 1 > 0)) && todo=$(printf '─%.0s' $(seq 1 $((w - fill - 1))))
+  if ((fill >= w)); then printf '🦍%s%s%s🏁' "$C_R" "$done" "$C_0"
+  else printf '🦍%s%s%s%s%s%s%s🏁' "$C_R" "$done" "$C_Y$C_BOLD" "$b" "$C_0$C_DIM" "$todo" "$C_0"; fi
+}
+# Unknown size: a barrel rolls back and forth on the girder.
+girder_bounce() {
+  local pos=$1 w=$2 t=$3 l='' r='' b
+  b=${_BARREL[$(( t % 4 ))]}
+  ((pos > 0)) && l=$(printf '─%.0s' $(seq 1 "$pos"))
+  ((w - pos - 1 > 0)) && r=$(printf '─%.0s' $(seq 1 $((w - pos - 1))))
+  printf '🦍%s%s%s%s%s%s%s' "$C_R" "$l" "$C_Y$C_BOLD" "$b" "$C_0$C_R" "$r" "$C_0"
+}
+
+# Elevator: overall progress through the phases. The car climbs one floor per phase.
+#   elevator CURRENT_INDEX "Title 1" "Title 2" ...   (index from 0; floors drawn top-down)
+elevator() {
+  local cur=$1; shift; local n=$# i t mark
+  local titles=("$@")
+  printf '%s   ╔═══╗  FLOOR %d OF %d%s\n' "$C_B" $((cur + 1)) "$n" "$C_0"
+  for ((i = n - 1; i >= 0; i--)); do
+    t=${titles[$i]}
+    if ((i == cur)); then mark="$C_Y$C_BOLD║▣▣▣║$C_0 $C_BOLD$t  ◀ you are here$C_0"
+    elif ((i < cur)); then mark="$C_B║ ┃ ║$C_0 $C_DIM✓ $t$C_0"
+    else mark="$C_B║ ┃ ║$C_0 $t"; fi
+    printf '   %s\n' "$mark"
+  done
+  printf '%s   ╚═══╝%s\n' "$C_B" "$C_0"
+  [[ -n $DASH_DIR ]] && printf '%d/%d\n' $((cur + 1)) "$n" >"$DASH_DIR/floor.txt" || true
 }
 
 # Bytes written to a block device since boot (for metering dd/mkfs/VM installs).
@@ -106,17 +146,24 @@ dash_start() { # dash_start DIR PORT
   mkdir -p "$DASH_DIR"
   cat >"$DASH_DIR/index.html" <<'HTML'
 <!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Genesis</title>
+<title>Genesis 🦍</title>
 <style>body{font:15px system-ui;background:#111;color:#ddd;margin:16px}h1{font-size:18px}
-#bar{height:18px;background:#333;border-radius:9px;overflow:hidden}#fill{height:100%;background:#3c3;width:0}
+#wrap{display:flex;align-items:center;gap:6px;font-size:26px}
+#bar{position:relative;flex:1;height:14px;background:repeating-linear-gradient(90deg,#b22 0 10px,#811 10px 12px);border-radius:3px}
+#fill{height:100%;background:repeating-linear-gradient(90deg,#f44 0 10px,#c22 10px 12px);width:0;transition:width 1s}
+#barrel{position:absolute;top:-14px;left:0;font-size:24px;transition:left 1s;animation:roll .8s linear infinite}
+@keyframes roll{to{transform:rotate(360deg)}}
 pre{white-space:pre-wrap;font-size:12px;color:#9a9}</style>
-<h1>Genesis</h1><div id=s></div><p id=l></p><div id=bar><div id=fill></div></div><p id=d></p><pre id=log></pre>
+<h1>🦍 Genesis</h1><p>🛗 Floor <b id=f>-</b></p><div id=s></div><p id=l></p><div id=wrap><span>🦍</span><div id=bar><div id=fill></div><span id=barrel>🛢️</span></div><span>🏁</span></div><p id=d></p><pre id=log></pre>
 <script>
 async function t(){try{
  const s=await (await fetch('status.json?'+Date.now())).json();
  document.getElementById('s').textContent=s.status;document.getElementById('l').textContent=s.label;
  document.getElementById('d').textContent=s.detail;
- document.getElementById('fill').style.width=(s.pct<0?100:s.pct)+'%';
+ const p=s.pct<0?((Date.now()/40)%200>100?200-(Date.now()/40)%200:(Date.now()/40)%200):s.pct;
+ document.getElementById('fill').style.width=(s.pct<0?0:p)+'%';
+ document.getElementById('barrel').style.left='calc('+p+'% - 12px)';
+ try{document.getElementById('f').textContent=(await (await fetch('floor.txt?'+Date.now())).text()).trim()}catch(e){}
  document.getElementById('log').textContent=await (await fetch('log.txt?'+Date.now())).text();
 }catch(e){} setTimeout(t,2000)} t();
 </script>

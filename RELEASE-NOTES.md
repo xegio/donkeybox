@@ -22,5 +22,6 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
 - AI workbench phase on first boot: Lemonade (PPA) + FastFlowLM NPU runtime, Ollama (Vulkan), Open WebUI (Docker, :3000),
   starter models (~80 GB), iGPU GTT raised to 48 GiB, IOMMU passthrough mode.
 - README pitch: all-Linux triple-boot AI laptop.
+- Donkey Kong theme for progress: girder bars with a rolling barrel, an ape banner per phase, and an elevator showing which floor (phase) you're on, mirrored on the phone dashboard. All original ASCII art.
 - Checked so far: shell lint clean, meter and XML tool run in a test container. genesis.ps1 has not been run or parse-checked.
 - Everything else UNTESTED.

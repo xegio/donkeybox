@@ -24,6 +24,25 @@ Progress keeps updating in the terminal and on your phone, so you always know ho
 
 This is not optional. No `dkong.zip`, no Genesis.
 
+The theme goes all the way down. Every long step is a girder with an ape at one end, and a rolling barrel marks the progress:
+
+```
+     .-"""-.
+    ( o   o )   BARRELS INCOMING
+     \  ~  /    Downloads
+   /`-.___.-`\  ▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄▀▄
+   ╔═══╗  FLOOR 2 OF 5
+   ║ ┃ ║ Install Ubuntu
+   ║ ┃ ║ Unattended Windows ISO
+   ║ ┃ ║ macOS recovery image
+   ║▣▣▣║ Downloads  ◀ you are here
+   ║ ┃ ║ ✓ Live-session tools
+   ╚═══╝
+Windows ISO 🦍════════════◑─────────────────🏁  43%  3.40 GiB / 7.89 GiB  61.2 MiB/s  ETA 0:01:15
+```
+
+The elevator climbs one floor per phase. The phone dashboard has the same rolling barrel and the floor number.
+
 ## Why you'd want this
 You're building a Linux AI laptop and you're done with Windows and macOS as your main OS, but you still need them
 now and then. Classic triple-boot is a mess: three bootloaders fighting, Windows updates breaking GRUB, BitLocker

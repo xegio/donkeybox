@@ -38,9 +38,12 @@ OSXKVM_URL=https://github.com/kholia/OSX-KVM
 bylabel() { echo "/dev/disk/by-partlabel/$1"; }
 done_phase() { [[ -f $STATE ]] && grep -qx "$1" "$STATE"; }
 mark() { echo "$1" >>"$STATE"; }
+FLOORS=()   # phase titles of the current run, for the elevator
 phase() { # phase NAME "Title" function
   if done_phase "$1"; then printf '%s✓ %s (already done)%s\n' "$C_DIM" "$2" "$C_0"; return; fi
-  banner "$2"; "$3"; mark "$1"
+  local i idx=0; for i in "${!FLOORS[@]}"; do [[ ${FLOORS[$i]} == "$2" ]] && idx=$i; done
+  banner "$2"; ((${#FLOORS[@]})) && elevator "$idx" "${FLOORS[@]}"
+  "$3"; mark "$1"
 }
 as_user() { # run a GUI program as the desktop user
   local uid; uid=$(id -u "$LIVE_USER")
@@ -289,6 +292,10 @@ live_main() {
     mark preflight; mark msdm; mark partition
   fi
   dash_start "$STAGING/dash" 8080
+  FLOORS=("Live-session tools" "Downloads")
+  [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS recovery image")
+  [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Unattended Windows ISO")
+  FLOORS+=("Install Ubuntu")
   phase deps_live   "Live-session tools"           p_deps_live
   p_donkey_kong   # every run, not just the first: it's mandatory
   phase downloads   "Downloads"                    p_downloads
@@ -500,6 +507,11 @@ installed_main() {
   [[ -e $(bylabel genesis-exchange) ]] && { ok "Genesis already finished. Run VMs with /opt/genesis/scripts/vm/run-*.sh"; exit 0; }
   mount_staging
   dash_start "$STAGING/dash" 8080
+  FLOORS=("VM packages")
+  [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
+  [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Windows VM volume + config" "Install Windows (unattended)")
+  [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
+  FLOORS+=("Delete staging, create exchange")
   phase deps_host    "VM packages"                p_deps_host
   [[ $ENABLE_AI == yes ]] && phase ai          "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
   if [[ $ENABLE_WINDOWS == yes ]]; then
