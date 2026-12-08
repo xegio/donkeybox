@@ -119,7 +119,8 @@ if (& $VBox list vms | Select-String "`"$Name`"") { & $VBox unregistervm $Name -
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
     --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `
-    --usb-xhci on --mouse usbtablet --clipboard-mode bidirectional
+    --usb-xhci on --mouse usbtablet --clipboard-mode bidirectional `
+    --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000'
 $ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
 VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
 VBM storagectl $Name --name NVMe --add pcie --controller NVMe --portcount 2
@@ -140,5 +141,6 @@ Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse NVMe, nested virtualization, 
 
 VBM startvm $Name | Out-Null
 Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow
+Say 'Live dashboard (with the full log): http://localhost:8080 on this PC, or http://<this-PC-IP>:8080 from your phone.' Green
 Say 'In the live session open a terminal:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Yellow
 Say "When you're done testing, remove it with the -Remove command in the README (and undo the hypervisor change)." Yellow
