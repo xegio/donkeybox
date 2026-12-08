@@ -3,6 +3,11 @@
 Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop. Current version is in `VERSION`.
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
+## 0.2.0-alpha (2026-12-08) – DonkeyBox
+- Renamed from Genesis to **DonkeyBox** (repo: `xegio/donkeybox`). Files, stick folder (`/cdrom/donkeybox`),
+  partition labels (`donkeybox-*`), install paths (`/opt/donkeybox`, `/etc/donkeybox`, `/var/lib/donkeybox`) and one-liner URLs follow.
+- Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
+
 ## 0.1.0-alpha (2026-12-08)
 - Repo created (private). Plan agreed: Windows Stage 0 only builds the stick and reboots; Ubuntu live session does everything else.
 - Staging is a temporary partition, deleted at the end and replaced by the exFAT exchange partition.
@@ -10,21 +15,21 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
 - Sample unattended XML from Beast's working file: product key removed (generator link set to Firmware edition), password replaced by a placeholder, VM-only warning added.
 - `.gitignore` blocks MSDM tables, keys, ISOs and WIMs.
 - First full draft of the scripts:
-  - `windows/genesis.ps1`: download + verify Ubuntu, FAT32 stick, copy kit, one-time USB boot, reboot.
-  - `scripts/genesis.sh` live phase: preflight, MSDM save, partition (typed ERASE), staging, Donkey Kong (mandatory),
+  - `windows/donkeybox.ps1`: download + verify Ubuntu, FAT32 stick, copy kit, one-time USB boot, reboot.
+  - `scripts/donkeybox.sh` live phase: preflight, MSDM save, partition (typed ERASE), staging, Donkey Kong (mandatory),
     virtio-win + guided Windows ISO download, unattend generator with your options, macOS recovery fetch,
     unattended Windows ISO (split WIM, $WinPEDriver$, BIOS+UEFI), Ubuntu autoinstall into the prepared partitions.
   - Installed phase: LUKS2 > LVM volumes per VM (keyfile + recovery passphrase), Windows VM with MSDM + Lenovo SMBIOS +
     swtpm + Secure Boot OVMF, macOS VM via OSX-KVM, cleanup (staging → exFAT exchange).
   - Progress meter with EMA ETA and a phone dashboard on port 8080.
-- Windows start: one-liner (`irm …/dist/genesis.ps1 | iex`) or the downloaded file; kit embedded by `tools/bundle.sh`. File chooser for `dkong.zip`; hard fail without it, in Windows and in the live session.
-- `genesis.conf`: partition sizes, VM toggles, macOS version, AI stack and model list (overridable from the stick).
+- Windows start: one-liner (`irm …/dist/donkeybox.ps1 | iex`) or the downloaded file; kit embedded by `tools/bundle.sh`. File chooser for `dkong.zip`; hard fail without it, in Windows and in the live session.
+- `donkeybox.conf`: partition sizes, VM toggles, macOS version, AI stack and model list (overridable from the stick).
 - AI workbench phase on first boot: Lemonade (PPA) + FastFlowLM NPU runtime, Ollama (Vulkan), Open WebUI (Docker, :3000),
   starter models (~80 GB), iGPU GTT raised to 48 GiB, IOMMU passthrough mode.
 - README pitch: all-Linux triple-boot AI laptop.
 - Donkey Kong theme for progress: girder bars with a rolling barrel, an ape banner per phase, and an elevator showing which floor (phase) you're on, mirrored on the phone dashboard. All original ASCII art.
-- Original square-wave jingles (phase, done, fail) generated at runtime; your own WAVs in `genesis/sounds/` replace them.
-- Practice run: `windows/test-vm.ps1` (VirtualBox, MSDM in VM firmware via CustomTable0, Lenovo DMI, nested virt, 4 TB sparse NVMe, raw stick, test genesis.conf on the stick). Windows/macOS VM CPU and RAM now in genesis.conf; the stick's genesis.conf follows into the installed Ubuntu.
-- Linux stick maker (`install.sh` one-liner → `scripts/make-stick.sh`): build the next laptop's stick from a Genesis laptop, any Ubuntu, or clone from the live stick. `--fresh` restarts the live install from a blank disk.
-- Checked so far: shell lint clean, meter and XML tool run in a test container. genesis.ps1 has not been run or parse-checked.
+- Original square-wave jingles (phase, done, fail) generated at runtime; your own WAVs in `donkeybox/sounds/` replace them.
+- Practice run: `windows/test-vm.ps1` (VirtualBox, MSDM in VM firmware via CustomTable0, Lenovo DMI, nested virt, 4 TB sparse NVMe, raw stick, test donkeybox.conf on the stick). Windows/macOS VM CPU and RAM now in donkeybox.conf; the stick's donkeybox.conf follows into the installed Ubuntu.
+- Linux stick maker (`install.sh` one-liner → `scripts/make-stick.sh`): build the next laptop's stick from a DonkeyBox laptop, any Ubuntu, or clone from the live stick. `--fresh` restarts the live install from a blank disk.
+- Checked so far: shell lint clean, meter and XML tool run in a test container. donkeybox.ps1 has not been run or parse-checked.
 - Everything else UNTESTED.

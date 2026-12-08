@@ -3,14 +3,14 @@
 # Run the macOS VM (OSX-KVM style). UNTESTED: macOS on Zen 5 with an emulated Intel CPU is unknown.
 # Usage: run-macos.sh [--install]
 set -euo pipefail
-STATE=/var/lib/genesis/mac
+STATE=/var/lib/donkeybox/mac
 # shellcheck source=/dev/null
 source "$STATE/vm.conf"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "macOS VM is already running." >&2; exit 1; }
 K=$STATE/OSX-KVM
 
 args=(
-  -name macos,process=genesis-macos
+  -name macos,process=donkeybox-macos
   -machine q35,accel=kvm
   -cpu "$MAC_CPU"
   -smp "$VCPUS" -m "$MEM"

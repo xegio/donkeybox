@@ -5,10 +5,10 @@
   ##  Never put an ISO built with it in a real PC or next to a real disk.  ##
   ###########################################################################
   No product key: Windows reads the OEM key from the MSDM ACPI table that
-  genesis.sh passes to the VM (QEMU -acpitable). Generator link below uses
-  "Firmware" edition mode. The password is filled in by genesis.sh.
+  donkeybox.sh passes to the VM (QEMU -acpitable). Generator link below uses
+  "Firmware" edition mode. The password is filled in by donkeybox.sh.
   The DiskConfiguration block (disk 0 wipe + GPT) is a hand edit the generator
-  link does not reproduce; genesis.sh re-inserts it into any regenerated XML.
+  link does not reproduce; donkeybox.sh re-inserts it into any regenerated XML.
 -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
 	<!--https://schneegans.de/windows/unattend-generator/?LanguageMode=Unattended&UILanguage=en-US&Locale=en-US&Keyboard=00000409&GeoLocation=244&PEMode=Default&WindowsEditionMode=Firmware&ProcessorArchitecture=amd64&ComputerNameMode=Custom&ComputerName=TAHSSA&TimeZoneMode=Explicit&TimeZone=US+Mountain+Standard+Time&UserAccountMode=Unattended&AccountName0=user&AccountDisplayName0=&AccountPassword0=&AccountGroup0=Administrators&AutoLogonMode=Own&ObscurePasswords=true&PasswordExpirationMode=Unlimited&LockoutMode=Default&HideFiles=None&TaskbarSearch=Hide&TaskbarIconsMode=Default&DisableWidgets=true&LeftTaskbar=true&ShowAllTrayIcons=true&DisableBingResults=true&StartTilesMode=Default&StartPinsMode=Empty&DeleteJunctions=true&HideEdgeFre=true&DisableEdgeStartupBoost=true&DeleteWindowsOld=true&DisableAutomaticRestartSignOn=true&EffectsMode=Default&DeleteEdgeDesktopIcon=true&DesktopIconsMode=Default&StartFoldersMode=Default&CoreIsolationMode=Enabled&VirtIoGuestTools=true&WifiMode=Interactive&ExpressSettings=DisableAll&LockKeysMode=Skip&StickyKeysMode=Disabled&ColorMode=Default&WallpaperMode=Default&LockScreenMode=Default&Remove3DViewer=true&RemoveBingSearch=true&RemoveCamera=true&RemoveClipchamp=true&RemoveClock=true&RemoveCopilot=true&RemoveCortana=true&RemoveDevHome=true&RemoveWindowsHello=true&RemoveFamily=true&RemoveFeedbackHub=true&RemoveGameAssist=true&RemoveGetHelp=true&RemoveHandwriting=true&RemoveInternetExplorer=true&RemoveMailCalendar=true&RemoveMaps=true&RemoveMathInputPanel=true&RemoveMediaFeatures=true&RemoveMixedReality=true&RemoveZuneVideo=true&RemoveNews=true&RemoveOffice365=true&RemoveOneDrive=true&RemoveOneNote=true&RemoveOneSync=true&RemoveOutlook=true&RemovePaint3D=true&RemovePeople=true&RemovePowerAutomate=true&RemovePowerShell2=true&RemovePowerShellISE=true&RemoveQuickAssist=true&RemoveRecall=true&RemoveRdpClient=true&RemoveSkype=true&RemoveSolitaire=true&RemoveSpeech=true&RemoveStepsRecorder=true&RemoveStickyNotes=true&RemoveTeams=true&RemoveGetStarted=true&RemoveToDo=true&RemoveVoiceRecorder=true&RemoveWallet=true&RemoveWeather=true&RemoveWindowsMediaPlayer=true&RemoveZuneMusic=true&RemoveXboxApps=true&RemoveYourPhone=true&AppLockerMode=Skip-->
@@ -98,7 +98,7 @@
 						<DisplayName></DisplayName>
 						<Group>Administrators</Group>
 						<Password>
-							<Value>@@GENESIS_PASSWORD_B64@@</Value>
+							<Value>@@DONKEYBOX_PASSWORD_B64@@</Value>
 							<PlainText>false</PlainText>
 						</Password>
 					</LocalAccount>
@@ -109,7 +109,7 @@
 				<Enabled>true</Enabled>
 				<LogonCount>1</LogonCount>
 				<Password>
-					<Value>@@GENESIS_PASSWORD_B64@@</Value>
+					<Value>@@DONKEYBOX_PASSWORD_B64@@</Value>
 					<PlainText>false</PlainText>
 				</Password>
 			</AutoLogon>

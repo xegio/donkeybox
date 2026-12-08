@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Original 8-bit style jingles for Genesis (square waves, no samples from anything).
+"""Original 8-bit style jingles for DonkeyBox (square waves, no samples from anything).
 chiptune.py OUTDIR  -> writes phase.wav, done.wav, fail.wav"""
 import math, os, struct, sys, wave
 

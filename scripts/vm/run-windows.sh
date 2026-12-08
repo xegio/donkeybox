@@ -2,10 +2,10 @@
 # shellcheck disable=SC2054  # commas are QEMU option syntax
 # Run the Windows 11 VM. UNTESTED on the real ThinkPad.
 # Usage: run-windows.sh [--install WIN.iso VIRTIO.iso]
-# Config: /var/lib/genesis/win/vm.conf (written by genesis.sh). Same definition is meant
+# Config: /var/lib/donkeybox/win/vm.conf (written by donkeybox.sh). Same definition is meant
 # to be used later by the no-login launcher.
 set -euo pipefail
-STATE=/var/lib/genesis/win
+STATE=/var/lib/donkeybox/win
 # shellcheck source=/dev/null
 source "$STATE/vm.conf"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "Windows VM is already running." >&2; exit 1; }
@@ -16,7 +16,7 @@ swtpm socket --tpm2 --tpmstate dir="$STATE/tpm" \
 for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
 
 args=(
-  -name windows,process=genesis-windows
+  -name windows,process=donkeybox-windows
   -machine q35,accel=kvm,smm=on
   -global driver=cfi.pflash01,property=secure,value=on
   -cpu "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies"

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2034  # colors/DASH_PID are used by genesis.sh
-# Genesis UI helpers: colors, logging, prompts, live progress meters, phone dashboard.
+# shellcheck disable=SC2034  # colors/DASH_PID are used by donkeybox.sh
+# DonkeyBox UI helpers: colors, logging, prompts, live progress meters, phone dashboard.
 # Every long step goes through run_metered so nothing ever runs silently.
 
 if [[ -t 1 ]]; then
@@ -9,7 +9,7 @@ else
   C_R='' C_G='' C_Y='' C_B='' C_C='' C_BOLD='' C_DIM='' C_0=''
 fi
 
-LOG_FILE=${LOG_FILE:-/tmp/genesis.log}
+LOG_FILE=${LOG_FILE:-/tmp/donkeybox.log}
 DASH_DIR=${DASH_DIR:-}
 
 _ts() { date '+%H:%M:%S'; }
@@ -24,7 +24,7 @@ secret() { printf '%s%s%s\n' "$C_BOLD$C_Y" "$*" "$C_0"; }
 banner() {
   local t="$*"
   local art; art="$(dirname "${BASH_SOURCE[0]}")/ape.txt"
-  [[ -f ${GENESIS_ART:-} ]] && art=$GENESIS_ART      # your own art from the stick wins
+  [[ -f ${DONKEYBOX_ART:-} ]] && art=$DONKEYBOX_ART      # your own art from the stick wins
   printf '\n%s' "$C_Y"; cat "$art"; printf '%s' "$C_0"
   printf '%s%s%s  %sBARRELS INCOMING:%s %s%s%s\n' "$C_R" "$(printf '▀▄%.0s' $(seq 1 15))" "$C_0" "$C_R$C_BOLD" "$C_0" "$C_BOLD" "$t" "$C_0"
   _logfile "==== $t"; dash_status "Phase: $t"; play phase
@@ -100,10 +100,10 @@ run_metered() {
   else die "$label failed (exit $rc). See $LOG_FILE"; fi
 }
 
-# ---------- sound: your own WAVs from the stick's genesis/sounds/ win, else our original chiptunes ----------
+# ---------- sound: your own WAVs from the stick's donkeybox/sounds/ win, else our original chiptunes ----------
 SOUND_DIR=""
 sound_init() { # sound_init USER_SOUNDS_DIR
-  local own=$1 gen=/tmp/genesis-sounds
+  local own=$1 gen=/tmp/donkeybox-sounds
   python3 -I "$(dirname "${BASH_SOURCE[0]}")/chiptune.py" "$gen" 2>/dev/null || return 0
   SOUND_DIR=$gen
   local f; for f in phase "done" fail; do [[ -f $own/$f.wav ]] && cp -f "$own/$f.wav" "$gen/$f.wav"; done
@@ -169,7 +169,7 @@ dash_start() { # dash_start DIR PORT
   mkdir -p "$DASH_DIR"
   cat >"$DASH_DIR/index.html" <<'HTML'
 <!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Genesis 🦍</title>
+<title>DonkeyBox 🦍</title>
 <style>body{font:15px system-ui;background:#111;color:#ddd;margin:16px}h1{font-size:18px}
 #wrap{display:flex;align-items:center;gap:6px;font-size:26px}
 #bar{position:relative;flex:1;height:14px;background:repeating-linear-gradient(90deg,#b22 0 10px,#811 10px 12px);border-radius:3px}
@@ -177,7 +177,7 @@ dash_start() { # dash_start DIR PORT
 #barrel{position:absolute;top:-14px;left:0;font-size:24px;transition:left 1s;animation:roll .8s linear infinite}
 @keyframes roll{to{transform:rotate(360deg)}}
 pre{white-space:pre-wrap;font-size:12px;color:#9a9}</style>
-<h1>🦍 Genesis</h1><p>🛗 Floor <b id=f>-</b></p><div id=s></div><p id=l></p><div id=wrap><span>🦍</span><div id=bar><div id=fill></div><span id=barrel>🛢️</span></div><span>🏁</span></div><p id=d></p><pre id=log></pre>
+<h1>🦍 DonkeyBox</h1><p>🛗 Floor <b id=f>-</b></p><div id=s></div><p id=l></p><div id=wrap><span>🦍</span><div id=bar><div id=fill></div><span id=barrel>🛢️</span></div><span>🏁</span></div><p id=d></p><pre id=log></pre>
 <script>
 async function t(){try{
  const s=await (await fetch('status.json?'+Date.now())).json();

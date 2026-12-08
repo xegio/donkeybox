@@ -1,12 +1,12 @@
-# Genesis plan (v0.1 alpha)
+# DonkeyBox plan (v0.1 alpha)
 
-Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0), and it hands off to
-`genesis.sh` in the Ubuntu live session, which wipes the SSD and does the rest. Every phase is resumable
+Entry point is the factory Windows on a new laptop: run `donkeybox.ps1` (Stage 0), and it hands off to
+`donkeybox.sh` in the Ubuntu live session, which wipes the SSD and does the rest. Every phase is resumable
 (state file on the SSD), asks before anything destructive, and shows a live progress bar
 (color, percent, GiB, EMA-smoothed ETA). Nothing large ever lands on the stick.
 
-## Stage 0 – From factory Windows (`windows/genesis.ps1`, dumb on purpose)
-- Download Ubuntu (progress bar) and write the Genesis stick, or skip if you already have one.
+## Stage 0 – From factory Windows (`windows/donkeybox.ps1`, dumb on purpose)
+- Download Ubuntu (progress bar) and write the DonkeyBox stick, or skip if you already have one.
 - Set a one-time boot into the stick and reboot (or tell you which key to press if firmware refuses).
 - That's it. The key, MSDM and everything else happen in the live session.
 
@@ -21,7 +21,7 @@ Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0),
   attach their install media straight from it.
 
 ## Phase 2 – Downloads into staging (live progress, Donkey Kong mandatory)
-- MAME starts Donkey Kong from `genesis/roms/dkong.zip` on the stick while everything downloads.
+- MAME starts Donkey Kong from `donkeybox/roms/dkong.zip` on the stick while everything downloads.
 - Latest Ubuntu 24.04.x ISO + SHA256 check; latest stable virtio-win.iso.
 - Windows 11 ISO: opens Firefox on Microsoft's download page, waits for the file to appear in staging (links expire, so guided).
 - Opens the unattended-XML generator from the link inside the sample XML (your options pre-selected, edition = Firmware, no key), so you can tweak and save a new XML.
@@ -36,7 +36,7 @@ Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0),
 - Ubuntu installer (autoinstall where possible) into the pre-made LUKS2 Ubuntu partition. Reboot.
 
 ## Phase 5a – AI workbench (first boot)
-- Lemonade (GPU + NPU), Ollama (Vulkan), Open WebUI on :3000, starter models from `genesis.conf`, iGPU GTT 48 GiB.
+- Lemonade (GPU + NPU), Ollama (Vulkan), Open WebUI on :3000, starter models from `donkeybox.conf`, iGPU GTT 48 GiB.
 
 ## Phase 5 – After first boot (same script, resumes)
 - Install QEMU/KVM, OVMF, swtpm. Create VM volumes (LUKS2 > LVM disk + state).

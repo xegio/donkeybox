@@ -1,37 +1,37 @@
 #!/usr/bin/env bash
-# Genesis: turns a blank ThinkPad P14s Gen 6 AMD (4 TB Crucial P310) into the multi-boot
+# DonkeyBox: turns a blank ThinkPad P14s Gen 6 AMD (4 TB Crucial P310) into the multi-boot
 # virtualization setup. Run as root. Resumable: run it again and it continues where it stopped.
 #
-#   Ubuntu live session (from the Genesis stick):  sudo ./genesis/scripts/genesis.sh   [--fresh = start over]
-#   After the first boot of the installed Ubuntu:   it starts by itself (or: sudo genesis)
+#   Ubuntu live session (from the DonkeyBox stick):  sudo ./donkeybox/scripts/donkeybox.sh   [--fresh = start over]
+#   After the first boot of the installed Ubuntu:   it starts by itself (or: sudo donkeybox)
 #
 # STATUS: 0.1.0-alpha. NOTHING HERE HAS RUN ON THE REAL LAPTOP YET. Every phase is UNTESTED.
 set -Eeuo pipefail
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
-REPO=$(dirname "$(dirname "$SELF")")          # .../genesis
+REPO=$(dirname "$(dirname "$SELF")")          # .../donkeybox
 VERSION=$(cat "$REPO/VERSION" 2>/dev/null || echo unknown)
-export LOG_FILE=/var/log/genesis.log
+export LOG_FILE=/var/log/donkeybox.log
 # shellcheck source=lib/ui.sh
 source "$REPO/scripts/lib/ui.sh"
-export GENESIS_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (genesis/art/ape.txt)
-sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in genesis/sounds/ on the stick
+export DONKEYBOX_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (donkeybox/art/ape.txt)
+sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in donkeybox/sounds/ on the stick
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
 
-# ---------------- settings: genesis.conf, overridable by a genesis.conf in the stick's root ----------------
-# shellcheck source=../genesis.conf
-source "$REPO/genesis.conf"
-for _c in "$(dirname "$REPO")/genesis.conf" /etc/genesis/genesis.conf; do
+# ---------------- settings: donkeybox.conf, overridable by a donkeybox.conf in the stick's root ----------------
+# shellcheck source=../donkeybox.conf
+source "$REPO/donkeybox.conf"
+for _c in "$(dirname "$REPO")/donkeybox.conf" /etc/donkeybox/donkeybox.conf; do
   # shellcheck source=/dev/null
   [[ -f $_c ]] && source "$_c"
 done
 # Partition numbers are fixed; everything is found by PARTLABEL afterwards.
 P_ESP=1 P_BOOT=2 P_LA=3 P_LB=4 P_UBUNTU=5 P_WIN=6 P_MAC=7 P_STAGING=8
 STAGING=/mnt/staging
-STATE_DIR=$STAGING/genesis
+STATE_DIR=$STAGING/donkeybox
 STATE=$STATE_DIR/state
 LIVE_USER=${SUDO_USER:-ubuntu}
-ROMS=$REPO/roms                          # on the stick: genesis/roms/dkong.zip (never committed)
+ROMS=$REPO/roms                          # on the stick: donkeybox/roms/dkong.zip (never committed)
 PRIVATE=$REPO/private                    # on the stick: MSDM copy (never committed)
 VIRTIO_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso
 WIN_URL=https://www.microsoft.com/software-download/windows11
@@ -65,7 +65,7 @@ pick_disk() {
   [[ -b $d ]] || die "$d is not a disk"
   [[ $(basename "$d") != "$boot_dev" ]] || die "$d is the stick we booted from"
   local size; size=$(lsblk -bdno SIZE "$d")
-  (( size > MIN_DISK_GIB * 1024**3 )) || die "$d is $(human "$size"); Genesis expects at least $MIN_DISK_GIB GiB (MIN_DISK_GIB)"
+  (( size > MIN_DISK_GIB * 1024**3 )) || die "$d is $(human "$size"); DonkeyBox expects at least $MIN_DISK_GIB GiB (MIN_DISK_GIB)"
   TARGET=$d
 }
 
@@ -95,29 +95,29 @@ p_partition() {
   wipefs -a "$TARGET" >>"$LOG_FILE"
   sfdisk --wipe always --wipe-partitions always "$TARGET" >>"$LOG_FILE" <<EOF
 label: gpt
-size=${SZ_ESP}GiB,      type=U, name=genesis-esp
-size=${SZ_BOOT}GiB,     type=L, name=genesis-boot
-size=${SZ_LAUNCHER}GiB, type=L, name=genesis-launcher-a
-size=${SZ_LAUNCHER}GiB, type=L, name=genesis-launcher-b
-size=${SZ_UBUNTU}GiB,   type=L, name=genesis-ubuntu
-size=${SZ_WIN}GiB,      type=L, name=genesis-win
-size=${SZ_MAC}GiB,      type=L, name=genesis-mac
-size=${SZ_STAGING}GiB,  type=L, name=genesis-staging
+size=${SZ_ESP}GiB,      type=U, name=donkeybox-esp
+size=${SZ_BOOT}GiB,     type=L, name=donkeybox-boot
+size=${SZ_LAUNCHER}GiB, type=L, name=donkeybox-launcher-a
+size=${SZ_LAUNCHER}GiB, type=L, name=donkeybox-launcher-b
+size=${SZ_UBUNTU}GiB,   type=L, name=donkeybox-ubuntu
+size=${SZ_WIN}GiB,      type=L, name=donkeybox-win
+size=${SZ_MAC}GiB,      type=L, name=donkeybox-mac
+size=${SZ_STAGING}GiB,  type=L, name=donkeybox-staging
 EOF
   partprobe "$TARGET"; udevadm settle
-  mkfs.ext4 -q -F -L GENESIS-STAGE "$(bylabel genesis-staging)"
+  mkfs.ext4 -q -F -L DBOX-STAGE "$(bylabel donkeybox-staging)"
   ok "Partitioned $TARGET (rest of the disk stays free for the exchange partition at the end)"
   lsblk -o NAME,SIZE,PARTLABEL "$TARGET" | sed 's/^/    /'
 }
 
 mount_staging() {
   mkdir -p "$STAGING"
-  mountpoint -q "$STAGING" || mount "$(bylabel genesis-staging)" "$STAGING"
+  mountpoint -q "$STAGING" || mount "$(bylabel donkeybox-staging)" "$STAGING"
   mkdir -p "$STATE_DIR" "$STAGING/downloads"
   touch "$STATE"
   # Move the log onto the SSD so it survives the reboot.
-  [[ -f $STATE_DIR/genesis.log ]] || cp -f "$LOG_FILE" "$STATE_DIR/genesis.log" 2>/dev/null || true
-  LOG_FILE=$STATE_DIR/genesis.log
+  [[ -f $STATE_DIR/donkeybox.log ]] || cp -f "$LOG_FILE" "$STATE_DIR/donkeybox.log" 2>/dev/null || true
+  LOG_FILE=$STATE_DIR/donkeybox.log
 }
 
 p_deps_live() {
@@ -175,7 +175,7 @@ p_macos_fetch() {
 }
 
 p_winiso() {
-  local dl tree=$STAGING/build/win src=/mnt/genesis-winsrc vio=/mnt/genesis-virtio out=$STAGING/downloads/Win11_genesis_autounattend.iso
+  local dl tree=$STAGING/build/win src=/mnt/donkeybox-winsrc vio=/mnt/donkeybox-virtio out=$STAGING/downloads/Win11_donkeybox_autounattend.iso
   dl=$(eval echo "~$LIVE_USER")/Downloads
   WIN_ISO=$(ls -t "$dl"/Win11*.iso | head -1)
   rm -rf "$tree"; mkdir -p "$tree" "$src" "$vio"
@@ -200,16 +200,16 @@ p_winiso() {
   # Newest XML you downloaded from the generator wins; otherwise the sample.
   local xml; xml=$(ls -t "$dl"/autounattend*.xml 2>/dev/null | head -1 || true)
   if [[ -n $xml ]]; then info "Using your XML: $(basename "$xml")"; else xml=$REPO/windows/autounattend.sample.xml; info "Using the sample XML"; fi
-  if grep -q '@@GENESIS_PASSWORD_B64@@' "$xml"; then
-    local pw; ask_secret pw "Windows account password"; export GENESIS_WIN_PASSWORD=$pw
+  if grep -q '@@DONKEYBOX_PASSWORD_B64@@' "$xml"; then
+    local pw; ask_secret pw "Windows account password"; export DONKEYBOX_WIN_PASSWORD=$pw
   fi
   python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
-  unset GENESIS_WIN_PASSWORD
+  unset DONKEYBOX_WIN_PASSWORD
 
   local efi=efi/microsoft/boot/efisys_noprompt.bin; [[ -f $tree/$efi ]] || efi=efi/microsoft/boot/efisys.bin
   run_metered "Build unattended Windows ISO (BIOS + UEFI)" "$(du -sb "$tree" | cut -f1)" \
     "stat -c %s '$out' 2>/dev/null || echo 0" -- \
-    xorriso -as mkisofs -iso-level 3 -J -joliet-long -R -V WIN11_GENESIS \
+    xorriso -as mkisofs -iso-level 3 -J -joliet-long -R -V WIN11_DONKEYBOX \
       -b boot/etfsboot.com -no-emul-boot -boot-load-size 8 \
       -eltorito-alt-boot -e "$efi" -no-emul-boot -o "$out" "$tree"
   rm -rf "$tree"
@@ -220,16 +220,16 @@ p_ubuntu_install() {
   # Copy the kit onto the SSD so the installed system can pick it up after the reboot.
   rm -rf "$STATE_DIR/repo"; mkdir -p "$STATE_DIR/repo"
   tar -C "$REPO" --exclude=private --exclude=roms --exclude=.git -cf - . | tar -C "$STATE_DIR/repo" -xf -
-  # Settings from the stick's own genesis.conf follow you into the installed Ubuntu.
-  local over; over="$(dirname "$REPO")/genesis.conf"
-  [[ -f $over ]] && { printf '\n# ---- from the stick ----\n'; cat "$over"; } >>"$STATE_DIR/repo/genesis.conf"
+  # Settings from the stick's own donkeybox.conf follow you into the installed Ubuntu.
+  local over; over="$(dirname "$REPO")/donkeybox.conf"
+  [[ -f $over ]] && { printf '\n# ---- from the stick ----\n'; cat "$over"; } >>"$STATE_DIR/repo/donkeybox.conf"
 
   local user pw pass hash disk
   read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}
   ask_secret pw "Ubuntu login password for $user"
   ask_secret pass "Ubuntu disk encryption passphrase (LUKS, asked at every boot)"
   hash=$(openssl passwd -6 -stdin <<<"$pw"); unset pw
-  disk=$(lsblk -no PKNAME "$(bylabel genesis-ubuntu)"); disk=/dev/$disk
+  disk=$(lsblk -no PKNAME "$(bylabel donkeybox-ubuntu)"); disk=/dev/$disk
   psize() { lsblk -bno SIZE "$(bylabel "$1")"; }
   local ai=$STAGING/autoinstall; mkdir -p "$ai"; chmod 700 "$ai"
   local q=${pass//\'/\'\'}
@@ -240,18 +240,18 @@ autoinstall:
   locale: en_US.UTF-8
   keyboard: {layout: us}
   timezone: America/Denver
-  identity: {hostname: genesis, realname: '$user', username: '$user', password: '$hash'}
+  identity: {hostname: donkeybox, realname: '$user', username: '$user', password: '$hash'}
   storage:
     config:
     - {type: disk, id: disk0, path: $disk, ptable: gpt, preserve: true}
-    - {type: partition, id: p1, device: disk0, number: $P_ESP, size: $(psize genesis-esp), preserve: true, flag: boot, grub_device: true}
-    - {type: partition, id: p2, device: disk0, number: $P_BOOT, size: $(psize genesis-boot), preserve: true}
-    - {type: partition, id: p3, device: disk0, number: $P_LA, size: $(psize genesis-launcher-a), preserve: true}
-    - {type: partition, id: p4, device: disk0, number: $P_LB, size: $(psize genesis-launcher-b), preserve: true}
-    - {type: partition, id: p5, device: disk0, number: $P_UBUNTU, size: $(psize genesis-ubuntu), preserve: true}
-    - {type: partition, id: p6, device: disk0, number: $P_WIN, size: $(psize genesis-win), preserve: true}
-    - {type: partition, id: p7, device: disk0, number: $P_MAC, size: $(psize genesis-mac), preserve: true}
-    - {type: partition, id: p8, device: disk0, number: $P_STAGING, size: $(psize genesis-staging), preserve: true}
+    - {type: partition, id: p1, device: disk0, number: $P_ESP, size: $(psize donkeybox-esp), preserve: true, flag: boot, grub_device: true}
+    - {type: partition, id: p2, device: disk0, number: $P_BOOT, size: $(psize donkeybox-boot), preserve: true}
+    - {type: partition, id: p3, device: disk0, number: $P_LA, size: $(psize donkeybox-launcher-a), preserve: true}
+    - {type: partition, id: p4, device: disk0, number: $P_LB, size: $(psize donkeybox-launcher-b), preserve: true}
+    - {type: partition, id: p5, device: disk0, number: $P_UBUNTU, size: $(psize donkeybox-ubuntu), preserve: true}
+    - {type: partition, id: p6, device: disk0, number: $P_WIN, size: $(psize donkeybox-win), preserve: true}
+    - {type: partition, id: p7, device: disk0, number: $P_MAC, size: $(psize donkeybox-mac), preserve: true}
+    - {type: partition, id: p8, device: disk0, number: $P_STAGING, size: $(psize donkeybox-staging), preserve: true}
     - {type: format, id: f1, volume: p1, fstype: fat32}
     - {type: format, id: f2, volume: p2, fstype: ext4}
     - {type: dm_crypt, id: c5, volume: p5, key: '$q'}
@@ -261,9 +261,9 @@ autoinstall:
     - {type: mount, id: m1, device: f1, path: /boot/efi}
   packages: [qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
   late-commands:
-    - cp -a $STATE_DIR/repo /target/opt/genesis
-    - ln -sf /opt/genesis/scripts/genesis.sh /target/usr/local/sbin/genesis
-    - cp /target/opt/genesis/scripts/genesis-autostart.desktop /target/etc/xdg/autostart/genesis.desktop
+    - cp -a $STATE_DIR/repo /target/opt/donkeybox
+    - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
+    - cp /target/opt/donkeybox/scripts/donkeybox-autostart.desktop /target/etc/xdg/autostart/donkeybox.desktop
     - touch $STATE_DIR/ubuntu-installed
 EOF
   unset q pass
@@ -274,7 +274,7 @@ EOF
   info "It installs into the prepared partitions and never touches the VM or staging partitions."
   if command -v ubuntu-desktop-bootstrap >/dev/null; then as_user ubuntu-desktop-bootstrap >>"$LOG_FILE" 2>&1 & disown
   else info "Click 'Install Ubuntu' on the desktop."; fi
-  run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel genesis-ubuntu)" -- \
+  run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel donkeybox-ubuntu)" -- \
     bash -c "until [[ -f $STATE_DIR/ubuntu-installed ]]; do sleep 3; done"
   kill "$srv" 2>/dev/null || true
   shred -u "$ai/autoinstall.yaml"; rmdir "$ai"
@@ -282,11 +282,11 @@ EOF
 }
 
 live_main() {
-  banner "Genesis $VERSION (live session)"
-  [[ -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. Genesis refuses to run without Donkey Kong."
+  banner "DonkeyBox $VERSION (live session)"
+  [[ -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. DonkeyBox refuses to run without Donkey Kong."
   warn "ALPHA: none of this has run on the real laptop yet."
   if [[ ${1:-} == --fresh ]]; then warn "--fresh: starting over. The SSD gets wiped again (you'll type ERASE)."; fi
-  if [[ ${1:-} != --fresh && -e $(bylabel genesis-staging) ]]; then mount_staging; info "Resuming from $STATE (start over with --fresh)"
+  if [[ ${1:-} != --fresh && -e $(bylabel donkeybox-staging) ]]; then mount_staging; info "Resuming from $STATE (start over with --fresh)"
   else
     p_preflight; p_msdm; banner "Partition the SSD"; p_partition; mount_staging
     mark preflight; mark msdm; mark partition
@@ -304,13 +304,13 @@ live_main() {
   phase ubuntu      "Install Ubuntu"               p_ubuntu_install
   banner "Reboot"
   play "done"
-  info "Remove the stick and reboot. After you log in, Genesis opens by itself to build the VMs."
+  info "Remove the stick and reboot. After you log in, DonkeyBox opens by itself to build the VMs."
 }
 
 # ============================ INSTALLED UBUNTU ============================
 
-VM_DIR=/var/lib/genesis
-KEYS=/etc/genesis/keys
+VM_DIR=/var/lib/donkeybox
+KEYS=/etc/donkeybox/keys
 
 p_deps_host() {
   run_metered "Install VM packages" 0 "du -sb /var/cache/apt/archives | cut -f1" -- \
@@ -318,18 +318,18 @@ p_deps_host() {
 }
 
 make_volume() { # make_volume win|mac STATE_GIB
-  local vm=$1 sgib=$2 part; part=$(bylabel "genesis-$vm")
+  local vm=$1 sgib=$2 part; part=$(bylabel "donkeybox-$vm")
   mkdir -p "$KEYS"; chmod 700 "$KEYS"
   [[ -f $KEYS/$vm.key ]] || { dd if=/dev/urandom of="$KEYS/$vm.key" bs=512 count=8 status=none; chmod 400 "$KEYS/$vm.key"; }
   local rp; ask_secret rp "RECOVERY passphrase for the $vm volume (write it down)"
   printf '%s' "$rp" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$part"
   printf '%s' "$rp" | cryptsetup luksAddKey --key-file=- "$part" "$KEYS/$vm.key"; unset rp
-  cryptsetup open --key-file "$KEYS/$vm.key" "$part" "genesis-$vm"
-  grep -q "genesis-$vm" /etc/crypttab 2>/dev/null ||
-    echo "genesis-$vm UUID=$(blkid -s UUID -o value "$part") $KEYS/$vm.key luks,discard" >>/etc/crypttab
-  pvcreate -q "/dev/mapper/genesis-$vm"; vgcreate -q "vg_$vm" "/dev/mapper/genesis-$vm"
+  cryptsetup open --key-file "$KEYS/$vm.key" "$part" "donkeybox-$vm"
+  grep -q "donkeybox-$vm" /etc/crypttab 2>/dev/null ||
+    echo "donkeybox-$vm UUID=$(blkid -s UUID -o value "$part") $KEYS/$vm.key luks,discard" >>/etc/crypttab
+  pvcreate -q "/dev/mapper/donkeybox-$vm"; vgcreate -q "vg_$vm" "/dev/mapper/donkeybox-$vm"
   lvcreate -q -L "${sgib}G" -n state "vg_$vm"; lvcreate -q -l 100%FREE -n disk "vg_$vm"
-  mkfs.ext4 -q -L "genesis-$vm-state" "/dev/vg_$vm/state"
+  mkfs.ext4 -q -L "donkeybox-$vm-state" "/dev/vg_$vm/state"
   mkdir -p "$VM_DIR/$vm"
   grep -q "vg_$vm/state" /etc/fstab || echo "/dev/vg_$vm/state $VM_DIR/$vm ext4 defaults,nofail 0 2" >>/etc/fstab
   mount "$VM_DIR/$vm"; chmod 700 "$VM_DIR/$vm"
@@ -374,9 +374,9 @@ allow_root_display() { # QEMU runs as root (raw LVs) but shows its window on you
 p_win_install() {
   allow_root_display
   info "Windows installs by itself in the window that opens (wipes only the VM's own disk)."
-  info "When you reach the Windows desktop, shut Windows down. Genesis continues after that."
+  info "When you reach the Windows desktop, shut Windows down. DonkeyBox continues after that."
   run_metered "Windows install (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- \
-    "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_genesis_autounattend.iso" "$STAGING/downloads/virtio-win.iso"
+    "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_donkeybox_autounattend.iso" "$STAGING/downloads/virtio-win.iso"
 }
 
 p_mac_prep() {
@@ -411,10 +411,10 @@ p_mac_install() {
 p_ai() {
   # iGPU memory: let the Radeon map up to AI_GTT_GIB of system RAM for models (active after a reboot).
   local pages=$(( AI_GTT_GIB * 1024 * 1024 / 4 ))
-  printf 'options ttm pages_limit=%d page_pool_size=%d\n' "$pages" "$pages" >/etc/modprobe.d/genesis-ttm.conf
+  printf 'options ttm pages_limit=%d page_pool_size=%d\n' "$pages" "$pages" >/etc/modprobe.d/donkeybox-ttm.conf
   # IOMMU in passthrough mode: needed by the NPU driver and later for GPU passthrough.
   mkdir -p /etc/default/grub.d
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT amd_iommu=on iommu=pt"' >/etc/default/grub.d/genesis.cfg
+  echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT amd_iommu=on iommu=pt"' >/etc/default/grub.d/donkeybox.cfg
   update-grub >>"$LOG_FILE" 2>&1
   run_metered "Vulkan + Docker packages" 0 "du -sb /var/cache/apt/archives | cut -f1" -- \
     apt-get install -y mesa-vulkan-drivers vulkan-tools docker.io curl jq
@@ -436,7 +436,7 @@ p_ai() {
     if ! systemctl list-unit-files | grep -q '^lemonade'; then
       cat >/etc/systemd/system/lemonade.service <<'UNIT'
 [Unit]
-Description=Lemonade LLM server (Genesis)
+Description=Lemonade LLM server (DonkeyBox)
 After=network-online.target
 [Service]
 ExecStart=/usr/bin/lemonade-server serve --no-tray --host 127.0.0.1 --port 8000
@@ -453,7 +453,7 @@ UNIT
     run_metered "Ollama" 0 "du -sb /usr/local/lib/ollama 2>/dev/null | cut -f1" -- \
       bash -c 'curl -fsSL https://ollama.com/install.sh | sh'
     mkdir -p /etc/systemd/system/ollama.service.d
-    printf '[Service]\nEnvironment=OLLAMA_VULKAN=1\nEnvironment=OLLAMA_HOST=127.0.0.1:11434\n' >/etc/systemd/system/ollama.service.d/genesis.conf
+    printf '[Service]\nEnvironment=OLLAMA_VULKAN=1\nEnvironment=OLLAMA_HOST=127.0.0.1:11434\n' >/etc/systemd/system/ollama.service.d/donkeybox.conf
     systemctl daemon-reload; systemctl restart ollama
     for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/version >/dev/null && break; sleep 1; done
     local m mdir=/usr/share/ollama/.ollama/models
@@ -471,7 +471,7 @@ UNIT
       -e PORT=3000 -e OLLAMA_BASE_URL=http://127.0.0.1:11434 \
       -e OPENAI_API_BASE_URL=http://127.0.0.1:8000/api/v1 -e OPENAI_API_KEY=lemonade \
       -v open-webui:/app/backend/data ghcr.io/open-webui/open-webui:main >>"$LOG_FILE"
-    cat >/usr/share/applications/genesis-ai.desktop <<'DESK'
+    cat >/usr/share/applications/donkeybox-ai.desktop <<'DESK'
 [Desktop Entry]
 Type=Application
 Name=AI Workbench
@@ -484,9 +484,9 @@ DESK
 }
 
 p_cleanup() {
-  ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run genesis again when ready."
-  local disk; disk=/dev/$(lsblk -no PKNAME "$(bylabel genesis-staging)")
-  cp "$LOG_FILE" /var/log/genesis.log; LOG_FILE=/var/log/genesis.log
+  ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run donkeybox again when ready."
+  local disk; disk=/dev/$(lsblk -no PKNAME "$(bylabel donkeybox-staging)")
+  cp "$LOG_FILE" /var/log/donkeybox.log; LOG_FILE=/var/log/donkeybox.log
   [[ -n ${DASH_PID:-} ]] && kill "$DASH_PID" 2>/dev/null || true
   umount "$STAGING"
   sfdisk --delete "$disk" "$P_STAGING" >>"$LOG_FILE"
@@ -494,18 +494,18 @@ p_cleanup() {
   echo ",,L" | sfdisk --append "$disk" >>"$LOG_FILE"
   partprobe "$disk"; udevadm settle
   local n; n=$(sfdisk -d "$disk" | grep -c '^/dev/')
-  sfdisk --part-label "$disk" "$n" genesis-exchange >>"$LOG_FILE"; udevadm settle
-  mkfs.exfat -L EXCHANGE "$(bylabel genesis-exchange)" >>"$LOG_FILE"
+  sfdisk --part-label "$disk" "$n" donkeybox-exchange >>"$LOG_FILE"; udevadm settle
+  mkfs.exfat -L EXCHANGE "$(bylabel donkeybox-exchange)" >>"$LOG_FILE"
   mkdir -p /srv/exchange
-  grep -q genesis-exchange /etc/fstab || echo "PARTLABEL=genesis-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=1000,gid=1000,nofail 0 0" >>/etc/fstab
+  grep -q donkeybox-exchange /etc/fstab || echo "PARTLABEL=donkeybox-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=1000,gid=1000,nofail 0 0" >>/etc/fstab
   mount /srv/exchange
-  rm -f /etc/xdg/autostart/genesis.desktop
-  ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel genesis-exchange)")"), exFAT) mounted at /srv/exchange"
+  rm -f /etc/xdg/autostart/donkeybox.desktop
+  ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
 }
 
 installed_main() {
-  banner "Genesis $VERSION (installed Ubuntu)"
-  [[ -e $(bylabel genesis-exchange) ]] && { ok "Genesis already finished. Run VMs with /opt/genesis/scripts/vm/run-*.sh"; exit 0; }
+  banner "DonkeyBox $VERSION (installed Ubuntu)"
+  [[ -e $(bylabel donkeybox-exchange) ]] && { ok "DonkeyBox already finished. Run VMs with /opt/donkeybox/scripts/vm/run-*.sh"; exit 0; }
   mount_staging
   dash_start "$STAGING/dash" 8080
   FLOORS=("VM packages")
@@ -525,7 +525,7 @@ installed_main() {
   fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
   banner "Done"; play "done"
-  ok "Genesis finished. Windows: /opt/genesis/scripts/vm/run-windows.sh  macOS: /opt/genesis/scripts/vm/run-macos.sh"
+  ok "DonkeyBox finished. Windows: /opt/donkeybox/scripts/vm/run-windows.sh  macOS: /opt/donkeybox/scripts/vm/run-macos.sh"
 }
 
 [[ $EUID -eq 0 ]] || exec sudo -E "$SELF" "$@"

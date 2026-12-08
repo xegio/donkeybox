@@ -1,4 +1,4 @@
-<!-- VM ONLY: wipes disk 0. genesis.sh inserts this into the windowsPE Microsoft-Windows-Setup
+<!-- VM ONLY: wipes disk 0. donkeybox.sh inserts this into the windowsPE Microsoft-Windows-Setup
      component of any autounattend.xml that has no DiskConfiguration of its own. -->
 <fragment xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
 			<DiskConfiguration>

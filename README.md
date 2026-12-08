@@ -1,4 +1,4 @@
-<h1 align="center">Genesis</h1>
+<h1 align="center">DonkeyBox</h1>
 
 <p align="center">
   <img alt="Ubuntu 24.04" src="https://img.shields.io/badge/Ubuntu-24.04_LTS-E95420?style=for-the-badge&logo=ubuntu&logoColor=white">
@@ -17,12 +17,12 @@
 **Turns a brand-new laptop into the best laptop ever, and lets you play Donkey Kong while it does.**
 
 ## 🦍 The main feature: Donkey Kong
-Rebuilding a laptop means gigabytes of downloads and ISO builds, so Genesis hands you something better to do.
+Rebuilding a laptop means gigabytes of downloads and ISO builds, so DonkeyBox hands you something better to do.
 The moment the heavy lifting starts, it launches **Donkey Kong** (via MAME) in its own window on the new machine.
-You climb girders and dodge barrels while Genesis partitions, downloads, and builds your system in the background.
+You climb girders and dodge barrels while DonkeyBox partitions, downloads, and builds your system in the background.
 Progress keeps updating in the terminal and on your phone, so you always know how long until Mario has to stop.
 
-This is not optional. No `dkong.zip`, no Genesis.
+This is not optional. No `dkong.zip`, no DonkeyBox.
 
 The theme goes all the way down. Every long step is a girder with an ape at one end, and a rolling barrel marks the progress:
 
@@ -49,33 +49,33 @@ Windows ISO 🦍════════════◑────────�
 
 The elevator climbs one floor per phase. The phone dashboard has the same rolling barrel and the floor number.
 
-Make it yours: put an `ape.txt` (your own banner art) and `phase.wav`, `done.wav`, `fail.wav` in the same folder as your `dkong.zip`, and Genesis carries them onto the stick and uses them instead of the defaults.
+Make it yours: put an `ape.txt` (your own banner art) and `phase.wav`, `done.wav`, `fail.wav` in the same folder as your `dkong.zip`, and DonkeyBox carries them onto the stick and uses them instead of the defaults.
 
-There's sound too: an original 8-bit jingle on every new floor, a fanfare when it's done, and a sad slide when something fails. Want different sounds? Put your own `phase.wav`, `done.wav` and `fail.wav` in `genesis/sounds/` on the stick. The real arcade music comes from your ROM, because MAME plays it while you play.
+There's sound too: an original 8-bit jingle on every new floor, a fanfare when it's done, and a sad slide when something fails. Want different sounds? Put your own `phase.wav`, `done.wav` and `fail.wav` in `donkeybox/sounds/` on the stick. The real arcade music comes from your ROM, because MAME plays it while you play.
 
 ## Why you'd want this
 You're building a Linux AI laptop and you're done with Windows and macOS as your main OS, but you still need them
 now and then. Classic triple-boot is a mess: three bootloaders fighting, Windows updates breaking GRUB, BitLocker
 and Secure Boot drama, and partitions you're scared to touch.
 
-Genesis does it differently: **it's all Linux underneath, and it still feels like multi-boot.**
+DonkeyBox does it differently: **it's all Linux underneath, and it still feels like multi-boot.**
 
 - **Pick Ubuntu, Windows or macOS at power-on.** The Windows and macOS entries boot a tiny, locked-down Linux
   launcher that runs that one OS full-screen in a VM. To you it's a boot menu; under the hood it's one clean system.
   *(Designed in `docs/launcher-vm-design.md`, not built yet. v0.1 runs the VMs from the Ubuntu desktop.)*
 - **Or run them from the Ubuntu desktop.** Same VM definition, same disk, same Windows license, just in a window.
-- **Nothing fights.** One bootloader, one partition table Genesis owns, each OS on its own encrypted volume
+- **Nothing fights.** One bootloader, one partition table DonkeyBox owns, each OS on its own encrypted volume
   (LUKS2). Windows can't see Ubuntu, Ubuntu's drive stays locked from the VMs, and a shared exFAT partition moves files between them.
 - **Your Windows license comes along.** The OEM key is read from the laptop's firmware and given to the VM, along
   with the laptop's own hardware identity.
 - **Rebuildable in one command.** Lost, stolen or new laptop: run the same command and get the same machine back.
   Your data needs its own backup; the system doesn't.
-- **AI laptop from minute one.** On first real boot Genesis sets up a local LLM workbench: **Lemonade** (AMD's
+- **AI laptop from minute one.** On first real boot DonkeyBox sets up a local LLM workbench: **Lemonade** (AMD's
   server, Radeon GPU + Ryzen AI NPU), **Ollama** (Vulkan on the Radeon), and **Open WebUI** wired to both, then
   pulls a big starter set of models (gpt-oss, Qwen3, Qwen3-Coder, Gemma 3, Llama 3.1). It also lets the iGPU
   use 48 GB of the 64 GB RAM, so 30B-class models fit.
-- **Configurable.** `genesis.conf` sets partition sizes, which VMs to build, the macOS version, the AI stack and
-  the model list. Drop your own `genesis.conf` next to the kit to override it.
+- **Configurable.** `donkeybox.conf` sets partition sizes, which VMs to build, the macOS version, the AI stack and
+  the model list. Drop your own `donkeybox.conf` next to the kit to override it.
 
 ## What you get
 One command on the factory Windows, and the machine rebuilds itself into:
@@ -89,23 +89,23 @@ One command on the factory Windows, and the machine rebuilds itself into:
 
 ### Dependencies
 - Built and sized for a ThinkPad P14s Gen 6 AMD (Ryzen AI 7 PRO 350, 64 GB) with a 4 TB SSD. Other x86 laptops
-  with KVM and a big SSD should work after a pass over `genesis.conf` (untested).
+  with KVM and a big SSD should work after a pass over `donkeybox.conf` (untested).
 - Internet, a USB stick (16 GB+), and a Windows 11 ISO download from Microsoft (guided).
-- **A Donkey Kong ROM (`dkong.zip`).** Hard dependency. Genesis plays Donkey Kong (MAME) while it downloads,
+- **A Donkey Kong ROM (`dkong.zip`).** Hard dependency. DonkeyBox plays Donkey Kong (MAME) while it downloads,
   and refuses to run without it. Bring your own; no ROMs are shipped here.
 
 ### Start
 Open PowerShell **as Administrator** on the new laptop and paste:
 
 ```powershell
-irm https://raw.githubusercontent.com/xegio/genesis/main/dist/genesis.ps1 | iex
+irm https://raw.githubusercontent.com/xegio/donkeybox/main/dist/donkeybox.ps1 | iex
 ```
 
-**From Linux instead** (your current Genesis laptop making the next one, any Ubuntu box, or the Genesis
+**From Linux instead** (your current DonkeyBox laptop making the next one, any Ubuntu box, or the DonkeyBox
 live session cloning its own stick, Tails-style):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xegio/genesis/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/xegio/donkeybox/main/install.sh | bash
 ```
 
 > ⚠️ **It wipes the laptop's SSD** (after you type `ERASE`), and the Windows answer file in here wipes
@@ -116,36 +116,36 @@ curl -fsSL https://raw.githubusercontent.com/xegio/genesis/main/install.sh | bas
 > injection, cleanup. The progress meter and the XML tool are the only parts exercised so far.
 
 ## What happens
-1. **On the new laptop's factory Windows**, run the command above (or download `dist/genesis.ps1` and run
-   `powershell -ExecutionPolicy Bypass -File .\genesis.ps1`).
-   A file chooser asks for your `dkong.zip`; no ROM, no Genesis. It downloads Ubuntu 24.04.x (checksum
+1. **On the new laptop's factory Windows**, run the command above (or download `dist/donkeybox.ps1` and run
+   `powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1`).
+   A file chooser asks for your `dkong.zip`; no ROM, no DonkeyBox. It downloads Ubuntu 24.04.x (checksum
    verified), builds a blank stick (16 GB+) into the live stick with the kit and ROM on it, and reboots into it.
-2. **In the Ubuntu live session:** open a terminal and run `sudo /cdrom/genesis/scripts/genesis.sh`.
+2. **In the Ubuntu live session:** open a terminal and run `sudo /cdrom/donkeybox/scripts/donkeybox.sh`.
    It saves the firmware key, wipes the SSD (asks you to type ERASE), downloads everything to a
    staging partition on the SSD while you play Donkey Kong, builds the unattended Windows ISO and installs Ubuntu.
-3. **After the reboot:** log in and Genesis reopens by itself: it sets up the AI workbench and pulls the models,
+3. **After the reboot:** log in and DonkeyBox reopens by itself: it sets up the AI workbench and pulls the models,
    builds the Windows and macOS VMs, then deletes staging and creates the exchange partition.
 
 **Practice run first (recommended):** `windows/test-vm.ps1` builds a VirtualBox VM that looks like the laptop
 (your real Windows key table in its firmware, Lenovo identity, 4 TB sparse NVMe disk, nested virtualization) and
 boots your real stick in it, with test-sized settings. Build the stick, answer N at reboot, then in Administrator PowerShell:
-`irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1 | iex`
+`irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1 | iex`
 
 Live progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/`.
 Run it again at any point and it resumes where it stopped. To start over from a blank disk, boot the stick and run it with `--fresh`.
 
 ## Layout
-- `dist/genesis.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/genesis.ps1`, so the stick gets the exact kit that version shipped with)
-- `install.sh`, `scripts/make-stick.sh` – the same stick builder for Linux (also clones a Genesis stick)
+- `dist/donkeybox.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/donkeybox.ps1`, so the stick gets the exact kit that version shipped with)
+- `install.sh`, `scripts/make-stick.sh` – the same stick builder for Linux (also clones a DonkeyBox stick)
 - `windows/test-vm.ps1` – practice run in VirtualBox. Remove it afterwards with
-  `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1))) -Remove`
-- `scripts/genesis.sh` – everything else (live session, then installed Ubuntu)
+  `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove`
+- `scripts/donkeybox.sh` – everything else (live session, then installed Ubuntu)
 - `scripts/lib/ui.sh` – progress meter (bar, %, GiB, EMA-smoothed ETA) and phone dashboard
 - `scripts/prep_xml.py` – checks the unattended XML: refuses product keys, adds the VM disk layout, fills the password
 - `scripts/vm/run-windows.sh`, `run-macos.sh` – the VM definitions (also meant for the launcher later)
 - `windows/autounattend.sample.xml` – **VM ONLY: wipes disk 0.** No key, no password; its top comment is the generator link with your options
 - `windows/disk-layout.fragment.xml` – the disk-0 layout re-inserted into any regenerated XML
-- `genesis.conf` – sizes, VMs, AI stack, models
+- `donkeybox.conf` – sizes, VMs, AI stack, models
 - `docs/PLAN.md`, `RELEASE-NOTES.md`, `VERSION`
 - `docs/launcher-vm-design.md` – the target architecture (launcher VMs, encryption, disk layout)
 - `docs/install-guide-manual.md` – the older by-hand install guide (Ubuntu + VMs), kept as a fallback

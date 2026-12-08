@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Prepare an autounattend.xml for the Genesis Windows VM ISO.
+"""Prepare an autounattend.xml for the DonkeyBox Windows VM ISO.
 
 prep_xml.py IN.xml OUT.xml FRAGMENT.xml
   - refuses any XML that carries a product key (the key comes from firmware MSDM)
   - inserts the VM disk layout if the XML has none
-  - fills @@GENESIS_PASSWORD_B64@@ from env GENESIS_WIN_PASSWORD (generator's obscured format)
+  - fills @@DONKEYBOX_PASSWORD_B64@@ from env DONKEYBOX_WIN_PASSWORD (generator's obscured format)
 """
 import base64, os, re, sys
 
@@ -25,11 +25,11 @@ if "<DiskConfiguration>" not in s:
     s = s[: m.end()] + inner + s[m.end():]
     print("inserted VM disk layout (disk 0 wipe)")
 
-if "@@GENESIS_PASSWORD_B64@@" in s:
-    pw = os.environ.get("GENESIS_WIN_PASSWORD")
+if "@@DONKEYBOX_PASSWORD_B64@@" in s:
+    pw = os.environ.get("DONKEYBOX_WIN_PASSWORD")
     if not pw:
-        sys.exit("REFUSED: XML needs a password and GENESIS_WIN_PASSWORD is not set.")
-    s = s.replace("@@GENESIS_PASSWORD_B64@@", base64.b64encode((pw + "Password").encode("utf-16-le")).decode())
+        sys.exit("REFUSED: XML needs a password and DONKEYBOX_WIN_PASSWORD is not set.")
+    s = s.replace("@@DONKEYBOX_PASSWORD_B64@@", base64.b64encode((pw + "Password").encode("utf-16-le")).decode())
 
 open(dst, "w", encoding="utf-8").write(s)
 print("ok")

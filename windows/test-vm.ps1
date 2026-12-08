@@ -1,29 +1,29 @@
 <#
-  Genesis practice run: a VirtualBox VM that looks like the real laptop, so the whole install can be
+  DonkeyBox practice run: a VirtualBox VM that looks like the real laptop, so the whole install can be
   rehearsed without wiping anything real.
 
-    - Your laptop's real MSDM table (Windows key) is put into the VM's firmware, so Genesis finds it
-      exactly like on the real machine. The file stays in %LOCALAPPDATA%\Genesis\test, never in the repo.
+    - Your laptop's real MSDM table (Windows key) is put into the VM's firmware, so DonkeyBox finds it
+      exactly like on the real machine. The file stays in %LOCALAPPDATA%\DonkeyBox\test, never in the repo.
     - Lenovo SMBIOS identity copied from this PC.
     - 4 TB NVMe disk that only uses the space actually written (sparse VDI): expect 150-250 GB on your drive.
-    - Nested virtualization on, so Genesis can build its Windows and macOS VMs inside.
-    - Boots your real Genesis stick (raw USB passthrough).
-    - Writes a genesis.conf to the stick with test-friendly settings (smaller VMs, one small model).
+    - Nested virtualization on, so DonkeyBox can build its Windows and macOS VMs inside.
+    - Boots your real DonkeyBox stick (raw USB passthrough).
+    - Writes a donkeybox.conf to the stick with test-friendly settings (smaller VMs, one small model).
 
   Steps:
     1. Build the stick as normal (the one-liner), but answer N at "Reboot now?".
-    2. Administrator PowerShell:  irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1 | iex
-    3. Watch it run in the VirtualBox window. In the live session: sudo /cdrom/genesis/scripts/genesis.sh
+    2. Administrator PowerShell:  irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1 | iex
+    3. Watch it run in the VirtualBox window. In the live session: sudo /cdrom/donkeybox/scripts/donkeybox.sh
 
   Undo afterwards (deletes the VM and its disk, puts the stick back online):
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1))) -Remove
+    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove
 
   STATUS: 0.1.0-alpha, UNTESTED.
 #>
 param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
-$Name  = 'genesis-test'
-$Dir   = Join-Path $env:LOCALAPPDATA 'Genesis\test'
+$Name  = 'donkeybox-test'
+$Dir   = Join-Path $env:LOCALAPPDATA 'DonkeyBox\test'
 $VBox  = Join-Path $env:ProgramFiles 'Oracle\VirtualBox\VBoxManage.exe'
 function Say($m, $c = 'Cyan') { Write-Host ("[{0}] {1}" -f (Get-Date -f HH:mm:ss), $m) -ForegroundColor $c }
 function VBM { & $VBox @args; if ($LASTEXITCODE) { throw "VBoxManage $($args[0]) failed" } }
@@ -53,7 +53,7 @@ $hv  = (bcdedit /enum '{current}' | Select-String 'hypervisorlaunchtype\s+(\w+)'
 if ($vbs -eq 2 -or $hv -eq 'Auto') {
     Write-Host @"
 Windows' own hypervisor is on (Hyper-V / Memory Integrity / VBS). VirtualBox then runs on top of it and
-the nested VMs Genesis builds won't work. To turn it off for the test:
+the nested VMs DonkeyBox builds won't work. To turn it off for the test:
   1. Windows Security > Device security > Core isolation > Memory integrity: Off
   2. bcdedit /set hypervisorlaunchtype off
   3. Reboot, then run this script again.
@@ -83,20 +83,20 @@ if ($msdm -and [Text.Encoding]::ASCII.GetString($msdm, 0, 4) -eq 'MSDM') {
     [IO.File]::WriteAllBytes($msdmFile, $msdm)
     Say "MSDM table saved ($($msdm.Length) bytes). It goes into the VM's firmware, never into the repo." Green
 } else {
-    Say 'This PC has no MSDM table: the test VM will have no OEM key (Genesis warns and carries on).' Yellow
+    Say 'This PC has no MSDM table: the test VM will have no OEM key (DonkeyBox warns and carries on).' Yellow
     $msdmFile = $null
 }
 
 # ---- 3. The stick ----
 $usb = @(Get-Disk | Where-Object BusType -eq 'USB')
-if (-not $usb) { throw 'No USB stick found. Build it with genesis.ps1 first (answer N at reboot).' }
+if (-not $usb) { throw 'No USB stick found. Build it with donkeybox.ps1 first (answer N at reboot).' }
 $usb | Format-Table Number, FriendlyName, @{n='GB';e={[int]($_.Size/1GB)}} | Out-Host
-$num = Read-Host "Disk number of the Genesis stick [$($usb[0].Number)]"; if (-not $num) { $num = $usb[0].Number }
+$num = Read-Host "Disk number of the DonkeyBox stick [$($usb[0].Number)]"; if (-not $num) { $num = $usb[0].Number }
 $stick = Get-Disk -Number $num
-$vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'GENESIS'
-if (-not $vol) { throw "Disk $num has no GENESIS volume. Is it the stick genesis.ps1 built?" }
+$vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'DONKEYBOX'
+if (-not $vol) { throw "Disk $num has no DONKEYBOX volume. Is it the stick donkeybox.ps1 built?" }
 
-# Test settings ride on the stick (genesis.sh reads <stick>\genesis.conf and carries it into the installed Ubuntu).
+# Test settings ride on the stick (donkeybox.sh reads <stick>\donkeybox.conf and carries it into the installed Ubuntu).
 @'
 # Written by test-vm.ps1: practice run inside VirtualBox (8 cores, 32 GB)
 WIN_VCPUS=4
@@ -105,7 +105,7 @@ MAC_VCPUS=4
 MAC_MEM=8G
 AI_GTT_GIB=4
 OLLAMA_MODELS="llama3.2:3b"
-'@ | Set-Content -Encoding ascii "$($vol.DriveLetter):\genesis.conf"
+'@ | Set-Content -Encoding ascii "$($vol.DriveLetter):\donkeybox.conf"
 Say 'Test settings written to the stick (smaller VMs, one small model).' Green
 
 # Windows must let go of the stick before the VM can own it.
@@ -120,7 +120,7 @@ VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
     --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `
     --usb-xhci on --mouse usbtablet --clipboard-mode bidirectional
-$ssd = Join-Path $Dir "$Name\genesis-ssd.vdi"
+$ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
 VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
 VBM storagectl $Name --name NVMe --add pcie --controller NVMe --portcount 2
 VBM storageattach $Name --storagectl NVMe --port 0 --device 0 --type hdd --medium $ssd --nonrotational on
@@ -140,5 +140,5 @@ Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse NVMe, nested virtualization, 
 
 VBM startvm $Name | Out-Null
 Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow
-Say 'In the live session open a terminal:  sudo /cdrom/genesis/scripts/genesis.sh' Yellow
+Say 'In the live session open a terminal:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Yellow
 Say "When you're done testing, remove it with the -Remove command in the README (and undo the hypervisor change)." Yellow
