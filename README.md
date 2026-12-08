@@ -41,8 +41,12 @@ Genesis does it differently: **it's all Linux underneath, and it still feels lik
   with the laptop's own hardware identity.
 - **Rebuildable in one command.** Lost, stolen or new laptop: run the same command and get the same machine back.
   Your data needs its own backup; the system doesn't.
-- **AI workbench (planned):** on first real boot, Genesis sets up a local LLM stack tuned for the laptop's GPU
-  and NPU, so it's an AI laptop from minute one.
+- **AI laptop from minute one.** On first real boot Genesis sets up a local LLM workbench: **Lemonade** (AMD's
+  server, Radeon GPU + Ryzen AI NPU), **Ollama** (Vulkan on the Radeon), and **Open WebUI** wired to both, then
+  pulls a big starter set of models (gpt-oss, Qwen3, Qwen3-Coder, Gemma 3, Llama 3.1). It also lets the iGPU
+  use 48 GB of the 64 GB RAM, so 30B-class models fit.
+- **Configurable.** `genesis.conf` sets partition sizes, which VMs to build, the macOS version, the AI stack and
+  the model list. Drop your own `genesis.conf` next to the kit to override it.
 
 ## What you get
 One command on the factory Windows, and the machine rebuilds itself into:
@@ -51,11 +55,12 @@ One command on the factory Windows, and the machine rebuilds itself into:
   to the VM along with the laptop's real SMBIOS identity, a virtual TPM and Secure Boot.
 - **macOS** as a VM (OSX-KVM).
 - Each VM on its own encrypted volume, plus a shared exFAT exchange partition.
+- A local AI workbench at `http://localhost:3000` (Open WebUI + Ollama + Lemonade) with models preloaded.
 - Live progress everywhere: colored bars, GiB, smoothed ETAs, and a dashboard you can watch from your phone.
 
 ### Dependencies
-- Today: a ThinkPad P14s Gen 6 AMD with a 4 TB SSD (what it's built and sized for). Making the machine, disk sizes
-  and VMs configurable is next on the list, so other x86 laptops with KVM can use it too.
+- Built and sized for a ThinkPad P14s Gen 6 AMD (Ryzen AI 7 PRO 350, 64 GB) with a 4 TB SSD. Other x86 laptops
+  with KVM and a big SSD should work after a pass over `genesis.conf` (untested).
 - Internet, a USB stick (16 GB+), and a Windows 11 ISO download from Microsoft (guided).
 - **A Donkey Kong ROM (`dkong.zip`).** Hard dependency. Genesis plays Donkey Kong (MAME) while it downloads,
   and refuses to run without it. Bring your own; no ROMs are shipped here.
@@ -82,8 +87,8 @@ irm https://raw.githubusercontent.com/xegio/genesis/main/dist/genesis.ps1 | iex
 2. **In the Ubuntu live session:** open a terminal and run `sudo /cdrom/genesis/scripts/genesis.sh`.
    It saves the firmware key, wipes the SSD (asks you to type ERASE), downloads everything to a
    staging partition on the SSD while you play Donkey Kong, builds the unattended Windows ISO and installs Ubuntu.
-3. **After the reboot:** log in and Genesis reopens by itself to build the Windows and macOS VMs,
-   then deletes staging and creates the exchange partition.
+3. **After the reboot:** log in and Genesis reopens by itself: it sets up the AI workbench and pulls the models,
+   builds the Windows and macOS VMs, then deletes staging and creates the exchange partition.
 
 Live progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/`.
 Run it again at any point and it resumes where it stopped.
@@ -96,6 +101,7 @@ Run it again at any point and it resumes where it stopped.
 - `scripts/vm/run-windows.sh`, `run-macos.sh` – the VM definitions (also meant for the launcher later)
 - `windows/autounattend.sample.xml` – **VM ONLY: wipes disk 0.** No key, no password; its top comment is the generator link with your options
 - `windows/disk-layout.fragment.xml` – the disk-0 layout re-inserted into any regenerated XML
+- `genesis.conf` – sizes, VMs, AI stack, models
 - `docs/PLAN.md`, `RELEASE-NOTES.md`, `VERSION`
 - `docs/launcher-vm-design.md` – the target architecture (launcher VMs, encryption, disk layout)
 - `docs/install-guide-manual.md` – the older by-hand install guide (Ubuntu + VMs), kept as a fallback

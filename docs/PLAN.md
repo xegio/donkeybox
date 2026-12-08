@@ -35,6 +35,9 @@ Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0),
 ## Phase 4 – Install Ubuntu to the SSD
 - Ubuntu installer (autoinstall where possible) into the pre-made LUKS2 Ubuntu partition. Reboot.
 
+## Phase 5a – AI workbench (first boot)
+- Lemonade (GPU + NPU), Ollama (Vulkan), Open WebUI on :3000, starter models from `genesis.conf`, iGPU GTT 48 GiB.
+
 ## Phase 5 – After first boot (same script, resumes)
 - Install QEMU/KVM, OVMF, swtpm. Create VM volumes (LUKS2 > LVM disk + state).
 - Windows VM: `-acpitable file=MSDM`, Lenovo SMBIOS values, swtpm, OVMF; boots the built ISO unattended.
@@ -47,5 +50,6 @@ Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0),
 ## Decisions (Beast, 2026-12-08)
 1. Staging is a temporary partition, deleted at the end.
 2. macOS VM is in v1.
-3. Ubuntu install: autoinstall, asking only for the disk passphrase, user and password (default, say if you want the normal installer).
-4. First real run is a clean test from scratch, not reusing the current recovery stick.
+3. AI stack: Lemonade + Ollama + Open WebUI, loaded with models (Beast: "load it up").
+4. Ubuntu install: autoinstall, asking only for the disk passphrase, user and password (default, say if you want the normal installer).
+5. First real run is a clean test from scratch, not reusing the current recovery stick.

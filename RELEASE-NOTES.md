@@ -18,5 +18,9 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
     swtpm + Secure Boot OVMF, macOS VM via OSX-KVM, cleanup (staging → exFAT exchange).
   - Progress meter with EMA ETA and a phone dashboard on port 8080.
 - Windows start: one-liner (`irm …/dist/genesis.ps1 | iex`) or the downloaded file; kit embedded by `tools/bundle.sh`. File chooser for `dkong.zip`; hard fail without it, in Windows and in the live session.
+- `genesis.conf`: partition sizes, VM toggles, macOS version, AI stack and model list (overridable from the stick).
+- AI workbench phase on first boot: Lemonade (PPA) + FastFlowLM NPU runtime, Ollama (Vulkan), Open WebUI (Docker, :3000),
+  starter models (~80 GB), iGPU GTT raised to 48 GiB, IOMMU passthrough mode.
+- README pitch: all-Linux triple-boot AI laptop.
 - Checked so far: shell lint clean, meter and XML tool run in a test container. genesis.ps1 has not been run or parse-checked.
 - Everything else UNTESTED.

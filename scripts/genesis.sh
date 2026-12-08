@@ -16,8 +16,13 @@ export LOG_FILE=/var/log/genesis.log
 source "$REPO/scripts/lib/ui.sh"
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
 
-# ---------------- layout (GiB), from docs/launcher-vm-design ----------------
-SZ_ESP=1 SZ_BOOT=1 SZ_LAUNCHER=4 SZ_UBUNTU=1229 SZ_WIN=1024 SZ_MAC=512 SZ_STAGING=128
+# ---------------- settings: genesis.conf, overridable by a genesis.conf in the stick's root ----------------
+# shellcheck source=../genesis.conf
+source "$REPO/genesis.conf"
+for _c in "$(dirname "$REPO")/genesis.conf" /etc/genesis/genesis.conf; do
+  # shellcheck source=/dev/null
+  [[ -f $_c ]] && source "$_c"
+done
 # Partition numbers are fixed; everything is found by PARTLABEL afterwards.
 P_ESP=1 P_BOOT=2 P_LA=3 P_LB=4 P_UBUNTU=5 P_WIN=6 P_MAC=7 P_STAGING=8
 STAGING=/mnt/staging
@@ -55,7 +60,7 @@ pick_disk() {
   [[ -b $d ]] || die "$d is not a disk"
   [[ $(basename "$d") != "$boot_dev" ]] || die "$d is the stick we booted from"
   local size; size=$(lsblk -bdno SIZE "$d")
-  (( size > 3500 * 1024**3 )) || die "$d is $(human "$size"); Genesis expects the 4 TB drive"
+  (( size > MIN_DISK_GIB * 1024**3 )) || die "$d is $(human "$size"); Genesis expects at least $MIN_DISK_GIB GiB (MIN_DISK_GIB)"
   TARGET=$d
 }
 
@@ -159,7 +164,7 @@ p_downloads() {
 p_macos_fetch() {
   local k=$STAGING/downloads/OSX-KVM
   [[ -d $k/.git ]] || run_metered "Clone OSX-KVM" 0 "du -sb '$k' 2>/dev/null | cut -f1" -- git clone --depth 1 "$OSXKVM_URL" "$k"
-  local v; read -r -p "macOS version [tahoe = last Intel release; or sequoia]: " v; v=${v:-tahoe}
+  local v=$MACOS_VERSION
   echo "$v" >"$STATE_DIR/macos-version"
   # fetch-macOS-v2.py draws its own progress bar.
   (cd "$k" && python3 fetch-macOS-v2.py -s "$v") | tee -a "$LOG_FILE"
@@ -287,8 +292,8 @@ live_main() {
   phase deps_live   "Live-session tools"           p_deps_live
   p_donkey_kong   # every run, not just the first: it's mandatory
   phase downloads   "Downloads"                    p_downloads
-  phase macos_fetch "macOS recovery image"         p_macos_fetch
-  phase winiso      "Unattended Windows ISO"       p_winiso
+  [[ $ENABLE_MACOS == yes ]] && phase macos_fetch "macOS recovery image" p_macos_fetch
+  [[ $ENABLE_WINDOWS == yes ]] && phase winiso "Unattended Windows ISO" p_winiso
   phase ubuntu      "Install Ubuntu"               p_ubuntu_install
   banner "Reboot"
   info "Remove the stick and reboot. After you log in, Genesis opens by itself to build the VMs."
@@ -394,6 +399,82 @@ p_mac_install() {
     "$REPO/scripts/vm/run-macos.sh" --install
 }
 
+# ------------------------------ AI workbench ------------------------------
+p_ai() {
+  # iGPU memory: let the Radeon map up to AI_GTT_GIB of system RAM for models (active after a reboot).
+  local pages=$(( AI_GTT_GIB * 1024 * 1024 / 4 ))
+  printf 'options ttm pages_limit=%d page_pool_size=%d\n' "$pages" "$pages" >/etc/modprobe.d/genesis-ttm.conf
+  # IOMMU in passthrough mode: needed by the NPU driver and later for GPU passthrough.
+  mkdir -p /etc/default/grub.d
+  echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT amd_iommu=on iommu=pt"' >/etc/default/grub.d/genesis.cfg
+  update-grub >>"$LOG_FILE" 2>&1
+  run_metered "Vulkan + Docker packages" 0 "du -sb /var/cache/apt/archives | cut -f1" -- \
+    apt-get install -y mesa-vulkan-drivers vulkan-tools docker.io curl jq
+  ok "iGPU may use ${AI_GTT_GIB} GiB for models after the next reboot"
+
+  if [[ $ENABLE_LEMONADE == yes ]]; then
+    info "Installing Lemonade from ppa:lemonade-team/stable (apt shows its own progress)"
+    { add-apt-repository -y ppa:lemonade-team/stable && apt-get update && apt-get install -y lemonade-server; } 2>&1 | tee -a "$LOG_FILE" \
+      || warn "Lemonade install failed (PPA may not cover 24.04 yet). Ollama still works."
+    # FastFlowLM = the NPU runtime; not in the PPA, so take the newest .deb from its GitHub releases.
+    local deb; deb=$(curl -fsSL https://api.github.com/repos/FastFlowLM/FastFlowLM/releases/latest |
+      jq -r '.assets[].browser_download_url | select(endswith(".deb"))' | grep -m1 -E '24\.04|noble' || true)
+    if [[ -n $deb ]]; then
+      download "$deb" /tmp/fastflowlm.deb "FastFlowLM (NPU runtime)"
+      apt-get install -y /tmp/fastflowlm.deb >>"$LOG_FILE" 2>&1 && ok "NPU runtime installed" || warn "FastFlowLM install failed: Lemonade runs on the GPU only."
+    else
+      warn "No FastFlowLM build for Ubuntu 24.04 found: Lemonade runs on the GPU only for now."
+    fi
+    if ! systemctl list-unit-files | grep -q '^lemonade'; then
+      cat >/etc/systemd/system/lemonade.service <<'UNIT'
+[Unit]
+Description=Lemonade LLM server (Genesis)
+After=network-online.target
+[Service]
+ExecStart=/usr/bin/lemonade-server serve --no-tray --host 127.0.0.1 --port 8000
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT
+    fi
+    systemctl daemon-reload; systemctl enable --now "$(systemctl list-unit-files | awk '/^lemonade/{print $1; exit}')" >>"$LOG_FILE" 2>&1 \
+      && ok "Lemonade on http://localhost:8000" || warn "Lemonade did not start; see $LOG_FILE"
+  fi
+
+  if [[ $ENABLE_OLLAMA == yes ]]; then
+    run_metered "Ollama" 0 "du -sb /usr/local/lib/ollama 2>/dev/null | cut -f1" -- \
+      bash -c 'curl -fsSL https://ollama.com/install.sh | sh'
+    mkdir -p /etc/systemd/system/ollama.service.d
+    printf '[Service]\nEnvironment=OLLAMA_VULKAN=1\nEnvironment=OLLAMA_HOST=127.0.0.1:11434\n' >/etc/systemd/system/ollama.service.d/genesis.conf
+    systemctl daemon-reload; systemctl restart ollama
+    for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/version >/dev/null && break; sleep 1; done
+    local m mdir=/usr/share/ollama/.ollama/models
+    for m in $OLLAMA_MODELS; do
+      run_metered "Model $m" 0 "du -sb $mdir 2>/dev/null | cut -f1" -- ollama pull "$m"
+    done
+  fi
+
+  if [[ $ENABLE_OPENWEBUI == yes ]]; then
+    systemctl enable --now docker >>"$LOG_FILE" 2>&1
+    run_metered "Open WebUI image" 0 "du -sb /var/lib/docker 2>/dev/null | cut -f1" -- \
+      docker pull ghcr.io/open-webui/open-webui:main
+    docker rm -f open-webui >/dev/null 2>&1 || true
+    docker run -d --name open-webui --restart always --network host \
+      -e PORT=3000 -e OLLAMA_BASE_URL=http://127.0.0.1:11434 \
+      -e OPENAI_API_BASE_URL=http://127.0.0.1:8000/api/v1 -e OPENAI_API_KEY=lemonade \
+      -v open-webui:/app/backend/data ghcr.io/open-webui/open-webui:main >>"$LOG_FILE"
+    cat >/usr/share/applications/genesis-ai.desktop <<'DESK'
+[Desktop Entry]
+Type=Application
+Name=AI Workbench
+Comment=Open WebUI (Ollama + Lemonade)
+Exec=xdg-open http://localhost:3000
+Icon=applications-science
+DESK
+    ok "Open WebUI on http://localhost:3000 (app menu: AI Workbench). First account you create is the admin."
+  fi
+}
+
 p_cleanup() {
   ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run genesis again when ready."
   local disk; disk=/dev/$(lsblk -no PKNAME "$(bylabel genesis-staging)")
@@ -420,10 +501,15 @@ installed_main() {
   mount_staging
   dash_start "$STAGING/dash" 8080
   phase deps_host    "VM packages"                p_deps_host
-  phase win_prep     "Windows VM volume + config" p_win_prep
-  phase win_install  "Install Windows (unattended)" p_win_install
-  phase mac_prep     "macOS VM volume + config"   p_mac_prep
-  phase mac_install  "Install macOS"              p_mac_install
+  [[ $ENABLE_AI == yes ]] && phase ai          "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
+  if [[ $ENABLE_WINDOWS == yes ]]; then
+    phase win_prep     "Windows VM volume + config"   p_win_prep
+    phase win_install  "Install Windows (unattended)" p_win_install
+  fi
+  if [[ $ENABLE_MACOS == yes ]]; then
+    phase mac_prep     "macOS VM volume + config"   p_mac_prep
+    phase mac_install  "Install macOS"              p_mac_install
+  fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
   banner "Done"
   ok "Genesis finished. Windows: /opt/genesis/scripts/vm/run-windows.sh  macOS: /opt/genesis/scripts/vm/run-macos.sh"
