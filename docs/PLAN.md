@@ -5,15 +5,14 @@ Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0),
 (state file on the SSD), asks before anything destructive, and shows a live progress bar
 (color, percent, GiB, EMA-smoothed ETA). Nothing large ever lands on the stick.
 
-## Stage 0 – From factory Windows (`windows/genesis.ps1`, nothing destructive)
-- Check the hardware, and save the MSDM table (via GetSystemFirmwareTable) and the OEM key to the stick's private folder. Two copies: this one and the Linux one in Phase 0.
-- If BitLocker is on, show the recovery key so it can be saved (only matters if you keep the old disk).
-- Use the existing Genesis stick, or build one: download Ubuntu with a progress bar and write the stick.
+## Stage 0 – From factory Windows (`windows/genesis.ps1`, dumb on purpose)
+- Download Ubuntu (progress bar) and write the Genesis stick, or skip if you already have one.
 - Set a one-time boot into the stick and reboot (or tell you which key to press if firmware refuses).
+- That's it. The key, MSDM and everything else happen in the live session.
 
 ## Phase 0 – Preflight (Ubuntu live)
 - Confirm AMD P14s, internet, target disk = the 4 TB P310 (by model + serial, typed confirmation before wipe).
-- Copy the MSDM table (`/sys/firmware/acpi/tables/MSDM`) to the stick's private folder and show the key once. Never committed.
+- Read the MSDM table (`/sys/firmware/acpi/tables/MSDM`; it lives in firmware, so wiping the SSD doesn't touch it), save a copy to the stick's private folder, show the key once. Never committed.
 
 ## Phase 1 – Partition the SSD (DESTRUCTIVE, asks first)
 - Create the final GPT layout from the design doc (ESP, /boot, launcher A/B, Ubuntu, Windows, macOS, exchange).
