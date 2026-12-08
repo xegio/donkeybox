@@ -5,6 +5,7 @@
   <img alt="Windows 11 VM" src="https://img.shields.io/badge/Windows_11-VM-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4OCA4OCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGg0MnY0Mkgwek00NiAwaDQydjQySDQ2ek0wIDQ2aDQydjQySDB6TTQ2IDQ2aDQydjQySDQ2eiIvPjwvc3ZnPg%3D%3D">
   <img alt="macOS VM" src="https://img.shields.io/badge/macOS-VM-000000?style=for-the-badge&logo=apple&logoColor=white">
   <img alt="Donkey Kong required" src="https://img.shields.io/badge/🦍_Donkey_Kong-REQUIRED-B22222?style=for-the-badge">
+  <img alt="Runs on Pebble" src="https://img.shields.io/badge/⌚_runs_on-Pebble-FA5521?style=for-the-badge">
 </p>
 <p align="center">
   <img alt="QEMU/KVM" src="https://img.shields.io/badge/QEMU-KVM-FF6600?style=flat-square&logo=qemu&logoColor=white">
