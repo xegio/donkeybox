@@ -2,7 +2,7 @@
 # Genesis: turns a blank ThinkPad P14s Gen 6 AMD (4 TB Crucial P310) into the multi-boot
 # virtualization setup. Run as root. Resumable: run it again and it continues where it stopped.
 #
-#   Ubuntu live session (from the Genesis stick):  sudo ./genesis/scripts/genesis.sh
+#   Ubuntu live session (from the Genesis stick):  sudo ./genesis/scripts/genesis.sh   [--fresh = start over]
 #   After the first boot of the installed Ubuntu:   it starts by itself (or: sudo genesis)
 #
 # STATUS: 0.1.0-alpha. NOTHING HERE HAS RUN ON THE REAL LAPTOP YET. Every phase is UNTESTED.
@@ -291,7 +291,8 @@ live_main() {
   banner "Genesis $VERSION (live session)"
   [[ -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. Genesis refuses to run without Donkey Kong."
   warn "ALPHA: none of this has run on the real laptop yet."
-  if [[ -e $(bylabel genesis-staging) ]]; then mount_staging; info "Resuming from $STATE"
+  if [[ ${1:-} == --fresh ]]; then warn "--fresh: starting over. The SSD gets wiped again (you'll type ERASE)."; fi
+  if [[ ${1:-} != --fresh && -e $(bylabel genesis-staging) ]]; then mount_staging; info "Resuming from $STATE (start over with --fresh)"
   else
     p_preflight; p_msdm; banner "Partition the SSD"; p_partition; mount_staging
     mark preflight; mark msdm; mark partition
@@ -535,4 +536,4 @@ installed_main() {
 
 [[ $EUID -eq 0 ]] || exec sudo -E "$SELF" "$@"
 touch "$LOG_FILE"
-if is_live; then live_main; else installed_main; fi
+if is_live; then live_main "$@"; else installed_main; fi

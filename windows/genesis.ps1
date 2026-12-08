@@ -71,6 +71,8 @@ Write-Host "This ERASES disk $num ($($disk.FriendlyName), $(Human $disk.Size))."
 if ((Read-Host 'Type ERASE to continue') -cne 'ERASE') { throw 'Stopped. Nothing changed.' }
 
 # ---- 3. FAT32 stick with the ISO's files (UEFI boots it directly; the stick stays writable) ----
+if ($disk.IsOffline) { Set-Disk -Number $num -IsOffline $false }   # test-vm.ps1 leaves the stick offline
+if ($disk.IsReadOnly) { Set-Disk -Number $num -IsReadOnly $false }
 Clear-Disk -Number $num -RemoveData -RemoveOEM -Confirm:$false
 Initialize-Disk -Number $num -PartitionStyle GPT
 $part = New-Partition -DiskNumber $num -Size 16GB -AssignDriveLetter

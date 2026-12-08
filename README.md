@@ -125,7 +125,7 @@ boots your real stick in it, with test-sized settings. Build the stick, answer N
 `irm https://raw.githubusercontent.com/xegio/genesis/main/windows/test-vm.ps1 | iex`
 
 Live progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/`.
-Run it again at any point and it resumes where it stopped.
+Run it again at any point and it resumes where it stopped. To start over from a blank disk, boot the stick and run it with `--fresh`.
 
 ## Layout
 - `dist/genesis.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/genesis.ps1`, so the stick gets the exact kit that version shipped with)
