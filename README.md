@@ -79,6 +79,8 @@ Run it again at any point and it resumes where it stopped.
 - `windows/autounattend.sample.xml` – **VM ONLY: wipes disk 0.** No key, no password; its top comment is the generator link with your options
 - `windows/disk-layout.fragment.xml` – the disk-0 layout re-inserted into any regenerated XML
 - `docs/PLAN.md`, `RELEASE-NOTES.md`, `VERSION`
+- `docs/launcher-vm-design.md` – the target architecture (launcher VMs, encryption, disk layout)
+- `docs/install-guide-manual.md` – the older by-hand install guide (Ubuntu + VMs), kept as a fallback
 
 ## Never committed
 MSDM tables, product keys, ROMs, ISOs and WIMs are blocked by `.gitignore`. Keep it that way.
