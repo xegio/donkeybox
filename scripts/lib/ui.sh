@@ -23,10 +23,10 @@ secret() { printf '%s%s%s\n' "$C_BOLD$C_Y" "$*" "$C_0"; }
 
 banner() {
   local t="$*"
-  printf '\n%s     .-"""-.%s\n' "$C_Y" "$C_0"
-  printf '%s    ( o   o )   %sBARRELS INCOMING%s\n' "$C_Y" "$C_R$C_BOLD" "$C_0"
-  printf '%s     \\  ~  /    %s%s%s\n' "$C_Y" "$C_BOLD" "$t" "$C_0"
-  printf '%s   /`-.___.-`\\  %s%s%s\n' "$C_Y" "$C_R" "$(printf '▀▄%.0s' $(seq 1 26))" "$C_0"
+  printf '\n%s     ,%%%%%%%%%%%%,%s\n' "$C_Y" "$C_0"
+  printf '%s    %%%%(o  o)%%%%   %sBARRELS INCOMING%s\n' "$C_Y" "$C_R$C_BOLD" "$C_0"
+  printf '%s   %%%%%%( ^^ )%%%%%%  %s%s%s\n' "$C_Y" "$C_BOLD" "$t" "$C_0"
+  printf '%s  %%%%%%/`'"'"'--'"'"'`\\%%%%%% %s%s%s' "$C_Y" "$C_R" "$(printf '▀▄%.0s' $(seq 1 25))" "$C_0"; echo
   _logfile "==== $t"; dash_status "Phase: $t"
 }
 
