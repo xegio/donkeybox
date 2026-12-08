@@ -1,4 +1,17 @@
-# Genesis
+<h1 align="center">Genesis</h1>
+
+<p align="center">
+  <img alt="Ubuntu 24.04" src="https://img.shields.io/badge/Ubuntu-24.04_LTS-E95420?style=for-the-badge&logo=ubuntu&logoColor=white">
+  <img alt="Windows 11 VM" src="https://img.shields.io/badge/Windows_11-VM-0078D4?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4OCA4OCI%2BPHBhdGggZmlsbD0iI2ZmZiIgZD0iTTAgMGg0MnY0Mkgwek00NiAwaDQydjQySDQ2ek0wIDQ2aDQydjQySDB6TTQ2IDQ2aDQydjQySDQ2eiIvPjwvc3ZnPg%3D%3D">
+  <img alt="macOS VM" src="https://img.shields.io/badge/macOS-VM-000000?style=for-the-badge&logo=apple&logoColor=white">
+  <img alt="Donkey Kong required" src="https://img.shields.io/badge/🦍_Donkey_Kong-REQUIRED-B22222?style=for-the-badge">
+</p>
+<p align="center">
+  <img alt="QEMU/KVM" src="https://img.shields.io/badge/QEMU-KVM-FF6600?style=flat-square&logo=qemu&logoColor=white">
+  <img alt="LUKS2" src="https://img.shields.io/badge/LUKS2-encrypted-2E7D32?style=flat-square">
+  <img alt="ThinkPad P14s Gen 6 AMD" src="https://img.shields.io/badge/ThinkPad-P14s_Gen_6_AMD-E2231A?style=flat-square&logo=lenovo&logoColor=white">
+  <img alt="Status alpha" src="https://img.shields.io/badge/status-0.1.0--alpha_(untested)-yellow?style=flat-square">
+</p>
 
 **Turns a brand-new laptop into the best laptop ever.** One command on the factory Windows, and the machine
 rebuilds itself into a multi-boot virtualization setup:
