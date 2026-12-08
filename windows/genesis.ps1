@@ -98,6 +98,13 @@ Say 'Copying the Genesis kit and Donkey Kong to the stick'
 robocopy $KitDir "${dst}genesis" /E /NFL /NDL /NJH /NJS | Out-Null
 New-Item -ItemType Directory -Force -Path "${dst}genesis\roms" | Out-Null
 Copy-Item "$Work\dkong.zip" "${dst}genesis\roms\dkong.zip"
+# Extras that sit next to your ROM ride along too (they're yours, never in the repo):
+#   ape.txt -> banner art;  phase.wav / done.wav / fail.wav -> sounds
+$RomDir = Split-Path -Parent $Rom
+if (Test-Path "$RomDir\ape.txt") { New-Item -ItemType Directory -Force -Path "${dst}genesis\art" | Out-Null; Copy-Item "$RomDir\ape.txt" "${dst}genesis\art\ape.txt"; Say 'Your banner art is on board' Green }
+foreach ($w in 'phase','done','fail') {
+    if (Test-Path "$RomDir\$w.wav") { New-Item -ItemType Directory -Force -Path "${dst}genesis\sounds" | Out-Null; Copy-Item "$RomDir\$w.wav" "${dst}genesis\sounds\$w.wav"; Say "Your $w.wav is on board" Green }
+}
 
 Say 'Stick ready. In the live session run:  sudo /cdrom/genesis/scripts/genesis.sh' Green
 

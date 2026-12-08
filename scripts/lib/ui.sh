@@ -23,7 +23,9 @@ secret() { printf '%s%s%s\n' "$C_BOLD$C_Y" "$*" "$C_0"; }
 
 banner() {
   local t="$*"
-  printf '\n%s' "$C_Y"; cat "$(dirname "${BASH_SOURCE[0]}")/ape.txt"; printf '%s' "$C_0"
+  local art; art="$(dirname "${BASH_SOURCE[0]}")/ape.txt"
+  [[ -f ${GENESIS_ART:-} ]] && art=$GENESIS_ART      # your own art from the stick wins
+  printf '\n%s' "$C_Y"; cat "$art"; printf '%s' "$C_0"
   printf '%s%s%s  %sBARRELS INCOMING:%s %s%s%s\n' "$C_R" "$(printf '▀▄%.0s' $(seq 1 15))" "$C_0" "$C_R$C_BOLD" "$C_0" "$C_BOLD" "$t" "$C_0"
   _logfile "==== $t"; dash_status "Phase: $t"; play phase
 }

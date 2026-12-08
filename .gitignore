@@ -18,3 +18,5 @@ private/
 # your own sound files stay yours
 sounds/
 *.wav
+# your own banner art stays yours
+art/

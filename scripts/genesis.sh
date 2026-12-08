@@ -14,6 +14,7 @@ VERSION=$(cat "$REPO/VERSION" 2>/dev/null || echo unknown)
 export LOG_FILE=/var/log/genesis.log
 # shellcheck source=lib/ui.sh
 source "$REPO/scripts/lib/ui.sh"
+export GENESIS_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (genesis/art/ape.txt)
 sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in genesis/sounds/ on the stick
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
 
