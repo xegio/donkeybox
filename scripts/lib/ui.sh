@@ -17,7 +17,7 @@ _logfile() { printf '%s %s\n' "$(_ts)" "$*" >>"$LOG_FILE"; }
 info() { printf '%s[%s]%s %s\n' "$C_C" "$(_ts)" "$C_0" "$*"; _logfile "INFO $*"; dash_status "$*"; }
 ok()   { printf '%s[%s] ✓%s %s\n' "$C_G" "$(_ts)" "$C_0" "$*"; _logfile "OK   $*"; dash_status "✓ $*"; }
 warn() { printf '%s[%s] !%s %s\n' "$C_Y" "$(_ts)" "$C_0" "$*" >&2; _logfile "WARN $*"; }
-die()  { printf '%s[%s] ✗ %s%s\n' "$C_R" "$(_ts)" "$*" "$C_0" >&2; _logfile "FAIL $*"; dash_status "✗ FAILED: $*"; exit 1; }
+die()  { play fail; printf '%s[%s] ✗ %s%s\n' "$C_R" "$(_ts)" "$*" "$C_0" >&2; _logfile "FAIL $*"; dash_status "✗ FAILED: $*"; exit 1; }
 # secret(): shown on the terminal only, never written to the log or dashboard.
 secret() { printf '%s%s%s\n' "$C_BOLD$C_Y" "$*" "$C_0"; }
 
@@ -25,7 +25,7 @@ banner() {
   local t="$*"
   printf '\n%s' "$C_Y"; cat "$(dirname "${BASH_SOURCE[0]}")/ape.txt"; printf '%s' "$C_0"
   printf '%s%s%s  %sBARRELS INCOMING:%s %s%s%s\n' "$C_R" "$(printf '▀▄%.0s' $(seq 1 15))" "$C_0" "$C_R$C_BOLD" "$C_0" "$C_BOLD" "$t" "$C_0"
-  _logfile "==== $t"; dash_status "Phase: $t"
+  _logfile "==== $t"; dash_status "Phase: $t"; play phase
 }
 
 ask_yes() { # ask_yes "Question" [default y|n]
@@ -96,6 +96,22 @@ run_metered() {
   printf '\r\e[K'
   if ((rc == 0)); then ok "$label done in $(fmt_t $(( $(date +%s) - start )))"; dash_progress "" 0 ""
   else die "$label failed (exit $rc). See $LOG_FILE"; fi
+}
+
+# ---------- sound: your own WAVs from the stick's genesis/sounds/ win, else our original chiptunes ----------
+SOUND_DIR=""
+sound_init() { # sound_init USER_SOUNDS_DIR
+  local own=$1 gen=/tmp/genesis-sounds
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/chiptune.py" "$gen" 2>/dev/null || return 0
+  SOUND_DIR=$gen
+  local f; for f in phase "done" fail; do [[ -f $own/$f.wav ]] && cp -f "$own/$f.wav" "$gen/$f.wav"; done
+}
+play() { # play phase|done|fail   (never blocks, never fails)
+  [[ -n $SOUND_DIR && -f $SOUND_DIR/$1.wav ]] || return 0
+  local u=${SUDO_USER:-}; local uid; uid=$(id -u "${u:-root}")
+  if [[ -n $u ]]; then sudo -u "$u" env XDG_RUNTIME_DIR=/run/user/$uid paplay "$SOUND_DIR/$1.wav" >/dev/null 2>&1 &
+  else paplay "$SOUND_DIR/$1.wav" >/dev/null 2>&1 & fi
+  return 0
 }
 
 # ---------- Donkey Kong-flavored meters (original art: girders, barrels, one ape) ----------

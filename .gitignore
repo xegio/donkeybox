@@ -15,3 +15,6 @@ staging/
 roms/
 *.zip
 private/
+# your own sound files stay yours
+sounds/
+*.wav

@@ -14,6 +14,7 @@ VERSION=$(cat "$REPO/VERSION" 2>/dev/null || echo unknown)
 export LOG_FILE=/var/log/genesis.log
 # shellcheck source=lib/ui.sh
 source "$REPO/scripts/lib/ui.sh"
+sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in genesis/sounds/ on the stick
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
 
 # ---------------- settings: genesis.conf, overridable by a genesis.conf in the stick's root ----------------
@@ -303,6 +304,7 @@ live_main() {
   [[ $ENABLE_WINDOWS == yes ]] && phase winiso "Unattended Windows ISO" p_winiso
   phase ubuntu      "Install Ubuntu"               p_ubuntu_install
   banner "Reboot"
+  play "done"
   info "Remove the stick and reboot. After you log in, Genesis opens by itself to build the VMs."
 }
 
@@ -523,7 +525,7 @@ installed_main() {
     phase mac_install  "Install macOS"              p_mac_install
   fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
-  banner "Done"
+  banner "Done"; play "done"
   ok "Genesis finished. Windows: /opt/genesis/scripts/vm/run-windows.sh  macOS: /opt/genesis/scripts/vm/run-macos.sh"
 }
 

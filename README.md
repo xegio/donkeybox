@@ -49,6 +49,8 @@ Windows ISO 🦍════════════◑────────�
 
 The elevator climbs one floor per phase. The phone dashboard has the same rolling barrel and the floor number.
 
+There's sound too: an original 8-bit jingle on every new floor, a fanfare when it's done, and a sad slide when something fails. Want different sounds? Put your own `phase.wav`, `done.wav` and `fail.wav` in `genesis/sounds/` on the stick. The real arcade music comes from your ROM, because MAME plays it while you play.
+
 ## Why you'd want this
 You're building a Linux AI laptop and you're done with Windows and macOS as your main OS, but you still need them
 now and then. Classic triple-boot is a mess: three bootloaders fighting, Windows updates breaking GRUB, BitLocker
