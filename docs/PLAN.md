@@ -1,4 +1,4 @@
-# Genesis plan (draft for Beast's review)
+# Genesis plan (v0.1 alpha)
 
 Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0), and it hands off to
 `genesis.sh` in the Ubuntu live session, which wipes the SSD and does the rest. Every phase is resumable
@@ -16,9 +16,9 @@ Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0),
 
 ## Phase 1 – Partition the SSD (DESTRUCTIVE, asks first)
 - Create the final GPT layout from the design doc (ESP, /boot, launcher A/B, Ubuntu, Windows, macOS, exchange).
-- **Staging = the future exchange partition**, formatted ext4 for now and mounted at `/mnt/staging`.
-  At the end it is reformatted exFAT as the exchange partition, so nothing needs deleting or growing.
-  (Alternative: a temporary partition at the end that gets deleted and Ubuntu grown. Your call.)
+- **Staging** = a temporary ext4 partition in the last chunk of the disk, mounted at `/mnt/staging`.
+  Holds downloads, the built Windows ISO, virtio-win and the macOS image (20–30 GB+). The VM installs
+  attach their install media straight from it.
 
 ## Phase 2 – Downloads into staging (live progress)
 - Latest Ubuntu 24.04.x ISO + SHA256 check; latest stable virtio-win.iso.
@@ -40,9 +40,11 @@ Entry point is the factory Windows on a new laptop: run `genesis.ps1` (Stage 0),
 - Optional macOS VM.
 
 ## Phase 6 – Cleanup
-- Copy finished ISOs you want to keep to the stick (or not), reformat staging as exFAT exchange.
+- After both VMs are installed: delete the staging partition and create a fresh, empty exFAT exchange
+  partition in its place (exchange is empty at that point anyway, and exFAT can't be grown in place).
 
-## Open questions for you
-1. Staging as the future exchange partition (recommended) or a temporary one that gets deleted?
-2. Ubuntu install: fully automatic (autoinstall) or the normal installer with the script pre-filling choices?
-3. macOS in v1, or later?
+## Decisions (Beast, 2026-12-08)
+1. Staging is a temporary partition, deleted at the end.
+2. macOS VM is in v1.
+3. Ubuntu install: autoinstall, asking only for the disk passphrase, user and password (default, say if you want the normal installer).
+4. First real run is a clean test from scratch, not reusing the current recovery stick.
