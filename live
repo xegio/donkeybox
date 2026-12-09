@@ -4,7 +4,7 @@
 set -euo pipefail
 STICK=/cdrom/donkeybox
 [[ -d $STICK ]] || { echo "No DonkeyBox stick at /cdrom. Boot the VM/laptop from the stick first."; exit 1; }
-rm -rf /tmp/dbx && mkdir -p /tmp/dbx && cd /tmp/dbx
+sudo rm -rf /tmp/dbx && mkdir -p /tmp/dbx && cd /tmp/dbx   # sudo: an earlier run left root-owned files (MSDM copy)
 echo "Fetching the newest DonkeyBox..."
 wget -qO- https://github.com/xegio/donkeybox/archive/refs/heads/main.tar.gz | tar -xz
 mv donkeybox-main donkeybox
