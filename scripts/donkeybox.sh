@@ -48,9 +48,11 @@ phase() { # phase NAME "Title" function
   "$3"; mark "$1"
 }
 as_user() { # run a GUI program as the desktop user
-  local uid; uid=$(id -u "$LIVE_USER")
-  sudo -u "$LIVE_USER" env XDG_RUNTIME_DIR=/run/user/$uid WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0} \
-    DISPLAY=${DISPLAY:-:0} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus "$@"
+  local uid wl=(); uid=$(id -u "$LIVE_USER")
+  # Wayland only if the desktop really runs it (VMs without 3D often get an X11 session).
+  [[ -S /run/user/$uid/${WAYLAND_DISPLAY:-wayland-0} ]] && wl=(WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}")
+  sudo -u "$LIVE_USER" env XDG_RUNTIME_DIR="/run/user/$uid" "${wl[@]}" \
+    DISPLAY="${DISPLAY:-:0}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
 }
 is_live() { [[ -d /cdrom/casper || -d /run/live || $(findmnt -no FSTYPE /) == overlay ]]; }
 
