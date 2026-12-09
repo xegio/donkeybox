@@ -133,7 +133,7 @@ mount_staging() {
 p_deps_live() {
   run_metered "Enable universe" 0 "echo 0" -- add-apt-repository -y -n universe
   run_apt "Package lists" update
-  run_apt "Install build tools + MAME" install -y wimtools xorriso curl python3 mame qemu-utils
+  run_apt "Install build tools + MAME" install -y wimtools xorriso curl git python3 mame qemu-utils parted
 }
 
 p_donkey_kong() {
@@ -192,6 +192,8 @@ p_downloads() {
 
 p_macos_fetch() {
   local k=$STAGING/downloads/OSX-KVM
+  command -v git >/dev/null || run_apt "Install git" install -y git   # not in the live session by default
+  [[ -d $k/.git ]] || rm -rf "$k"   # a half-finished clone from an earlier try
   [[ -d $k/.git ]] || run_metered "Clone OSX-KVM" 0 "du -sb '$k' 2>/dev/null | cut -f1" -- git clone --depth 1 "$OSXKVM_URL" "$k"
   local v=$MACOS_VERSION
   echo "$v" >"$STATE_DIR/macos-version"
