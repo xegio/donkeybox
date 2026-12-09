@@ -152,6 +152,7 @@ OLLAMA_MODELS="llama3.2:3b"
 # Hands-off: DonkeyBox answers its own questions (refused outside a VM)
 TEST_MODE=yes
 TEST_USER=beast
+TEST_GUESTS=fake   # tiny stand-ins for Windows/macOS (minutes, not hours); real = the actual installers
 '@ + "TEST_PASSWORD=$testPw`r`n" | Set-Content -Encoding ascii "$($vol.DriveLetter):\donkeybox.conf"
 if (Test-Path "$sshKey.pub") { Copy-Item "$sshKey.pub" "$($vol.DriveLetter):\donkeybox-test.pub" -Force }
 Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green

@@ -29,6 +29,12 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   own boot environment had them and Windows asked for a network driver.
 - macOS VM: sets KVM's `ignore_msrs` (as OSX-KVM's kvm_amd.conf does). Without it macOS stopped at the
   "no entry" circle on AMD.
+- One switch for test runs, set once and remembered across reboots: `--test` (test mode with tiny stand-in
+  guests: the host's kernel + busybox boot through the same LUKS volumes, VM configs, swtpm and QEMU windows, write
+  to their VM disk and power off, so a whole run takes minutes; no Windows/macOS downloads), `--test-real` (test
+  mode with the real installers), `--debug` (every command traced to /var/log/donkeybox.trace). Test mode makes up
+  its own test password if the conf has none, and still refuses to run outside a VM. test-vm.ps1 now writes
+  `TEST_GUESTS=fake` by default. Live runner: `wget -qO- .../live | bash -s -- --test`.
 - Any capable laptop, not just the ThinkPad: target disk = biggest internal disk (not the stick); `SIZES=auto` works
   out Ubuntu/Windows/macOS sizes from the disk and the menu choices; VM CPUs/RAM and the iGPU's model memory follow
   the machine (`auto`); the AI stack follows the GPU (AMD: Vulkan + Lemonade/NPU, NVIDIA: proprietary driver/CUDA,

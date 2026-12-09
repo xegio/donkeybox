@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2054  # commas are QEMU option syntax
 # Run the Windows 11 VM. UNTESTED on the real ThinkPad.
-# Usage: run-windows.sh [--install WIN.iso VIRTIO.iso]
+# Usage: run-windows.sh [--install WIN.iso VIRTIO.iso | --fake]
 # Config: /var/lib/donkeybox/win/vm.conf (written by donkeybox.sh). Same definition is meant
 # to be used later by the no-login launcher.
 set -euo pipefail
@@ -38,7 +38,10 @@ args=(
 # disk it wins, so the no-prompt installer can never start a second wipe-and-install loop.
 # The install runs offline: no update download in setup (its OOBEZDP error) and no activation attempt.
 # Normal runs get the network.
-if [[ ${1:-} == --install ]]; then
+if [[ ${1:-} == --fake ]]; then   # test run: stand-in guest (see fake_guest in donkeybox.sh)
+  F=/var/lib/donkeybox/fake
+  args+=(-nic none -kernel "$F/vmlinuz" -initrd "$F/initrd.gz" -append "console=tty0 quiet dbx_name=Windows")
+elif [[ ${1:-} == --install ]]; then
   args+=(-nic none
          -drive "file=$2,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bus=ide.0,bootindex=1
          -drive "file=$3,media=cdrom,if=none,id=cd1,readonly=on" -device ide-cd,drive=cd1,bus=ide.1)

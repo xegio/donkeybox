@@ -28,12 +28,30 @@ for _c in "$(dirname "$REPO")/donkeybox.conf" /etc/donkeybox/donkeybox.conf; do
   # shellcheck source=/dev/null
   [[ -f $_c ]] && source "$_c"
 done
+# ---- Command-line switches (DonkeyBox's "#ifdef DEBUG"): set once, remembered for the whole run ----
+#   --test        test mode with tiny stand-in guests (minutes, VM only)
+#   --test-real   test mode with the real Windows/macOS installers
+#   --debug       trace every command to /var/log/donkeybox.trace
+#   --fresh       start over (wipes the SSD again)
+FRESH=no CLI_CONF=""
+for _a in "$@"; do
+  case $_a in
+    --test) TEST_MODE=yes; TEST_GUESTS=fake; CLI_CONF+=$'TEST_MODE=yes\nTEST_GUESTS=fake\n' ;;
+    --test-real) TEST_MODE=yes; TEST_GUESTS=real; CLI_CONF+=$'TEST_MODE=yes\nTEST_GUESTS=real\n' ;;
+    --debug) DEBUG=yes; CLI_CONF+=$'DEBUG=yes\n' ;;
+    --fresh) FRESH=yes ;;
+    *) printf 'Unknown option: %s (use --test, --test-real, --debug, --fresh)\n' "$_a" >&2; exit 2 ;;
+  esac
+done
 # ---- Test mode (practice runs in a VM only): every question is answered from donkeybox.conf ----
 TEST_MODE=${TEST_MODE:-no}
 tm() { [[ $TEST_MODE == yes ]]; }
 if tm; then
   [[ $(systemd-detect-virt 2>/dev/null || true) =~ ^(none|)$ ]] && die "TEST_MODE=yes only runs inside a VM. Remove it from donkeybox.conf."
-  [[ -n ${TEST_PASSWORD:-} ]] || die "TEST_MODE=yes needs TEST_PASSWORD in donkeybox.conf."
+  if [[ -z ${TEST_PASSWORD:-} ]]; then   # --test without a test-vm.ps1 conf: make one up and remember it for the run
+    TEST_PASSWORD=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16 || true)
+    CLI_CONF+="TEST_PASSWORD=$TEST_PASSWORD"$'\n'
+  fi
   TEST_USER=${TEST_USER:-beast}
 fi
 
@@ -53,6 +71,10 @@ _auto MAC_MEM "$(( RAM_GIB / 4 > 4 ? RAM_GIB / 4 : 4 ))G"
 _auto AI_GTT_GIB $(( RAM_GIB * 3 / 4 ))
 [[ $GPU_VENDOR == amd ]] || ENABLE_LEMONADE=no   # Lemonade's GPU/NPU path is AMD-only
 
+# TEST_GUESTS=fake (test mode only): tiny stand-in guests instead of Windows/macOS, so a whole run takes
+# minutes. They go through the same steps (LUKS volume, VM config, swtpm, QEMU, Donkey Kong) and write to
+# their VM disk, then power off. TEST_GUESTS=real tests the real installers.
+fake() { tm && [[ ${TEST_GUESTS:-real} == fake ]]; }
 # Test runs keep big downloads on an extra 64 GiB VM disk (DBXCACHE) so the next run skips them.
 CACHE_DIR=""
 cache_setup() {
@@ -450,12 +472,14 @@ live_main() {
   banner "DonkeyBox $VERSION (live session)"
   [[ -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. DonkeyBox refuses to run without Donkey Kong."
   warn "ALPHA: none of this has run on the real laptop yet."
-  if [[ ${1:-} == --fresh ]]; then warn "--fresh: starting over. The SSD gets wiped again (you'll type ERASE)."; fi
-  if [[ ${1:-} != --fresh && -e $(bylabel donkeybox-staging) ]]; then mount_staging; info "Resuming from $STATE (start over with --fresh)"
+  tm && warn "TEST MODE$(fake && echo ' (stand-in guests)'): every question answers itself. VM only."
+  if [[ $FRESH == yes ]]; then warn "--fresh: starting over. The SSD gets wiped again (you'll type ERASE)."; fi
+  if [[ $FRESH != yes && -e $(bylabel donkeybox-staging) ]]; then mount_staging; info "Resuming from $STATE (start over with --fresh)"
     # shellcheck source=/dev/null
     [[ -f $STATE_DIR/menu.conf ]] && source "$STATE_DIR/menu.conf"
   else
-    setup_menu "$MENU_CONF"
+    rm -f "$MENU_CONF"; setup_menu "$MENU_CONF"
+    [[ -n $CLI_CONF ]] && printf '# from the command line\n%s' "$CLI_CONF" >>"$MENU_CONF"
     p_preflight; p_msdm; banner "Partition the SSD"; p_partition; mount_staging
     [[ -f $MENU_CONF ]] && mv -f "$MENU_CONF" "$STATE_DIR/menu.conf"
     mark preflight; mark msdm; mark partition
@@ -463,14 +487,17 @@ live_main() {
   dash_start "$STAGING/dash" 8080
   test_ssh; cache_setup
   FLOORS=("Live-session tools" "Downloads")
-  [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS recovery image")
-  [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Unattended Windows ISO")
+  fake && info "Test run with stand-in guests: no Windows or macOS downloads."
+  [[ $ENABLE_MACOS == yes ]] && ! fake && FLOORS+=("macOS recovery image")
+  [[ $ENABLE_WINDOWS == yes ]] && ! fake && FLOORS+=("Unattended Windows ISO")
   FLOORS+=("Install Ubuntu")
   phase deps_live   "Live-session tools"           p_deps_live
   p_donkey_kong   # every run, not just the first: it's mandatory
   phase downloads   "Downloads"                    p_downloads
-  [[ $ENABLE_MACOS == yes ]] && phase macos_fetch "macOS recovery image" p_macos_fetch
-  [[ $ENABLE_WINDOWS == yes ]] && phase winiso "Unattended Windows ISO" p_winiso
+  if ! fake; then
+    [[ $ENABLE_MACOS == yes ]] && phase macos_fetch "macOS recovery image" p_macos_fetch
+    [[ $ENABLE_WINDOWS == yes ]] && phase winiso "Unattended Windows ISO" p_winiso
+  fi
   phase ubuntu      "Install Ubuntu"               p_ubuntu_install
   banner "Reboot"
   play "done"
@@ -507,19 +534,49 @@ make_volume() { # make_volume win|mac STATE_GIB
 
 dmi() { dmidecode -s "$1" 2>/dev/null | head -1 | tr -d ',' ; }
 
+# Stand-in guest: the host's own kernel + a busybox initramfs that "installs" (writes to the VM disk), then powers off.
+fake_guest() {
+  local d=$VM_DIR/fake
+  [[ -f $d/initrd.gz ]] && return 0
+  command -v busybox >/dev/null && file -L "$(command -v busybox)" | grep -q static ||
+    run_apt "busybox (stand-in guests)" install -y busybox-static
+  rm -rf "$d/root"; mkdir -p "$d/root"/{bin,dev,proc,sys}
+  cp "$(command -v busybox)" "$d/root/bin/busybox"
+  cat >"$d/root/init" <<'INIT'
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+name=$(sed -n 's/.*dbx_name=\([^ ]*\).*/\1/p' /proc/cmdline)
+disk=""; for d in /dev/vda /dev/sda; do [ -b "$d" ] && { disk=$d; break; }; done
+clear; echo; echo "  ===  DonkeyBox stand-in for $name  ===  (test run)"; echo "  VM disk: ${disk:-none found}"; echo
+i=1; while [ $i -le 20 ]; do
+  echo "  installing $name ... $((i * 5))%"
+  [ -n "$disk" ] && dd if=/dev/urandom of="$disk" bs=1M count=32 seek=$((i * 32)) conv=fsync 2>/dev/null
+  i=$((i + 1)); sleep 1
+done
+[ -n "$disk" ] && echo "DONKEYBOX-STANDIN $name $(date)" | dd of="$disk" conv=fsync 2>/dev/null
+echo; echo "  $name stand-in done. Powering off."; sleep 2; poweroff -f
+INIT
+  chmod 755 "$d/root/init"
+  (cd "$d/root" && find . | cpio -o -H newc 2>/dev/null | gzip -9) >"$d/initrd.gz"
+  cp "$(readlink -f /boot/vmlinuz)" "$d/vmlinuz"
+  ok "Stand-in guest ready (host kernel + busybox, $(human "$(stat -c %s "$d/initrd.gz")"))"
+}
 p_win_prep() {
   make_volume win 2
   local s=$VM_DIR/win
   if [[ -r /sys/firmware/acpi/tables/MSDM ]]; then
     install -m 600 /sys/firmware/acpi/tables/MSDM "$s/msdm.bin"; ok "Firmware MSDM table attached to the Windows VM"
   else warn "No MSDM table: Windows will ask for activation."; fi
-  cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$s/OVMF_VARS.fd"
+  local code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd
+  fake && { code=/usr/share/OVMF/OVMF_CODE_4M.fd; vars=/usr/share/OVMF/OVMF_VARS_4M.fd; }   # stand-in kernel isn't Secure Boot signed for MS keys
+  cp "$vars" "$s/OVMF_VARS.fd"
   cat >"$s/vm.conf" <<EOF
 # Windows VM definition. Back this folder up: TPM state + UUID keep the digital license.
 VCPUS=$WIN_VCPUS
 MEM=$WIN_MEM
 DISK=/dev/vg_win/disk
-OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.ms.fd
+OVMF_CODE=$code
 BIOS_VENDOR="$(dmi bios-vendor)"
 BIOS_VERSION="$(dmi bios-version)"
 BIOS_DATE="$(dmi bios-release-date)"
@@ -555,6 +612,11 @@ p_win_install() {
   swtpm_apparmor
   info "Windows installs by itself in the window that opens (wipes only the VM's own disk)."
   info "When you reach the Windows desktop, shut Windows down. DonkeyBox continues after that."
+  if fake; then
+    fake_guest
+    run_metered "Windows stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- "$REPO/scripts/vm/run-windows.sh" --fake
+    return 0
+  fi
   run_metered "Windows install (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- \
     "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_donkeybox_autounattend.iso" "$STAGING/downloads/virtio-win.iso"
 }
@@ -562,6 +624,12 @@ p_win_install() {
 p_mac_prep() {
   make_volume mac 8
   local s=$VM_DIR/mac
+  if fake; then
+    cp /usr/share/OVMF/OVMF_VARS_4M.fd "$s/OVMF_VARS.fd"
+    printf 'VCPUS=%s\nMEM=%s\nDISK=/dev/vg_mac/disk\nMAC_CPU=host\nOVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd\nFAKE=1\n' \
+      "$MAC_VCPUS" "$MAC_MEM" >"$s/vm.conf"
+    ok "macOS stand-in VM defined (test run)"; return 0
+  fi
   run_metered "Copy OSX-KVM + recovery image" \
     "$(( $(du -sb "$STAGING/downloads/OSX-KVM" | cut -f1) + $(stat -c %s "$STAGING/downloads/BaseSystem.img") ))" \
     "du -sb '$s' | cut -f1" -- \
@@ -578,6 +646,11 @@ EOF
 
 p_mac_install() {
   allow_root_display
+  if fake; then
+    fake_guest
+    run_metered "macOS stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- "$REPO/scripts/vm/run-macos.sh" --fake
+    return 0
+  fi
   info "macOS installs by hand in the window that opens:"
   info "  1. Pick the macOS installer (macOS Base System) in the OpenCore menu."
   info "     If you get a circle with a line through it: Reset, pick EFI first, then Base System (worked in the practice run)."
@@ -726,4 +799,9 @@ if [[ -z ${DONKEYBOX_INHIBITED:-} ]] && command -v systemd-inhibit >/dev/null; t
     --why="Installing" "$SELF" "$@"
 fi
 touch "$LOG_FILE"
-if is_live; then live_main "$@"; else installed_main; fi
+if [[ ${DEBUG:-no} == yes ]]; then   # every command, timestamped, in its own file (the normal log stays readable)
+  exec 9>>/var/log/donkeybox.trace; BASH_XTRACEFD=9
+  PS4='+ $(date +%T) ${BASH_SOURCE[0]##*/}:$LINENO: '; set -x
+  info "Debug trace: /var/log/donkeybox.trace"
+fi
+if is_live; then live_main; else installed_main; fi
