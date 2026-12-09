@@ -10,6 +10,11 @@
 #
 # STATUS: 0.1.0-alpha, UNTESTED. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
 $ErrorActionPreference = 'Stop'
+trap {   # say exactly where it broke, so a photo of the error is enough to fix it
+    Write-Host ("DonkeyBox stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red
+    Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+    break
+}
 $Seed     = $PSScriptRoot                          # empty when run through irm | iex
 $Work     = Join-Path $env:LOCALAPPDATA 'DonkeyBox'   # laptop SSD: downloads + a safe copy of the ROM
 $Release  = 'https://releases.ubuntu.com/24.04'
@@ -62,14 +67,16 @@ function Get-Download($Url, $Out) {
     try {
         $have = if (Test-Path $Out) { (Get-Item $Out).Length } else { 0 }
         $head = $h.SendAsync((New-Object System.Net.Http.HttpRequestMessage 'Head', $Url)).Result
-        [long]$total = $head.Content.Headers.ContentLength
+        [long]$total = 0
+        if ($head.IsSuccessStatusCode -and $head.Content -and $head.Content.Headers.ContentLength) { $total = $head.Content.Headers.ContentLength }
         if ($total -gt 0 -and $have -eq $total) { Say "$(Split-Path -Leaf $Out) already downloaded" Green; return }
-        if ($have -gt $total) { Remove-Item $Out; $have = 0 }
+        if ($total -gt 0 -and $have -gt $total) { Remove-Item $Out; $have = 0 }
         $req = New-Object System.Net.Http.HttpRequestMessage 'Get', $Url
         if ($have) { $req.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($have, $null) }
         $resp = $h.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
         if (-not $resp.IsSuccessStatusCode) { throw "Download failed ($([int]$resp.StatusCode)): $Url" }
         if ($have -and [int]$resp.StatusCode -ne 206) { $have = 0 }
+        if ($total -le 0 -and $resp.Content.Headers.ContentLength) { $total = $have + $resp.Content.Headers.ContentLength }
         $in = $resp.Content.ReadAsStreamAsync().Result
         $fs = New-Object IO.FileStream $Out, $(if ($have) { 'Append' } else { 'Create' }), 'Write'
         try {
@@ -144,9 +151,10 @@ $script:PanelStatus = 'Stage 0 (Windows): building the stick'; Say 'Donkey Kong 
 
 # ---- 1. Latest Ubuntu 24.04.x desktop ISO, checked against Canonical's SHA256SUMS ----
 $script:PanelStatus = 'Stage 0 (Windows): downloading Ubuntu'; Set-Panel
-$sums = (Invoke-WebRequest "$Release/SHA256SUMS" -UseBasicParsing).Content -split "`n" |
-        Where-Object { $_ -match 'ubuntu-24\.04[.\d]*-desktop-amd64\.iso' } | Select-Object -Last 1
-$sha, $name = ($sums -replace '\*', '') -split '\s+', 2
+$sumsText = (New-Object Net.WebClient).DownloadString("$Release/SHA256SUMS")
+$sums = $sumsText -split "`n" | Where-Object { $_ -match 'ubuntu-24\.04[.\d]*-desktop-amd64\.iso' } | Select-Object -Last 1
+if (-not $sums) { throw "Couldn't find the Ubuntu 24.04 desktop ISO in $Release/SHA256SUMS." }
+$sha, $name = ($sums.Trim() -replace '\*', '') -split '\s+', 2
 $iso = Join-Path $Work $name.Trim()
 Say "Ubuntu: $name"
 Get-Download "$Release/$($name.Trim())" $iso
