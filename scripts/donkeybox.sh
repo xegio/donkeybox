@@ -15,8 +15,8 @@ export LOG_FILE=/var/log/donkeybox.log
 # shellcheck source=lib/ui.sh
 source "$REPO/scripts/lib/ui.sh"
 export DONKEYBOX_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (donkeybox/art/ape.txt)
-sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in donkeybox/sounds/ on the stick
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
+sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in donkeybox/sounds/ on the stick
 
 # ---------------- settings: donkeybox.conf, overridable by a donkeybox.conf in the stick's root ----------------
 # shellcheck source=../donkeybox.conf

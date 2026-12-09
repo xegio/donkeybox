@@ -109,6 +109,7 @@ sound_init() { # sound_init USER_SOUNDS_DIR
   python3 -I "$(dirname "${BASH_SOURCE[0]}")/chiptune.py" "$gen" 2>/dev/null || return 0
   SOUND_DIR=$gen
   local f; for f in phase "done" fail; do [[ -f $own/$f.wav ]] && cp -f "$own/$f.wav" "$gen/$f.wav"; done
+  return 0   # without this, a missing fail.wav made the function return 1 and set -e quit silently
 }
 play() { # play phase|done|fail   (never blocks, never fails)
   [[ -n $SOUND_DIR && -f $SOUND_DIR/$1.wav ]] || return 0
