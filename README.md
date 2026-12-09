@@ -18,7 +18,7 @@
 
 ## 🦍 The main feature: Donkey Kong
 Rebuilding a laptop means gigabytes of downloads and ISO builds, so DonkeyBox hands you something better to do.
-The moment the heavy lifting starts, it opens straight into **Donkey Kong** (via MAME) in an arcade cabinet on the new machine:
+Before the first big download, even on Windows, it opens straight into **Donkey Kong** (via MAME) in an arcade cabinet on the new machine:
 the game in the main window inside a red girder frame, and the laptop build in a side panel next to it
 (elevator floor, current step, a girder progress bar with a rolling barrel, and the latest log lines).
 If a question needs your answer, the panel says **WAITING FOR YOU IN THE TERMINAL**.

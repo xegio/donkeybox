@@ -6,7 +6,7 @@
       irm https://raw.githubusercontent.com/xegio/donkeybox/main/dist/donkeybox.ps1 | iex
   Or from a file:   powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1
 
-  Dumb on purpose: asks for the ROM, builds the Ubuntu live stick with the kit and ROM on it, reboots into it.
+  Dumb on purpose: asks for the ROM, starts Donkey Kong (downloads MAME for Windows), builds the Ubuntu live stick with the kit and ROM on it, reboots into it.
   Nothing on the laptop's SSD is touched. Firmware key, SSD wipe and installs happen in the live session.
 
   STATUS: 0.1.0-alpha, UNTESTED. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
@@ -21,6 +21,75 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     throw 'Run this from PowerShell opened as Administrator.'
 }
 if ($Kit.StartsWith('@@')) { throw 'This is the unbundled template. Use dist/donkeybox.ps1 (built by tools/bundle.sh).' }
+
+# ---------- helpers: messages, live meters, and the Donkey Kong cabinet panel ----------
+$StatusFile = Join-Path $Work 'status.txt'          # read by the DonkeyBox MAME plugin (side panel)
+$script:PanelStatus = 'Stage 0 (Windows)'; $script:PanelLog = New-Object System.Collections.Generic.List[string]
+function Set-Panel([string]$Label = '', [int]$Pct = 0, [string]$Detail = '', [string]$Floor = '0/2') {
+    try {
+        $lines = @($script:PanelStatus, $Label, $Pct, $Detail, $Floor) + $script:PanelLog
+        $txt = (($lines | ForEach-Object { "$_" -replace '[^\x20-\x7E]', '' }) -join "`n") + "`n"
+        [IO.File]::WriteAllText("$StatusFile.tmp", $txt, [Text.Encoding]::ASCII)
+        Move-Item "$StatusFile.tmp" $StatusFile -Force
+    } catch { }
+}
+function Say($m, $c = 'Cyan') {
+    Write-Host ("[{0}] {1}" -f (Get-Date -f HH:mm:ss), $m) -ForegroundColor $c
+    $script:PanelLog.Add($m); while ($script:PanelLog.Count -gt 12) { $script:PanelLog.RemoveAt(0) }
+    Set-Panel
+}
+function Ask($q) {   # Read-Host that also flags the cabinet panel
+    $prev = $script:PanelStatus; $script:PanelStatus = '>>> WAITING FOR YOU IN THE TERMINAL <<<'; Set-Panel
+    $a = Read-Host $q; $script:PanelStatus = $prev; Set-Panel; $a
+}
+function Human([double]$b) { $u = 'B','KB','MB','GB','TB'; $i = 0; while ($b -ge 1024 -and $i -lt 4) { $b /= 1024; $i++ }; if ($i) { '{0:N2} {1}' -f $b, $u[$i] } else { "$b B" } }
+function Fmt-T([double]$s) { if ($s -lt 0 -or [double]::IsInfinity($s) -or [double]::IsNaN($s)) { return '--:--' }; [TimeSpan]::FromSeconds([math]::Round($s)).ToString('h\:mm\:ss') }
+# One-line girder meter:  Label [=======O--------]  42%  1.20 GB / 6.00 GB  25.3 MB/s  ETA 0:03:10
+function Show-Meter($Label, [long]$Done, [long]$Total, [ref]$Ema, [ref]$Last, [switch]$Force) {
+    $now = Get-Date; $dt = ($now - $Last.Value.t).TotalSeconds
+    if (-not $Force -and $dt -lt 0.5) { return }
+    if ($dt -gt 0) { $r = ($Done - $Last.Value.b) / $dt; $Ema.Value = if ($Ema.Value -le 0) { $r } else { 0.8 * $Ema.Value + 0.2 * $r } }
+    $Last.Value = @{ t = $now; b = $Done }
+    $pct = if ($Total -gt 0) { [math]::Min(100, [int](100 * $Done / $Total)) } else { 0 }
+    $w = 30; $f = [int]($w * $pct / 100); $bar = ('=' * [math]::Max(0, $f - 1)) + $(if ($f) { 'O' } else { '' }) + ('-' * ($w - $f))
+    $eta = if ($Ema.Value -gt 0 -and $Total -gt 0) { Fmt-T (($Total - $Done) / $Ema.Value) } else { '--:--' }
+    $detail = '{0} / {1}  {2}/s  ETA {3}' -f (Human $Done), (Human $Total), (Human $Ema.Value), $eta
+    Write-Host ("`r{0} [{1}] {2,3}%  {3}   " -f $Label, $bar, $pct, $detail) -NoNewline -ForegroundColor Yellow
+    Set-Panel $Label $pct $detail
+}
+# Resumable download with a live meter.
+function Get-Download($Url, $Out) {
+    Add-Type -AssemblyName System.Net.Http
+    $h = New-Object System.Net.Http.HttpClient; $h.Timeout = [TimeSpan]::FromHours(6)
+    try {
+        $have = if (Test-Path $Out) { (Get-Item $Out).Length } else { 0 }
+        $head = $h.SendAsync((New-Object System.Net.Http.HttpRequestMessage 'Head', $Url)).Result
+        [long]$total = $head.Content.Headers.ContentLength
+        if ($total -gt 0 -and $have -eq $total) { Say "$(Split-Path -Leaf $Out) already downloaded" Green; return }
+        if ($have -gt $total) { Remove-Item $Out; $have = 0 }
+        $req = New-Object System.Net.Http.HttpRequestMessage 'Get', $Url
+        if ($have) { $req.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($have, $null) }
+        $resp = $h.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+        if (-not $resp.IsSuccessStatusCode) { throw "Download failed ($([int]$resp.StatusCode)): $Url" }
+        if ($have -and [int]$resp.StatusCode -ne 206) { $have = 0 }
+        $in = $resp.Content.ReadAsStreamAsync().Result
+        $fs = New-Object IO.FileStream $Out, $(if ($have) { 'Append' } else { 'Create' }), 'Write'
+        try {
+            $buf = New-Object byte[] (1MB); [long]$done = $have; $ema = 0.0; $last = @{ t = Get-Date; b = $done }
+            $label = Split-Path -Leaf $Out
+            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) { $fs.Write($buf, 0, $n); $done += $n; Show-Meter $label $done $total ([ref]$ema) ([ref]$last) }
+            Show-Meter $label $done $total ([ref]$ema) ([ref]$last) -Force; Write-Host ''
+        } finally { $fs.Dispose(); $in.Dispose() }
+    } finally { $h.Dispose() }
+}
+# Chunked copy that feeds one overall meter across many files.
+function Copy-Metered($Label, $From, $To, [long]$Total, [ref]$Done, [ref]$Ema, [ref]$Last) {
+    $i = [IO.File]::OpenRead($From); $o = [IO.File]::Create($To)
+    try {
+        $buf = New-Object byte[] (4MB)
+        while (($n = $i.Read($buf, 0, $buf.Length)) -gt 0) { $o.Write($buf, 0, $n); $Done.Value += $n; Show-Meter $Label $Done.Value $Total $Ema $Last }
+    } finally { $o.Dispose(); $i.Dispose() }
+}
 
 # ---- Donkey Kong is a mandatory install step. No ROM, no DonkeyBox. ----
 $Rom = if ($Seed -and (Test-Path (Join-Path $Seed 'dkong.zip'))) { Join-Path $Seed 'dkong.zip' } else { $null }
@@ -47,7 +116,31 @@ $Version  = (Get-Content "$KitDir\VERSION" -ErrorAction SilentlyContinue) -join 
 
 Say "DonkeyBox $Version - Stage 0 (Windows): build the stick, then reboot into it" Yellow
 
+# ---- 0. Donkey Kong first: MAME for Windows, straight into the cabinet, before the big downloads ----
+$MameDir = Join-Path $Work 'mame'
+if (-not (Test-Path "$MameDir\mame.exe")) {
+    Say 'Fetching MAME for Windows (mamedev.org, via its GitHub releases)'
+    $rel = Invoke-RestMethod 'https://api.github.com/repos/mamedev/mame/releases/latest' -Headers @{ 'User-Agent' = 'DonkeyBox' }
+    $asset = $rel.assets | Where-Object { $_.name -match '(_x64|_64bit)\.exe$' } | Select-Object -First 1
+    if (-not $asset) { throw "No 64-bit Windows MAME in release $($rel.tag_name). No MAME, no DonkeyBox." }
+    Get-Download $asset.browser_download_url "$Work\$($asset.name)"
+    Say "Unpacking $($asset.name)"
+    $p = Start-Process "$Work\$($asset.name)" -ArgumentList "-o`"$MameDir`"", '-y' -Wait -PassThru -WindowStyle Hidden
+    if ($p.ExitCode -or -not (Test-Path "$MameDir\mame.exe")) { throw 'MAME did not unpack. No MAME, no DonkeyBox.' }
+}
+Push-Location $MameDir; $ErrorActionPreference = 'Continue'    # PS 5.1 turns native stderr into errors
+$verify = & .\mame.exe -verifyroms dkong -rompath "$Work" 2>&1 | Out-String
+$ErrorActionPreference = 'Stop'; Pop-Location
+if ($verify -notmatch 'romset dkong .*is good') { Write-Host $verify; throw "$Rom doesn't match this MAME. No working Donkey Kong, no DonkeyBox." }
+$env:DONKEYBOX_STATUS = $StatusFile; $env:DONKEYBOX_PANEL = 'yes'
+$mameArgs = @('dkong', '-rompath', "`"$Work`"", '-artpath', "`"$KitDir\scripts\mame\artwork`"",
+              '-pluginspath', "`"$MameDir\plugins;$KitDir\scripts\mame\plugins`"", '-plugin', 'donkeybox',
+              '-view', '"DonkeyBox Cabinet"', '-window', '-skip_gameinfo')
+Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir | Out-Null
+$script:PanelStatus = 'Stage 0 (Windows): building the stick'; Say 'Donkey Kong is up. Play while the stick gets built.' Green
+
 # ---- 1. Latest Ubuntu 24.04.x desktop ISO, checked against Canonical's SHA256SUMS ----
+$script:PanelStatus = 'Stage 0 (Windows): downloading Ubuntu'; Set-Panel
 $sums = (Invoke-WebRequest "$Release/SHA256SUMS" -UseBasicParsing).Content -split "`n" |
         Where-Object { $_ -match 'ubuntu-24\.04[.\d]*-desktop-amd64\.iso' } | Select-Object -Last 1
 $sha, $name = ($sums -replace '\*', '') -split '\s+', 2
@@ -63,13 +156,14 @@ $usb = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' })
 if (-not $usb) { throw 'No USB stick found. Plug one in (16 GB or larger) and run again.' }
 $usb | Format-Table Number, FriendlyName, @{n='Size';e={Human $_.Size}} | Out-Host
 $default = $usb[0].Number
-$num = Read-Host "Disk number of the stick [$default]"
+$num = Ask "Disk number of the stick [$default]"
 if (-not $num) { $num = $default }
 $disk = Get-Disk -Number $num
 if ($disk.BusType -ne 'USB') { throw "Disk $num is not a USB disk. Refusing." }
 Write-Host "This ERASES disk $num ($($disk.FriendlyName), $(Human $disk.Size))." -ForegroundColor Red
-if ((Read-Host 'Type ERASE to continue') -cne 'ERASE') { throw 'Stopped. Nothing changed.' }
+if ((Ask 'Type ERASE to continue') -cne 'ERASE') { throw 'Stopped. Nothing changed.' }
 
+$script:PanelStatus = 'Stage 0 (Windows): writing the stick'; Set-Panel
 # ---- 3. FAT32 stick with the ISO's files (UEFI boots it directly; the stick stays writable) ----
 if ($disk.IsOffline) { Set-Disk -Number $num -IsOffline $false }   # test-vm.ps1 leaves the stick offline
 if ($disk.IsReadOnly) { Set-Disk -Number $num -IsReadOnly $false }
@@ -108,10 +202,10 @@ foreach ($w in 'phase','done','fail') {
     if (Test-Path "$RomDir\$w.wav") { New-Item -ItemType Directory -Force -Path "${dst}donkeybox\sounds" | Out-Null; Copy-Item "$RomDir\$w.wav" "${dst}donkeybox\sounds\$w.wav"; Say "Your $w.wav is on board" Green }
 }
 
-Say 'Stick ready. In the live session run:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Green
+$script:PanelStatus = 'Stick ready'; Say 'Stick ready. In the live session run:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Green
 
 # ---- 5. One-time boot into the stick (only if you reboot now; answer N for a VirtualBox practice run) ----
-if ((Read-Host 'Reboot into the stick now? [Y/n]  (N = keep Windows running, e.g. for test-vm.ps1)') -match '^[Nn]') {
+if ((Ask 'Reboot into the stick now? [Y/n]  (N = keep Windows running, e.g. for test-vm.ps1)') -match '^[Nn]') {
     Say 'Not rebooting. Stick is ready.' Green
     return
 }
@@ -128,5 +222,5 @@ if ($entry) {
     Say 'No USB boot entry found in firmware. At the Lenovo logo press F12 and pick the stick.' Yellow
 }
 Say 'Turn off Secure Boot only if the stick refuses to start (Ubuntu normally boots with it on).'
-Read-Host 'Press Enter to reboot' | Out-Null
+Ask 'Press Enter to reboot' | Out-Null
 shutdown /r /t 5

@@ -9,6 +9,10 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
 - Arcade cabinet: MAME opens straight into Donkey Kong with a DonkeyBox artwork view (girder frame) and a Lua plugin
   that draws the install progress in a side panel. `CABINET_PANEL=no` (or Tab > Video Options > Game Only) hides it.
   Prompts flag "waiting for you in the terminal" on the panel and the phone dashboard.
+- Windows stage now starts Donkey Kong first: downloads the latest 64-bit MAME for Windows, checks the ROM
+  (`-verifyroms`), opens the cabinet with the side panel, then downloads Ubuntu and writes the stick.
+- Fixed: the Windows script called helper functions (Say, Human, Get-Download, Copy-Metered) that weren't defined.
+  They're back, with resumable downloads and live meters (percent, sizes, rate, ETA) in the terminal and the panel.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)
