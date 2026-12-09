@@ -154,6 +154,9 @@ p_donkey_kong() {
   # rides along in a side panel of the arcade cabinet (CABINET_PANEL=no for the game alone).
   local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins mame
   ROMS=$(find_roms) || die "No dkong.zip found (kit, or a plugged-in DonkeyBox stick). No ROM, no DonkeyBox."
+  if [[ $ROMS != "$REPO/roms" && -w $REPO ]]; then   # keep a copy with the kit so Donkey Kong stays after the stick is gone
+    mkdir -p "$REPO/roms" && cp -f "$ROMS/dkong.zip" "$REPO/roms/" && ROMS=$REPO/roms
+  fi
   PATH=$PATH:/usr/games command -v mame >/dev/null || run_apt "Install MAME" install -y mame
   # Ubuntu puts MAME in /usr/games, which sudo leaves off PATH: always use the full path.
   mame=$(PATH=$PATH:/usr/games:/usr/local/games command -v mame) || die "MAME isn't installed (apt install mame)."
