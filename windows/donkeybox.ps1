@@ -201,7 +201,7 @@ try {
     $ema = 0; $last = @{ t = Get-Date; b = 0 }
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($src.Length); $to = Join-Path $dst $rel
-        New-Item -ItemType Directory -Force -Path (Split-Path $to) | Out-Null
+        $dir = Split-Path $to; if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
         Copy-Metered 'Stick' $f.FullName $to $total ([ref]$done) ([ref]$ema) ([ref]$last)
     }
     Write-Host ''
