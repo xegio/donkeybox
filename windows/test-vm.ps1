@@ -50,7 +50,7 @@ if ($free -lt 250GB) { throw ("Only {0:N0} GB free on {1}: the practice run need
 # ---- 1. VirtualBox needs the CPU's virtualization to itself for nested VMs ----
 $hvOn = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
 if ($hvOn) {
-    Write-Host @"
+    Write-Host @'
 Windows' own hypervisor is on (Hyper-V / Memory Integrity / VBS). VirtualBox then runs on top of it and
 the nested VMs DonkeyBox builds won't work. To turn it off for the test:
   1. Windows Security > Device security > Core isolation > Memory integrity: Off
@@ -62,7 +62,7 @@ the nested VMs DonkeyBox builds won't work. To turn it off for the test:
        Set-ItemProperty $dg EnableVirtualizationBasedSecurity 0 -Type DWord
   4. Reboot, then run this script again (it checks HypervisorPresent).
 Undo after testing: Memory integrity On, the values above back to 1, and  bcdedit /set hypervisorlaunchtype auto  then reboot.
-"@ -ForegroundColor Yellow
+'@ -ForegroundColor Yellow
     if ((Read-Host 'Run step 2 now? (you still do step 1 and the reboot) [y/N]') -match '^[Yy]') {
         bcdedit /set hypervisorlaunchtype off | Out-Null; Say 'Done. Turn off Memory integrity, reboot, run again.' Green
         return
