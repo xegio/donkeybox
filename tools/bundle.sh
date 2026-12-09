@@ -11,6 +11,6 @@ python3 -I - "$b64" <<'PY'
 import sys
 s = open('windows/donkeybox.ps1', encoding='utf-8').read()
 assert s.count("'@@DONKEYBOX_KIT@@'") == 1
-open('dist/donkeybox.ps1', 'w', encoding='utf-8-sig', newline='\r\n').write(s.replace("'@@DONKEYBOX_KIT@@'", "'" + sys.argv[1] + "'"))
+open('dist/donkeybox.ps1', 'w', encoding='ascii', newline='\r\n').write(s.replace("'@@DONKEYBOX_KIT@@'", "'" + sys.argv[1] + "'"))
 PY
 echo "dist/donkeybox.ps1 $(stat -c %s dist/donkeybox.ps1) bytes, kit $(stat -c %s "$tmp/kit.zip") bytes"
