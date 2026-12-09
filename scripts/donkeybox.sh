@@ -510,7 +510,8 @@ EOF
 p_mac_install() {
   allow_root_display
   info "macOS installs by hand in the window that opens:"
-  info "  1. Pick the macOS installer in the OpenCore menu."
+  info "  1. Pick the macOS installer (macOS Base System) in the OpenCore menu."
+  info "     If you get a circle with a line through it: Reset, pick EFI first, then Base System (worked in the practice run)."
   info "  2. Disk Utility → the big QEMU HARDDISK → Erase as APFS → quit Disk Utility."
   info "  3. Reinstall macOS onto it. It reboots several times: pick the disk in OpenCore each time."
   info "  4. When you reach the macOS desktop, shut macOS down."
