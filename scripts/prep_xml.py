@@ -5,6 +5,7 @@ prep_xml.py IN.xml OUT.xml FRAGMENT.xml
   - refuses any XML that carries a product key (the key comes from firmware MSDM)
   - inserts the VM disk layout if the XML has none
   - fills @@DONKEYBOX_PASSWORD_B64@@ from env DONKEYBOX_WIN_PASSWORD (generator's obscured format)
+  - installs the VirtIO drivers from the ISO's $WinPEDriver$ folder into Windows (network card included)
   - hides setup's network and online-account pages (the local account is in the XML)
   - unless env DONKEYBOX_WIN_AUTO_ACTIVATE=yes: Windows never activates by itself (activate later in Settings)
 """
@@ -32,6 +33,26 @@ if "@@DONKEYBOX_PASSWORD_B64@@" in s:
     if not pw:
         sys.exit("REFUSED: XML needs a password and DONKEYBOX_WIN_PASSWORD is not set.")
     s = s.replace("@@DONKEYBOX_PASSWORD_B64@@", base64.b64encode((pw + "Password").encode("utf-16-le")).decode())
+
+# $WinPEDriver$ only feeds Windows PE; the installed Windows still needs NetKVM, or setup finds no network card.
+DRV = (r'cmd.exe /c for %d in (C D E F G H I J) do if exist "%d:\$WinPEDriver$" '
+       r'pnputil.exe /add-driver "%d:\$WinPEDriver$\*.inf" /subdirs /install')
+if "$WinPEDriver$" not in s.split('<settings pass="specialize">')[-1]:
+    m = re.search(r'<settings pass="specialize">.*?</settings>', s, flags=re.S)
+    block = m.group(0) if m else None
+    orders = [int(o) for o in re.findall(r"<Order>(\d+)</Order>", block or "")]
+    cmd = (f'<RunSynchronousCommand wcm:action="add"><Order>{max(orders, default=0) + 1}</Order>'
+           f'<Path>{DRV}</Path></RunSynchronousCommand>')
+    if block and "</RunSynchronous>" in block:
+        new = block.replace("</RunSynchronous>", cmd + "</RunSynchronous>", 1)
+    else:
+        comp = ('<component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" '
+                'publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">'
+                f'<RunSynchronous>{cmd}</RunSynchronous></component>')
+        new = (block.replace("</settings>", comp + "</settings>") if block
+               else f'<settings pass="specialize">{comp}</settings>')
+    s = s.replace(block, new) if block else s.replace("</unattend>", new + "</unattend>")
+    print("VirtIO drivers (network) get installed into Windows")
 
 for tag in ("HideOnlineAccountScreens", "HideWirelessSetupInOOBE"):
     s = s.replace(f"<{tag}>false</{tag}>", f"<{tag}>true</{tag}>")
