@@ -10,7 +10,7 @@ STATE=/var/lib/donkeybox/win
 source "$STATE/vm.conf"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "Windows VM is already running." >&2; exit 1; }
 
-mkdir -p "$STATE/tpm"
+mkdir -p "$STATE/tpm"; rm -f "$STATE/swtpm.sock"   # a stale socket from an earlier try blocks swtpm
 swtpm socket --tpm2 --tpmstate dir="$STATE/tpm" \
   --ctrl type=unixio,path="$STATE/swtpm.sock" --daemon --terminate
 for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
