@@ -29,6 +29,10 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   own boot environment had them and Windows asked for a network driver.
 - macOS VM: sets KVM's `ignore_msrs` (as OSX-KVM's kvm_amd.conf does). Without it macOS stopped at the
   "no entry" circle on AMD.
+- Any capable laptop, not just the ThinkPad: target disk = biggest internal disk (not the stick); `SIZES=auto` works
+  out Ubuntu/Windows/macOS sizes from the disk and the menu choices; VM CPUs/RAM and the iGPU's model memory follow
+  the machine (`auto`); the AI stack follows the GPU (AMD: Vulkan + Lemonade/NPU, NVIDIA: proprietary driver/CUDA,
+  Intel: Vulkan, none: CPU). Lenovo/AMD warnings replaced by minimum-spec checks. `MIN_DISK_GIB` is now 400.
 - Setup menu: a Donkey Kong-style girder stage at the start of the live session. A climber walks to each choice
   (Windows VM, macOS VM and version, AI workbench and model set, cabinet side panel) and hops to flip it; the
   choices are saved as settings and follow into the installed Ubuntu. `MENU=no` or test mode skips it.

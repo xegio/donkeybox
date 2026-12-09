@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# DonkeyBox: turns a blank ThinkPad P14s Gen 6 AMD (4 TB Crucial P310) into the multi-boot
-# virtualization setup. Run as root. Resumable: run it again and it continues where it stopped.
+# DonkeyBox: turns a blank, capable x86 laptop into an all-Linux machine that feels like multi-boot
+# (Ubuntu + Windows and macOS VMs + an AI workbench). First built on a ThinkPad P14s Gen 6 AMD. Run as root. Resumable: run it again and it continues where it stopped.
 #
 #   Ubuntu live session (from the DonkeyBox stick):  sudo ./donkeybox/scripts/donkeybox.sh   [--fresh = start over]
 #   After the first boot of the installed Ubuntu:   it starts by itself (or: sudo donkeybox)
@@ -36,6 +36,22 @@ if tm; then
   [[ -n ${TEST_PASSWORD:-} ]] || die "TEST_MODE=yes needs TEST_PASSWORD in donkeybox.conf."
   TEST_USER=${TEST_USER:-beast}
 fi
+
+# ---- This machine: nothing is tied to one laptop model; "auto" settings follow the hardware ----
+RAM_GIB=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / 1024 / 1024 ))
+THREADS=$(nproc)
+GPU_VENDOR=none   # amd | nvidia | intel | none (the GPU that runs the AI models)
+_gpus=$(lspci -nn 2>/dev/null | grep -Ei 'VGA|3D|Display' || true)
+if grep -q '\[10de:' <<<"$_gpus"; then GPU_VENDOR=nvidia
+elif grep -q '\[1002:' <<<"$_gpus"; then GPU_VENDOR=amd
+elif grep -q '\[8086:' <<<"$_gpus"; then GPU_VENDOR=intel; fi
+_auto() { [[ ${!1:-auto} == auto ]] && printf -v "$1" '%s' "$2"; return 0; }
+_auto WIN_VCPUS $(( THREADS * 3 / 4 > 1 ? THREADS * 3 / 4 : 2 ))
+_auto WIN_MEM "$(( RAM_GIB * 3 / 8 > 4 ? RAM_GIB * 3 / 8 : 4 ))G"
+_auto MAC_VCPUS $(( THREADS / 2 > 1 ? THREADS / 2 : 2 ))
+_auto MAC_MEM "$(( RAM_GIB / 4 > 4 ? RAM_GIB / 4 : 4 ))G"
+_auto AI_GTT_GIB $(( RAM_GIB * 3 / 4 ))
+[[ $GPU_VENDOR == amd ]] || ENABLE_LEMONADE=no   # Lemonade's GPU/NPU path is AMD-only
 
 # Test runs keep big downloads on an extra 64 GiB VM disk (DBXCACHE) so the next run skips them.
 CACHE_DIR=""
@@ -125,7 +141,10 @@ pick_disk() {
   local boot_dev; boot_dev=$(lsblk -no PKNAME "$(findmnt -no SOURCE /cdrom 2>/dev/null || echo /dev/null)" 2>/dev/null || true)
   info "Disks found:"
   lsblk -dno NAME,SIZE,MODEL,SERIAL,TRAN | grep -v '^loop' | sed 's/^/    /'
-  local guess; guess=$(lsblk -dnpo NAME,MODEL | awk '/P310/{print $1; exit}')
+  # Best guess: the biggest fixed internal disk that isn't the stick or the test cache.
+  local guess; guess=$(lsblk -dnbpo NAME,SIZE,RM,TYPE,TRAN | awk -v b="/dev/$boot_dev" \
+    '$4=="disk" && $3==0 && $1!=b && $5!="usb" {print $2, $1}' | sort -rn | while read -r _ d; do
+      [[ $(blkid -s LABEL -o value "$d" 2>/dev/null) == DBXCACHE ]] && continue; echo "$d"; break; done)
   local d
   if tm; then d=${TEST_DISK:-${guess:-/dev/nvme0n1}}; info "Test mode: target disk $d"
   else _waiting; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}; _resumed; fi
@@ -134,12 +153,30 @@ pick_disk() {
   local size; size=$(lsblk -bdno SIZE "$d")
   (( size > MIN_DISK_GIB * 1024**3 )) || die "$d is $(human "$size"); DonkeyBox expects at least $MIN_DISK_GIB GiB (MIN_DISK_GIB)"
   TARGET=$d
+  plan_sizes "$size"
+}
+# SIZES=auto: Windows ~28% (max 1 TiB), macOS ~14% (max 512 GiB), Ubuntu 60% of the rest (85% under 1.5 TiB),
+# exchange the remainder plus the staging space.
+# A VM you switched off keeps a 1 GiB placeholder so partition numbers never change.
+plan_sizes() { # plan_sizes DISK_BYTES
+  [[ ${SIZES:-auto} == auto ]] || return 0
+  local total=$(( $1 / 1024**3 )) fixed rest
+  fixed=$(( SZ_ESP + SZ_BOOT + 2 * SZ_LAUNCHER + SZ_STAGING ))
+  SZ_WIN=1; SZ_MAC=1
+  if [[ $ENABLE_WINDOWS == yes ]]; then SZ_WIN=$(( total * 28 / 100 )); ((SZ_WIN > 1024)) && SZ_WIN=1024; ((SZ_WIN < 96)) && SZ_WIN=96; fi
+  if [[ $ENABLE_MACOS == yes ]]; then SZ_MAC=$(( total * 14 / 100 )); ((SZ_MAC > 512)) && SZ_MAC=512; ((SZ_MAC < 80)) && SZ_MAC=80; fi
+  rest=$(( total - fixed - SZ_WIN - SZ_MAC ))
+  SZ_UBUNTU=$(( rest * (total >= 1500 ? 60 : 85) / 100 ))   # small disks: the staging space becomes exchange anyway
+  (( SZ_UBUNTU >= 100 )) || die "The disk is too small for these choices ($total GiB). Switch a VM off in the menu, or use a bigger disk."
+  info "Plan for $total GiB: Ubuntu $SZ_UBUNTU, Windows $SZ_WIN, macOS $SZ_MAC, exchange about $(( rest - SZ_UBUNTU + SZ_STAGING )) GiB"
 }
 
 p_preflight() {
-  [[ $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) == LENOVO ]] || warn "Not a Lenovo. Continuing anyway."
-  info "Model: $(cat /sys/class/dmi/id/product_version 2>/dev/null)  CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
-  grep -q AuthenticAMD /proc/cpuinfo || warn "Not an AMD CPU. This kit was written for the AMD P14s Gen 6."
+  info "Machine: $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) $(cat /sys/class/dmi/id/product_version 2>/dev/null)"
+  info "CPU:$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2) ($THREADS threads)  RAM: $RAM_GIB GiB  AI GPU: $GPU_VENDOR"
+  grep -qE '\b(svm|vmx)\b' /proc/cpuinfo || warn "This CPU shows no virtualization support (SVM/VT-x): the VMs won't run."
+  (( RAM_GIB >= 15 )) || warn "Only $RAM_GIB GiB RAM: Windows + macOS VMs want 16 GiB or more."
+  (( THREADS >= 4 )) || warn "Only $THREADS CPU threads: the VMs will be slow."
   [[ -e /dev/kvm ]] || warn "/dev/kvm missing: turn on SVM/virtualization in the BIOS before the VM phases."
   local u net=no   # any one answering is enough (some sites refuse wget's quick checks)
   for u in https://github.com https://releases.ubuntu.com https://www.google.com; do
@@ -553,15 +590,24 @@ p_mac_install() {
 
 # ------------------------------ AI workbench ------------------------------
 p_ai() {
-  # iGPU memory: let the Radeon map up to AI_GTT_GIB of system RAM for models (active after a reboot).
-  local pages=$(( AI_GTT_GIB * 1024 * 1024 / 4 ))
-  printf 'options ttm pages_limit=%d page_pool_size=%d\n' "$pages" "$pages" >/etc/modprobe.d/donkeybox-ttm.conf
-  # IOMMU in passthrough mode: needed by the NPU driver and later for GPU passthrough.
+  info "AI stack for this machine's GPU: $GPU_VENDOR"
   mkdir -p /etc/default/grub.d
-  echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT amd_iommu=on iommu=pt"' >/etc/default/grub.d/donkeybox.cfg
+  if [[ $GPU_VENDOR == amd ]]; then
+    # iGPU memory: let the Radeon map up to AI_GTT_GIB of system RAM for models (active after a reboot).
+    local pages=$(( AI_GTT_GIB * 1024 * 1024 / 4 ))
+    printf 'options ttm pages_limit=%d page_pool_size=%d\n' "$pages" "$pages" >/etc/modprobe.d/donkeybox-ttm.conf
+    # IOMMU in passthrough mode: needed by the NPU driver and later for GPU passthrough.
+    echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT amd_iommu=on iommu=pt"' >/etc/default/grub.d/donkeybox.cfg
+  else
+    echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT iommu=pt"' >/etc/default/grub.d/donkeybox.cfg
+  fi
   update-grub >>"$LOG_FILE" 2>&1
   run_apt "Vulkan + Docker packages" install -y mesa-vulkan-drivers vulkan-tools docker.io curl jq
-  ok "iGPU may use ${AI_GTT_GIB} GiB for models after the next reboot"
+  if [[ $GPU_VENDOR == nvidia ]]; then   # proprietary driver for CUDA; Ollama finds it by itself
+    run_apt "NVIDIA driver tools" install -y ubuntu-drivers-common
+    run_metered "NVIDIA driver" 0 "du -sb /usr/lib/x86_64-linux-gnu 2>/dev/null | cut -f1" -- ubuntu-drivers install
+  fi
+  [[ $GPU_VENDOR == amd ]] && ok "iGPU may use ${AI_GTT_GIB} GiB for models after the next reboot"
 
   if [[ $ENABLE_LEMONADE == yes ]]; then
     info "Installing Lemonade from ppa:lemonade-team/stable (apt shows its own progress)"
@@ -596,7 +642,8 @@ UNIT
     run_metered "Ollama" 0 "du -sb /usr/local/lib/ollama 2>/dev/null | cut -f1" -- \
       bash -c 'curl -fsSL https://ollama.com/install.sh | sh'
     mkdir -p /etc/systemd/system/ollama.service.d
-    printf '[Service]\nEnvironment=OLLAMA_VULKAN=1\nEnvironment=OLLAMA_HOST=127.0.0.1:11434\n' >/etc/systemd/system/ollama.service.d/donkeybox.conf
+    local vk=""; [[ $GPU_VENDOR == amd || $GPU_VENDOR == intel ]] && vk='Environment=OLLAMA_VULKAN=1\n'
+    printf "[Service]\n${vk}Environment=OLLAMA_HOST=127.0.0.1:11434\n" >/etc/systemd/system/ollama.service.d/donkeybox.conf
     systemctl daemon-reload; systemctl restart ollama
     for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/version >/dev/null && break; sleep 1; done
     local m mdir=/usr/share/ollama/.ollama/models
