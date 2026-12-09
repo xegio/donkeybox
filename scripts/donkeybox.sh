@@ -41,6 +41,9 @@ OSXKVM_URL=https://github.com/kholia/OSX-KVM
 win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in "$d"/*.[iI][sS][oO]; do
     [[ -f $f && ! -e $f.part && $(stat -c %s "$f") -gt 4000000000 ]] && { echo "$f"; return 0; }
   done; return 1; }
+# dkong.zip: next to the kit (stick or /opt/donkeybox), or on a plugged-in DonkeyBox stick.
+find_roms() { local d; for d in "$REPO/roms" /media/*/DONKEYBOX/donkeybox/roms /cdrom/donkeybox/roms; do
+    [[ -f $d/dkong.zip ]] && { echo "$d"; return 0; }; done; return 1; }
 bylabel() { echo "/dev/disk/by-partlabel/$1"; }
 done_phase() { [[ -f $STATE ]] && grep -qx "$1" "$STATE"; }
 mark() { echo "$1" >>"$STATE"; }
@@ -144,6 +147,8 @@ p_donkey_kong() {
   # Mandatory. Beast's orders. Donkey Kong is the main event; the install progress
   # rides along in a side panel of the arcade cabinet (CABINET_PANEL=no for the game alone).
   local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins mame
+  ROMS=$(find_roms) || die "No dkong.zip found (kit, or a plugged-in DonkeyBox stick). No ROM, no DonkeyBox."
+  PATH=$PATH:/usr/games command -v mame >/dev/null || run_apt "Install MAME" install -y mame
   # Ubuntu puts MAME in /usr/games, which sudo leaves off PATH: always use the full path.
   mame=$(PATH=$PATH:/usr/games:/usr/local/games command -v mame) || die "MAME isn't installed (apt install mame)."
   [[ ${CABINET_PANEL:-yes} == yes ]] || view="Game Only"
@@ -251,7 +256,8 @@ p_winiso() {
 p_ubuntu_install() {
   # Copy the kit onto the SSD so the installed system can pick it up after the reboot.
   rm -rf "$STATE_DIR/repo"; mkdir -p "$STATE_DIR/repo"
-  tar -C "$REPO" --exclude=private --exclude=roms --exclude=.git -cf - . | tar -C "$STATE_DIR/repo" -xf -
+  # Your ROM comes along (it's yours, on your own disk) so Donkey Kong plays during the VM builds too.
+  tar -C "$REPO" --exclude=private --exclude=.git -cf - . | tar -C "$STATE_DIR/repo" -xf -
   # Settings from the stick's own donkeybox.conf follow you into the installed Ubuntu.
   local over; over="$(dirname "$REPO")/donkeybox.conf"
   [[ -f $over ]] && { printf '\n# ---- from the stick ----\n'; cat "$over"; } >>"$STATE_DIR/repo/donkeybox.conf"
@@ -346,7 +352,7 @@ VM_DIR=/var/lib/donkeybox
 KEYS=/etc/donkeybox/keys
 
 p_deps_host() {
-  run_apt "Install VM packages" install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode
+  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode
 }
 
 make_volume() { # make_volume win|mac STATE_GIB
@@ -545,6 +551,7 @@ installed_main() {
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
   FLOORS+=("Delete staging, create exchange")
   phase deps_host    "VM packages"                p_deps_host
+  p_donkey_kong   # mandatory here too: the VM installs are the long part
   [[ $ENABLE_AI == yes ]] && phase ai          "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
   if [[ $ENABLE_WINDOWS == yes ]]; then
     phase win_prep     "Windows VM volume + config"   p_win_prep
