@@ -19,6 +19,12 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   meters (apt percentages, no ERR trap in size checks), flexible Windows ISO name, MAME + ROM in the installed
   Ubuntu, swtpm AppArmor rule, autostart window stays open on errors. New `live` runner:
   `wget -qO- https://raw.githubusercontent.com/xegio/donkeybox/main/live | bash` (stick or installed system).
+- Hands-off test runs: `TEST_MODE=yes` (VM only) answers every prompt from the stick's donkeybox.conf;
+  test-vm.ps1 writes a random test password, forwards SSH on port 2222, keeps a 64 GB download cache disk
+  between test VMs, and adds `-Snap` / `-Restore` / `-Snaps`.
+- Windows installs offline (no OOBEZDP update error, no activation attempt) and never activates by itself unless
+  `WIN_AUTO_ACTIVATE=yes`; activate later in Settings > System > Activation. Setup's network and online-account
+  pages are hidden.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)

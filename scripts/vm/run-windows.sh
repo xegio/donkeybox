@@ -26,7 +26,6 @@ args=(
   -chardev "socket,id=chrtpm,path=$STATE/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0
   -drive "file=$DISK,if=none,id=d0,format=raw,cache=none,aio=native,discard=unmap"
   -device virtio-blk-pci,drive=d0,bootindex=0
-  -nic user,model=virtio-net-pci
   -device virtio-vga -display gtk,zoom-to-fit=on
   -device qemu-xhci -device usb-tablet
   -smbios "type=0,vendor=$BIOS_VENDOR,version=$BIOS_VERSION,date=$BIOS_DATE"
@@ -37,8 +36,13 @@ args=(
 
 # Disk boots first: empty on the first boot so the installer CD runs; once Windows is on the
 # disk it wins, so the no-prompt installer can never start a second wipe-and-install loop.
+# The install runs offline: no update download in setup (its OOBEZDP error) and no activation attempt.
+# Normal runs get the network.
 if [[ ${1:-} == --install ]]; then
-  args+=(-drive "file=$2,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bus=ide.0,bootindex=1
+  args+=(-nic none
+         -drive "file=$2,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bus=ide.0,bootindex=1
          -drive "file=$3,media=cdrom,if=none,id=cd1,readonly=on" -device ide-cd,drive=cd1,bus=ide.1)
+else
+  args+=(-nic user,model=virtio-net-pci)
 fi
 exec qemu-system-x86_64 "${args[@]}"
