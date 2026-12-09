@@ -29,6 +29,9 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   own boot environment had them and Windows asked for a network driver.
 - macOS VM: sets KVM's `ignore_msrs` (as OSX-KVM's kvm_amd.conf does). Without it macOS stopped at the
   "no entry" circle on AMD.
+- Setup menu: a Donkey Kong-style girder stage at the start of the live session. A climber walks to each choice
+  (Windows VM, macOS VM and version, AI workbench and model set, cabinet side panel) and hops to flip it; the
+  choices are saved as settings and follow into the installed Ubuntu. `MENU=no` or test mode skips it.
 - Test mode needs nobody to type a password: test-vm.ps1 makes an SSH key (public half on the stick), and the
   installed test Ubuntu unlocks its disk with a key file, logs in automatically and runs sudo without a password.
   All of it only with TEST_MODE=yes, which refuses to run outside a VM.

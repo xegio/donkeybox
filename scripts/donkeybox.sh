@@ -14,6 +14,9 @@ VERSION=$(cat "$REPO/VERSION" 2>/dev/null || echo unknown)
 export LOG_FILE=/var/log/donkeybox.log
 # shellcheck source=lib/ui.sh
 source "$REPO/scripts/lib/ui.sh"
+# shellcheck source=lib/menu.sh
+source "$REPO/scripts/lib/menu.sh"
+MENU_CONF=/tmp/donkeybox-menu.conf   # the setup menu's choices; moved onto the SSD once it's partitioned
 export DONKEYBOX_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (donkeybox/art/ape.txt)
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
 sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in donkeybox/sounds/ on the stick
@@ -326,6 +329,7 @@ p_ubuntu_install() {
   # Settings from the stick's own donkeybox.conf follow you into the installed Ubuntu.
   local over; over="$(dirname "$REPO")/donkeybox.conf"
   [[ -f $over ]] && { printf '\n# ---- from the stick ----\n'; cat "$over"; } >>"$STATE_DIR/repo/donkeybox.conf"
+  [[ -f $STATE_DIR/menu.conf ]] && { printf '\n# ---- from the setup menu ----\n'; cat "$STATE_DIR/menu.conf"; } >>"$STATE_DIR/repo/donkeybox.conf"
 
   local user pw pass hash disk
   if tm; then user=$TEST_USER pw=$TEST_PASSWORD pass=$TEST_PASSWORD
@@ -411,8 +415,12 @@ live_main() {
   warn "ALPHA: none of this has run on the real laptop yet."
   if [[ ${1:-} == --fresh ]]; then warn "--fresh: starting over. The SSD gets wiped again (you'll type ERASE)."; fi
   if [[ ${1:-} != --fresh && -e $(bylabel donkeybox-staging) ]]; then mount_staging; info "Resuming from $STATE (start over with --fresh)"
+    # shellcheck source=/dev/null
+    [[ -f $STATE_DIR/menu.conf ]] && source "$STATE_DIR/menu.conf"
   else
+    setup_menu "$MENU_CONF"
     p_preflight; p_msdm; banner "Partition the SSD"; p_partition; mount_staging
+    [[ -f $MENU_CONF ]] && mv -f "$MENU_CONF" "$STATE_DIR/menu.conf"
     mark preflight; mark msdm; mark partition
   fi
   dash_start "$STAGING/dash" 8080
