@@ -17,7 +17,8 @@
 # Undo afterwards (deletes the VM and its disk, puts the stick back online):
 # & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove
 #
-# STATUS: 0.1.0-alpha, UNTESTED.
+# STATUS: 0.2.0-alpha, UNTESTED.
+trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $Name  = 'donkeybox-test'
@@ -33,10 +34,9 @@ if (-not (Test-Path $VBox)) {
     throw 'VirtualBox is not installed. Install it with:  winget install Oracle.VirtualBox   then run this again.'
 }
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-$free = (Get-PSDrive ($Dir.Substring(0,1))).Free
-if ($free -lt 250GB) { throw ("Only {0:N0} GB free on {1}: the practice run needs about 150-250 GB. Free some space first." -f ($free/1GB), $Dir.Substring(0,2)) }
 
 if ($Remove) {
+    $ErrorActionPreference = 'Continue'   # PS 5.1: redirected native stderr would otherwise stop the script
     & $VBox controlvm $Name poweroff 2>$null | Out-Null
     & $VBox unregistervm $Name --delete 2>$null | Out-Null
     Get-ChildItem $Dir -Filter *.vmdk -ErrorAction SilentlyContinue | Remove-Item -Force
@@ -44,10 +44,13 @@ if ($Remove) {
     Say 'Test VM removed, stick is back online.' Green
     return
 }
+$free = (Get-PSDrive ($Dir.Substring(0,1))).Free
+if ($free -lt 250GB) { throw ("Only {0:N0} GB free on {1}: the practice run needs about 150-250 GB. Free some space first." -f ($free/1GB), $Dir.Substring(0,2)) }
 
 # ---- 1. VirtualBox needs the CPU's virtualization to itself for nested VMs ----
 $vbs = (Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue).VirtualizationBasedSecurityStatus
-$hv  = (bcdedit /enum '{current}' | Select-String 'hypervisorlaunchtype\s+(\w+)').Matches.Groups[1].Value
+$hvm = bcdedit /enum '{current}' | Select-String 'hypervisorlaunchtype\s+(\w+)'
+$hv  = if ($hvm) { $hvm.Matches[0].Groups[1].Value } else { '' }
 if ($vbs -eq 2 -or $hv -eq 'Auto') {
     Write-Host @"
 Windows' own hypervisor is on (Hyper-V / Memory Integrity / VBS). VirtualBox then runs on top of it and
@@ -59,8 +62,9 @@ Undo after testing: Memory integrity On, and  bcdedit /set hypervisorlaunchtype 
 "@ -ForegroundColor Yellow
     if ((Read-Host 'Run step 2 now? (you still do step 1 and the reboot) [y/N]') -match '^[Yy]') {
         bcdedit /set hypervisorlaunchtype off | Out-Null; Say 'Done. Turn off Memory integrity, reboot, run again.' Green
+        return
     }
-    return
+    if ((Read-Host 'Already did all three and still see this? Carry on anyway (nested VMs may be slow or fail) [y/N]') -notmatch '^[Yy]') { return }
 }
 
 # ---- 2. This PC's MSDM table (the OEM Windows key) ----
@@ -109,11 +113,11 @@ Say 'Test settings written to the stick (smaller VMs, one small model).' Green
 # Windows must let go of the stick before the VM can own it.
 $stick | Set-Disk -IsOffline $true
 $rawVmdk = Join-Path $Dir 'stick.vmdk'
-if (Test-Path $rawVmdk) { & $VBox closemedium disk $rawVmdk 2>$null | Out-Null; Remove-Item $rawVmdk -Force }
+if (Test-Path $rawVmdk) { $ErrorActionPreference = 'Continue'; & $VBox closemedium disk $rawVmdk 2>$null | Out-Null; $ErrorActionPreference = 'Stop'; Remove-Item $rawVmdk -Force }
 VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null
 
 # ---- 4. The fake laptop ----
-if (& $VBox list vms | Select-String "`"$Name`"") { & $VBox unregistervm $Name --delete | Out-Null }
+if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; VBM unregistervm $Name --delete | Out-Null }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
     --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `
