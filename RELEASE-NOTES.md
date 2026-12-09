@@ -13,6 +13,12 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   (`-verifyroms`), opens the cabinet with the side panel, then downloads Ubuntu and writes the stick.
 - Fixed: the Windows script called helper functions (Say, Human, Get-Download, Copy-Metered) that weren't defined.
   They're back, with resumable downloads and live meters (percent, sizes, rate, ETA) in the terminal and the panel.
+- First practice run (VirtualBox on the laptop, 2026-12-09) got through the stick, partitioning, downloads,
+  Windows ISO build, Ubuntu install and AI stack, into the Windows VM install. Fixes from it: no BOM in the ps1,
+  PS 5.1 stderr handling, removable stick handling, live session without curl/git, MAME via /usr/games,
+  meters (apt percentages, no ERR trap in size checks), flexible Windows ISO name, MAME + ROM in the installed
+  Ubuntu, swtpm AppArmor rule, autostart window stays open on errors. New `live` runner:
+  `wget -qO- https://raw.githubusercontent.com/xegio/donkeybox/main/live | bash` (stick or installed system).
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)
