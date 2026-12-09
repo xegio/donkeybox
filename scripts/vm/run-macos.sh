@@ -30,6 +30,7 @@ args=(
   -device ide-hd,bus=sata.4,drive=MacHDD
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:c9:18:27
   -device qemu-xhci -device usb-kbd -device usb-tablet
+  -device usb-mouse   # backup pointer: the tablet alone left macOS without a mouse two VMs deep
   -device vmware-svga -display gtk,zoom-to-fit=on
 )
 if [[ ${1:-} == --install ]]; then
