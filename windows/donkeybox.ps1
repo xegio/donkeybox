@@ -69,11 +69,13 @@ function Get-Download($Url, $Out) {
         $head = $h.SendAsync((New-Object System.Net.Http.HttpRequestMessage 'Head', $Url)).Result
         [long]$total = 0
         if ($head.IsSuccessStatusCode -and $head.Content -and $head.Content.Headers.ContentLength) { $total = $head.Content.Headers.ContentLength }
+        if ($total -le 0) { try { $wr = [Net.WebRequest]::Create($Url); $wr.Method = 'HEAD'; $r = $wr.GetResponse(); $total = $r.ContentLength; $r.Close() } catch { } }
         if ($total -gt 0 -and $have -eq $total) { Say "$(Split-Path -Leaf $Out) already downloaded" Green; return }
         if ($total -gt 0 -and $have -gt $total) { Remove-Item $Out; $have = 0 }
         $req = New-Object System.Net.Http.HttpRequestMessage 'Get', $Url
         if ($have) { $req.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($have, $null) }
         $resp = $h.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+        if ([int]$resp.StatusCode -eq 416 -and $have) { Say "$(Split-Path -Leaf $Out) already downloaded" Green; return }   # nothing left to fetch
         if (-not $resp.IsSuccessStatusCode) { throw "Download failed ($([int]$resp.StatusCode)): $Url" }
         if ($have -and [int]$resp.StatusCode -ne 206) { $have = 0 }
         if ($total -le 0 -and $resp.Content.Headers.ContentLength) { $total = $have + $resp.Content.Headers.ContentLength }
@@ -157,7 +159,10 @@ if (-not $sums) { throw "Couldn't find the Ubuntu 24.04 desktop ISO in $Release/
 $sha, $name = ($sums.Trim() -replace '\*', '') -split '\s+', 2
 $iso = Join-Path $Work $name.Trim()
 Say "Ubuntu: $name"
-Get-Download "$Release/$($name.Trim())" $iso
+if ((Test-Path $iso) -and ((Get-Item $iso).Length -gt 1GB)) { Say 'Checking the Ubuntu ISO you already have...' }
+if (-not ((Test-Path $iso) -and ((Get-Item $iso).Length -gt 1GB) -and (Get-FileHash $iso -Algorithm SHA256).Hash -eq $sha.ToUpper())) {
+    Get-Download "$Release/$($name.Trim())" $iso
+}
 Say 'Verifying SHA256...'
 if ((Get-FileHash $iso -Algorithm SHA256).Hash -ne $sha.ToUpper()) { Remove-Item $iso; throw 'Checksum mismatch: deleted the ISO, run again.' }
 Say 'Checksum OK' Green
