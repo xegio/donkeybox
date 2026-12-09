@@ -306,7 +306,7 @@ autoinstall:
     - {type: mount, id: m5, device: f5, path: /}
     - {type: mount, id: m2, device: f2, path: /boot}
     - {type: mount, id: m1, device: f1, path: /boot/efi}
-  packages: [qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
+  packages: [mame, qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
   late-commands:
     - cp -a $STATE_DIR/repo /target/opt/donkeybox
     - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
