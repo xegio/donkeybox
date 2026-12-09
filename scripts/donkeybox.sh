@@ -74,7 +74,10 @@ p_preflight() {
   info "Model: $(cat /sys/class/dmi/id/product_version 2>/dev/null)  CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
   grep -q AuthenticAMD /proc/cpuinfo || warn "Not an AMD CPU. This kit was written for the AMD P14s Gen 6."
   [[ -e /dev/kvm ]] || warn "/dev/kvm missing: turn on SVM/virtualization in the BIOS before the VM phases."
-  curl -fsI --max-time 10 https://www.microsoft.com >/dev/null || die "No internet. Connect Wi-Fi and run again."
+  wget -q --spider --timeout=10 https://www.microsoft.com || die "No internet. Connect Wi-Fi and run again."
+  if ! command -v curl >/dev/null; then   # the Ubuntu live session ships wget but not curl
+    run_metered "Install curl" 0 "echo 0" -- bash -c 'apt-get update && apt-get install -y curl'
+  fi
   ok "Preflight passed"
 }
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Run the newest DonkeyBox from GitHub in the live session, with your ROM, art, sounds and settings from the stick.
-#   curl -sL https://raw.githubusercontent.com/xegio/donkeybox/main/live | bash
+#   wget -qO- https://raw.githubusercontent.com/xegio/donkeybox/main/live | bash   (the live session has wget, not curl)
 set -euo pipefail
 STICK=/cdrom/donkeybox
 [[ -d $STICK ]] || { echo "No DonkeyBox stick at /cdrom. Boot the VM/laptop from the stick first."; exit 1; }
 rm -rf /tmp/dbx && mkdir -p /tmp/dbx && cd /tmp/dbx
 echo "Fetching the newest DonkeyBox..."
-curl -fsSL https://github.com/xegio/donkeybox/archive/refs/heads/main.tar.gz | tar -xz
+wget -qO- https://github.com/xegio/donkeybox/archive/refs/heads/main.tar.gz | tar -xz
 mv donkeybox-main donkeybox
 for d in roms art sounds private; do [[ -d $STICK/$d ]] && cp -r "$STICK/$d" donkeybox/; done
 [[ -f /cdrom/donkeybox.conf ]] && cp /cdrom/donkeybox.conf /tmp/dbx/
