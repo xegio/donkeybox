@@ -41,6 +41,10 @@ if ($Remove) {
     & $VBox unregistervm $Name --delete 2>$null | Out-Null
     Get-ChildItem $Dir -Filter *.vmdk -ErrorAction SilentlyContinue | Remove-Item -Force
     Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.IsOffline } | Set-Disk -IsOffline $false
+    foreach ($d in Get-Disk | Where-Object BusType -eq 'USB') {
+        Get-Partition -DiskNumber $d.Number | Where-Object { (-not $_.DriveLetter -or $_.DriveLetter -eq [char]0) -and ($_ | Get-Volume).FileSystemLabel -eq 'DONKEYBOX' } |
+            Add-PartitionAccessPath -AssignDriveLetter
+    }
     Say 'Test VM removed, stick is back online.' Green
     return
 }
@@ -114,7 +118,14 @@ OLLAMA_MODELS="llama3.2:3b"
 Say 'Test settings written to the stick (smaller VMs, one small model).' Green
 
 # Windows must let go of the stick before the VM can own it.
-$stick | Set-Disk -IsOffline $true
+# Fixed disks can go offline; removable sticks can't, so their volumes get dismounted instead.
+if ($stick.IsRemovable -or $stick.BusType -eq 'USB') {
+    foreach ($p in Get-Partition -DiskNumber $num) {
+        if ($p.DriveLetter -and $p.DriveLetter -ne [char]0) { mountvol "$($p.DriveLetter):\" /p | Out-Null }
+    }
+    Say 'Stick volumes dismounted from Windows (they come back with -Remove, or by replugging the stick).' Green
+}
+try { $stick | Set-Disk -IsOffline $true } catch { }
 $rawVmdk = Join-Path $Dir 'stick.vmdk'
 if (Test-Path $rawVmdk) { $ErrorActionPreference = 'Continue'; & $VBox closemedium disk $rawVmdk 2>$null | Out-Null; $ErrorActionPreference = 'Stop'; Remove-Item $rawVmdk -Force }
 VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null
