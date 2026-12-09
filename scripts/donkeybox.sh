@@ -137,17 +137,19 @@ p_deps_live() {
 p_donkey_kong() {
   # Mandatory. Beast's orders. Donkey Kong is the main event; the install progress
   # rides along in a side panel of the arcade cabinet (CABINET_PANEL=no for the game alone).
-  local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins
+  local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins mame
+  # Ubuntu puts MAME in /usr/games, which sudo leaves off PATH: always use the full path.
+  mame=$(PATH=$PATH:/usr/games:/usr/local/games command -v mame) || die "MAME isn't installed (apt install mame)."
   [[ ${CABINET_PANEL:-yes} == yes ]] || view="Game Only"
   [[ -d $sysplug ]] || sysplug=/usr/share/mame/plugins
   [[ -n $DASH_DIR ]] && _dash_write "" 0 ""
   # Arcade ROM sets must match what this MAME version expects; check before launching.
-  if ! mame -verifyroms dkong -rompath "$ROMS" >>"$LOG_FILE" 2>&1; then
-    mame -verifyroms dkong -rompath "$ROMS" 2>&1 | tail -n 8
-    die "$ROMS/dkong.zip doesn't match this MAME ($(mame -version 2>/dev/null | cut -d' ' -f1)). Get a dkong set for that version."
+  if ! "$mame" -verifyroms dkong -rompath "$ROMS" >>"$LOG_FILE" 2>&1; then
+    "$mame" -verifyroms dkong -rompath "$ROMS" 2>&1 | tail -n 8
+    die "$ROMS/dkong.zip doesn't match this MAME ($("$mame" -version 2>/dev/null | cut -d' ' -f1)). Get a dkong set for that version."
   fi
   as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" \
-    mame dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
+    "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
     -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
     -view "$view" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 &
   ok "Donkey Kong is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
