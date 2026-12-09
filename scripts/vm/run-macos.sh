@@ -8,6 +8,11 @@ STATE=/var/lib/donkeybox/mac
 source "$STATE/vm.conf"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "macOS VM is already running." >&2; exit 1; }
 K=$STATE/OSX-KVM
+# macOS reads CPU registers (MSRs) that AMD's KVM doesn't emulate; without this it stops at the
+# "no entry" circle. Same setting as OSX-KVM's kvm_amd.conf; made permanent for later boots.
+echo 1 >/sys/module/kvm/parameters/ignore_msrs
+[[ -f /etc/modprobe.d/donkeybox-kvm.conf ]] ||
+  echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >/etc/modprobe.d/donkeybox-kvm.conf
 
 args=(
   -name macos,process=donkeybox-macos

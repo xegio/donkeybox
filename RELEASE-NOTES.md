@@ -27,6 +27,8 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   pages are hidden.
 - Windows setup now installs the VirtIO drivers (network card included) into Windows itself; before, only setup's
   own boot environment had them and Windows asked for a network driver.
+- macOS VM: sets KVM's `ignore_msrs` (as OSX-KVM's kvm_amd.conf does). Without it macOS stopped at the
+  "no entry" circle on AMD.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)
