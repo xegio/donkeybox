@@ -179,7 +179,9 @@ $script:PanelStatus = 'Stage 0 (Windows): writing the stick'; Set-Panel
 if ($disk.IsOffline) { Set-Disk -Number $num -IsOffline $false }   # test-vm.ps1 leaves the stick offline
 if ($disk.IsReadOnly) { Set-Disk -Number $num -IsReadOnly $false }
 Clear-Disk -Number $num -RemoveData -RemoveOEM -Confirm:$false
-Initialize-Disk -Number $num -PartitionStyle GPT
+$style = (Get-Disk -Number $num).PartitionStyle   # Clear-Disk leaves some sticks RAW, others still initialized
+if ($style -eq 'RAW') { Initialize-Disk -Number $num -PartitionStyle GPT }
+elseif ($style -ne 'GPT') { Set-Disk -Number $num -PartitionStyle GPT }
 $part = New-Partition -DiskNumber $num -Size 16GB -AssignDriveLetter
 Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel 'DONKEYBOX' -Confirm:$false | Out-Null
 $dst = "$($part.DriveLetter):\"

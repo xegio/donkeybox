@@ -69,10 +69,12 @@ function db.startplugin()
     c:draw_text(X0, 0.90, "5 = COIN   1 = START   ARROWS + CTRL = JUMP", 0xff8888aa)
   end
 
-  if emu.add_machine_frame_notifier then
-    db.sub = emu.add_machine_frame_notifier(function() pcall(draw) end)
-  else
+  -- frame_done runs right after MAME draws its UI, so our panel survives to the screen.
+  -- (add_machine_frame_notifier runs earlier and the UI layer is wiped after it: nothing shows.)
+  if emu.register_frame_done then
     emu.register_frame_done(function() pcall(draw) end)
+  else
+    db.sub = emu.add_machine_frame_notifier(function() pcall(draw) end)
   end
 end
 
