@@ -98,7 +98,12 @@ if (-not $Rom) {
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
     $dlg.Title = 'DonkeyBox: pick your Donkey Kong ROM (dkong.zip). This step is mandatory.'
     $dlg.Filter = 'Donkey Kong ROM (dkong.zip)|dkong.zip|ZIP files (*.zip)|*.zip'
-    if ($dlg.ShowDialog() -ne 'OK') { throw 'No ROM, no DonkeyBox.' }
+    if ($dlg.ShowDialog() -ne 'OK') {
+        if ((Read-Host "No dkong.zip yet? Open the guide to getting one in your browser? [Y/n]") -notmatch '^[Nn]') {
+            Start-Process 'https://github.com/xegio/donkeybox#getting-a-rom'
+        }
+        throw 'No ROM, no DonkeyBox. Run the one-liner again once you have dkong.zip.'
+    }
     $Rom = $dlg.FileName
 }
 Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -95,7 +95,16 @@ One command on the factory Windows, and the machine rebuilds itself into:
   with KVM and a big SSD should work after a pass over `donkeybox.conf` (untested).
 - Internet, a USB stick (16 GB+), and a Windows 11 ISO download from Microsoft (guided).
 - **A Donkey Kong ROM (`dkong.zip`).** Hard dependency. DonkeyBox plays Donkey Kong (MAME) while it downloads,
-  and refuses to run without it. Bring your own; no ROMs are shipped here.
+  and refuses to run without it. Bring your own; no ROMs are shipped here. See [Getting a ROM](#getting-a-rom).
+
+### Getting a ROM
+No ROMs are shipped or linked here. The clean way is to dump your own from a Donkey Kong arcade board:
+1. Get an EPROM reader such as the XGecu T48 (TL866II successor). Check it supports your board's color PROMs too.
+2. Pull each chip (anti-static strap, note the notch direction), read it, put it back.
+3. `mame -listroms dkong` shows the file names and checksums MAME wants. Rename the dumps to match,
+   zip them as `dkong.zip` (no folders inside), and confirm with `mame -verifyroms dkong -rompath <folder>`.
+
+Older board revisions may match a clone set (`dkongo`, `dkongj`) instead of `dkong`.
 
 ### Start
 Open PowerShell **as Administrator** on the new laptop and paste:

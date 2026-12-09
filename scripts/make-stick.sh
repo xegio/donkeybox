@@ -32,7 +32,7 @@ if [[ -z $ROM ]] && command -v zenity >/dev/null && [[ -n ${SUDO_USER:-} ]]; the
         --title='DonkeyBox: pick your Donkey Kong ROM (dkong.zip). Mandatory.' --file-filter='*.zip' 2>/dev/null || true)
 fi
 [[ -z $ROM ]] && read -r -p "Path to your dkong.zip: " ROM
-[[ -f $ROM ]] || die "No ROM, no DonkeyBox."
+[[ -f $ROM ]] || die "No ROM, no DonkeyBox. How to get one: https://github.com/xegio/donkeybox#getting-a-rom"
 (( $(python3 -I -c 'import sys,zipfile;print(len(zipfile.ZipFile(sys.argv[1]).namelist()))' "$ROM" 2>/dev/null || echo 0) >= 5 )) \
   || die "$ROM doesn't look like a Donkey Kong ROM set. No ROM, no DonkeyBox."
 ROMDIR=$(dirname "$(readlink -f "$ROM")")
