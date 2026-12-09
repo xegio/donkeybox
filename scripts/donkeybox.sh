@@ -296,6 +296,7 @@ autoinstall:
     - cp -a $STATE_DIR/repo /target/opt/donkeybox
     - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
     - cp /target/opt/donkeybox/scripts/donkeybox-autostart.desktop /target/etc/xdg/autostart/donkeybox.desktop
+    - sed -i 's/^Prompt=.*/Prompt=never/' /target/etc/update-manager/release-upgrades
     - touch $STATE_DIR/ubuntu-installed
 EOF
   unset q pass
