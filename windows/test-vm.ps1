@@ -48,23 +48,26 @@ $free = (Get-PSDrive ($Dir.Substring(0,1))).Free
 if ($free -lt 250GB) { throw ("Only {0:N0} GB free on {1}: the practice run needs about 150-250 GB. Free some space first." -f ($free/1GB), $Dir.Substring(0,2)) }
 
 # ---- 1. VirtualBox needs the CPU's virtualization to itself for nested VMs ----
-$vbs = (Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction SilentlyContinue).VirtualizationBasedSecurityStatus
-$hvm = bcdedit /enum '{current}' | Select-String 'hypervisorlaunchtype\s+(\w+)'
-$hv  = if ($hvm) { $hvm.Matches[0].Groups[1].Value } else { '' }
-if ($vbs -eq 2 -or $hv -eq 'Auto') {
+$hvOn = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
+if ($hvOn) {
     Write-Host @"
 Windows' own hypervisor is on (Hyper-V / Memory Integrity / VBS). VirtualBox then runs on top of it and
 the nested VMs DonkeyBox builds won't work. To turn it off for the test:
   1. Windows Security > Device security > Core isolation > Memory integrity: Off
   2. bcdedit /set hypervisorlaunchtype off
-  3. Reboot, then run this script again.
-Undo after testing: Memory integrity On, and  bcdedit /set hypervisorlaunchtype auto  then reboot.
+  3. ThinkPad PRO (Secured-core) also: these DeviceGuard scenarios to 0 (Administrator PowerShell):
+       $dg='HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard'
+       Set-ItemProperty "$dg\Scenarios\SecureBiometrics" Enabled 0 -Type DWord
+       New-Item "$dg\Scenarios\SystemGuard" -Force | Out-Null; Set-ItemProperty "$dg\Scenarios\SystemGuard" Enabled 0 -Type DWord
+       Set-ItemProperty $dg EnableVirtualizationBasedSecurity 0 -Type DWord
+  4. Reboot, then run this script again (it checks HypervisorPresent).
+Undo after testing: Memory integrity On, the values above back to 1, and  bcdedit /set hypervisorlaunchtype auto  then reboot.
 "@ -ForegroundColor Yellow
     if ((Read-Host 'Run step 2 now? (you still do step 1 and the reboot) [y/N]') -match '^[Yy]') {
         bcdedit /set hypervisorlaunchtype off | Out-Null; Say 'Done. Turn off Memory integrity, reboot, run again.' Green
         return
     }
-    if ((Read-Host 'Already did all three and still see this? Carry on anyway (nested VMs may be slow or fail) [y/N]') -notmatch '^[Yy]') { return }
+    if ((Read-Host 'Already did all of it and still see this? Carry on anyway (nested VMs may be slow or fail) [y/N]') -notmatch '^[Yy]') { return }
 }
 
 # ---- 2. This PC's MSDM table (the OEM Windows key) ----
