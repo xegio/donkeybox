@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
-# Run the newest DonkeyBox from GitHub in the live session, with your ROM, art, sounds and settings from the stick.
+# Run the newest DonkeyBox from GitHub, keeping your ROM, art, sounds and settings.
 #   wget -qO- https://raw.githubusercontent.com/xegio/donkeybox/main/live | bash   (the live session has wget, not curl)
+# Live session (stick): runs a fresh copy from /tmp. Installed Ubuntu: updates /opt/donkeybox in place, then runs it.
 set -euo pipefail
-STICK=/cdrom/donkeybox
-[[ -d $STICK ]] || { echo "No DonkeyBox stick at /cdrom. Boot the VM/laptop from the stick first."; exit 1; }
-sudo rm -rf /tmp/dbx && mkdir -p /tmp/dbx && cd /tmp/dbx   # sudo: an earlier run left root-owned files (MSDM copy)
-echo "Fetching the newest DonkeyBox..."
-wget -qO- https://github.com/xegio/donkeybox/archive/refs/heads/main.tar.gz | tar -xz
-mv donkeybox-main donkeybox
-for d in roms art sounds private; do [[ -d $STICK/$d ]] && cp -r "$STICK/$d" donkeybox/; done
-[[ -f /cdrom/donkeybox.conf ]] && cp /cdrom/donkeybox.conf /tmp/dbx/
-echo "Version $(cat donkeybox/VERSION) ($(date +%H:%M)). Starting."
-exec sudo bash /tmp/dbx/donkeybox/scripts/donkeybox.sh "$@" </dev/tty
+TAR=https://github.com/xegio/donkeybox/archive/refs/heads/main.tar.gz
+if [[ -d /cdrom/casper ]]; then
+  STICK=/cdrom/donkeybox
+  [[ -d $STICK ]] || { echo "No DonkeyBox stick at /cdrom. Boot the VM/laptop from the stick first."; exit 1; }
+  sudo rm -rf /tmp/dbx && mkdir -p /tmp/dbx && cd /tmp/dbx   # sudo: an earlier run left root-owned files (MSDM copy)
+  echo "Fetching the newest DonkeyBox..."
+  wget -qO- "$TAR" | tar -xz
+  mv donkeybox-main donkeybox
+  for d in roms art sounds private; do [[ -d $STICK/$d ]] && cp -r "$STICK/$d" donkeybox/; done
+  [[ -f /cdrom/donkeybox.conf ]] && cp /cdrom/donkeybox.conf /tmp/dbx/
+  echo "Version $(cat donkeybox/VERSION) ($(date +%H:%M)). Starting."
+  exec sudo bash /tmp/dbx/donkeybox/scripts/donkeybox.sh "$@" </dev/tty
+else
+  [[ -d /opt/donkeybox ]] || { echo "No /opt/donkeybox here. Is this a DonkeyBox install?"; exit 1; }
+  echo "Updating /opt/donkeybox (your donkeybox.conf and ROM stay)..."
+  wget -qO- "$TAR" | sudo tar -xz --strip-components=1 --exclude=donkeybox-main/donkeybox.conf -C /opt/donkeybox
+  echo "Version $(cat /opt/donkeybox/VERSION) ($(date +%H:%M)). Starting."
+  exec sudo bash /opt/donkeybox/scripts/donkeybox.sh "$@" </dev/tty
+fi
