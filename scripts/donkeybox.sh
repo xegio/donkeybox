@@ -218,7 +218,7 @@ p_winiso() {
   local wim=$tree/sources/install.wim
   if [[ -f $wim ]] && (( $(stat -c %s "$wim") > 4000 * 1024**2 )); then
     run_metered "Split install.wim under 4 GB" "$(stat -c %s "$wim")" \
-      "cat '$tree'/sources/install*.swm 2>/dev/null | wc -c" -- \
+      "stat -c %s '$tree'/sources/install*.swm 2>/dev/null | awk '{s+=\$1} END{print s+0}'" -- \
       wimlib-imagex split "$wim" "$tree/sources/install.swm" 3800
     rm -f "$wim"
   fi
