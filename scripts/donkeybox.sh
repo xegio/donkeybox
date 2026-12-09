@@ -25,6 +25,45 @@ for _c in "$(dirname "$REPO")/donkeybox.conf" /etc/donkeybox/donkeybox.conf; do
   # shellcheck source=/dev/null
   [[ -f $_c ]] && source "$_c"
 done
+# ---- Test mode (practice runs in a VM only): every question is answered from donkeybox.conf ----
+TEST_MODE=${TEST_MODE:-no}
+tm() { [[ $TEST_MODE == yes ]]; }
+if tm; then
+  [[ $(systemd-detect-virt 2>/dev/null || true) =~ ^(none|)$ ]] && die "TEST_MODE=yes only runs inside a VM. Remove it from donkeybox.conf."
+  [[ -n ${TEST_PASSWORD:-} ]] || die "TEST_MODE=yes needs TEST_PASSWORD in donkeybox.conf."
+  TEST_USER=${TEST_USER:-beast}
+fi
+
+# Test runs keep big downloads on an extra 64 GiB VM disk (DBXCACHE) so the next run skips them.
+CACHE_DIR=""
+cache_setup() {
+  tm || return 0
+  local dev d; dev=$(blkid -L DBXCACHE 2>/dev/null || true)
+  if [[ -z $dev ]]; then   # first run: format the blank 64 GiB disk test-vm.ps1 attached
+    for d in $(lsblk -dnpo NAME,TYPE | awk '$2=="disk"{print $1}'); do
+      [[ $(lsblk -bdno SIZE "$d") == $((64 * 1024**3)) && -z $(lsblk -no FSTYPE "$d" | tr -d '[:space:]') ]] || continue
+      mkfs.ext4 -q -F -L DBXCACHE "$d" && dev=$d && break
+    done
+  fi
+  [[ -n $dev ]] || return 0
+  mkdir -p /mnt/donkeybox-cache
+  mountpoint -q /mnt/donkeybox-cache || mount "$dev" /mnt/donkeybox-cache
+  CACHE_DIR=/mnt/donkeybox-cache; ok "Test download cache: $CACHE_DIR"
+}
+cache_put() { # cache_put FILE   (test runs only)
+  [[ -n $CACHE_DIR && -f $1 ]] || return 0
+  local c; c=$CACHE_DIR/$(basename "$1")
+  [[ -f $c && $(stat -c %s "$c") == $(stat -c %s "$1") ]] && return 0
+  run_metered "Save $(basename "$1") to the test cache" "$(stat -c %s "$1")" "stat -c %s '$c' 2>/dev/null || echo 0" -- cp "$1" "$c"
+}
+# Test runs: SSH into the live session too (VirtualBox forwards host port 2222).
+test_ssh() {
+  tm || return 0
+  command -v sshd >/dev/null || run_apt "Install SSH (test mode)" install -y openssh-server
+  printf '%s:%s\n' "$LIVE_USER" "$TEST_PASSWORD" | chpasswd
+  systemctl start ssh 2>/dev/null || true
+}
+
 # Partition numbers are fixed; everything is found by PARTLABEL afterwards.
 P_ESP=1 P_BOOT=2 P_LA=3 P_LB=4 P_UBUNTU=5 P_WIN=6 P_MAC=7 P_STAGING=8
 STAGING=/mnt/staging
@@ -38,7 +77,7 @@ WIN_URL=https://www.microsoft.com/software-download/windows11
 OSXKVM_URL=https://github.com/kholia/OSX-KVM
 
 # The Windows ISO you download in Firefox: any finished *.iso over 4 GB in Downloads, whatever Microsoft names it.
-win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in "$d"/*.[iI][sS][oO]; do
+win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in "$d"/*.[iI][sS][oO] ${CACHE_DIR:+"$CACHE_DIR"/*.[iI][sS][oO]}; do
     [[ -f $f && ! -e $f.part && $(stat -c %s "$f") -gt 4000000000 ]] && { echo "$f"; return 0; }
   done; return 1; }
 # dkong.zip: next to the kit (stick or /opt/donkeybox), or on a plugged-in DonkeyBox stick.
@@ -76,7 +115,9 @@ pick_disk() {
   info "Disks found:"
   lsblk -dno NAME,SIZE,MODEL,SERIAL,TRAN | grep -v '^loop' | sed 's/^/    /'
   local guess; guess=$(lsblk -dnpo NAME,MODEL | awk '/P310/{print $1; exit}')
-  local d; _waiting; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}; _resumed
+  local d
+  if tm; then d=${TEST_DISK:-${guess:-/dev/nvme0n1}}; info "Test mode: target disk $d"
+  else _waiting; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}; _resumed; fi
   [[ -b $d ]] || die "$d is not a disk"
   [[ $(basename "$d") != "$boot_dev" ]] || die "$d is the stick we booted from"
   local size; size=$(lsblk -bdno SIZE "$d")
@@ -114,7 +155,7 @@ p_partition() {
   pick_disk
   printf '\n%sThis ERASES EVERYTHING on %s (%s %s).%s\n' "$C_BOLD$C_R" "$TARGET" \
     "$(lsblk -dno MODEL "$TARGET")" "$(lsblk -dno SERIAL "$TARGET")" "$C_0"
-  ask_exact "Last chance." ERASE || die "Stopped. Nothing was changed."
+  tm || ask_exact "Last chance." ERASE || die "Stopped. Nothing was changed."
   wipefs -a "$TARGET" >>"$LOG_FILE"
   sfdisk --wipe always --wipe-partitions always "$TARGET" >>"$LOG_FILE" <<EOF
 label: gpt
@@ -193,6 +234,7 @@ p_downloads() {
     WIN_ISO=$(win_iso)
   fi
   ok "Windows ISO: $(basename "$WIN_ISO") $(human "$(stat -c %s "$WIN_ISO")")"
+  cache_put "$WIN_ISO"
   info "SHA256 (compare with Microsoft's list on the download page):"; sha256sum "$WIN_ISO" | tee -a "$LOG_FILE"
 
   # Unattended XML: open the generator with your saved options so you can tweak them.
@@ -201,7 +243,7 @@ p_downloads() {
   info "Opening the unattend generator with your options pre-selected (edition = Firmware, no key)."
   info "Change anything you like, then Download the XML. Or just close it to use the sample."
   as_user firefox "$url" >>"$LOG_FILE" 2>&1 &
-  _waiting; read -r -p "Press Enter when done. " _; _resumed
+  tm || { _waiting; read -r -p "Press Enter when done. " _; _resumed; }
 }
 
 p_macos_fetch() {
@@ -211,10 +253,15 @@ p_macos_fetch() {
   [[ -d $k/.git ]] || run_metered "Clone OSX-KVM" 0 "du -sb '$k' 2>/dev/null | cut -f1" -- git clone --depth 1 "$OSXKVM_URL" "$k"
   local v=$MACOS_VERSION
   echo "$v" >"$STATE_DIR/macos-version"
-  # fetch-macOS-v2.py draws its own progress bar.
-  (cd "$k" && python3 fetch-macOS-v2.py -s "$v") | tee -a "$LOG_FILE"
+  if [[ -n $CACHE_DIR && -f $CACHE_DIR/BaseSystem.dmg ]]; then
+    cp "$CACHE_DIR"/BaseSystem.* "$k"/; ok "macOS recovery image from the test cache"
+  else
+    # fetch-macOS-v2.py draws its own progress bar.
+    (cd "$k" && python3 fetch-macOS-v2.py -s "$v") | tee -a "$LOG_FILE"
+  fi
   local dmg; dmg=$(ls "$k"/com.apple.recovery.boot/*.dmg 2>/dev/null | head -1 || true)
   [[ -n $dmg ]] || dmg=$(ls "$k"/*.dmg | head -1)
+  cache_put "$dmg"; [[ -f ${dmg%.dmg}.chunklist ]] && cache_put "${dmg%.dmg}.chunklist"
   run_metered "Convert macOS recovery image" "$(stat -c %s "$dmg")" \
     "stat -c %s '$STAGING/downloads/BaseSystem.img' 2>/dev/null || echo 0" -- \
     qemu-img convert "$dmg" -O raw "$STAGING/downloads/BaseSystem.img"
@@ -247,7 +294,8 @@ p_winiso() {
   local xml; xml=$(ls -t "$dl"/autounattend*.xml 2>/dev/null | head -1 || true)
   if [[ -n $xml ]]; then info "Using your XML: $(basename "$xml")"; else xml=$REPO/windows/autounattend.sample.xml; info "Using the sample XML"; fi
   if grep -q '@@DONKEYBOX_PASSWORD_B64@@' "$xml"; then
-    local pw; ask_secret pw "Windows account password"; export DONKEYBOX_WIN_PASSWORD=$pw
+    local pw; if tm; then pw=$TEST_PASSWORD; else ask_secret pw "Windows account password"; fi
+    export DONKEYBOX_WIN_PASSWORD=$pw
   fi
   python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
   unset DONKEYBOX_WIN_PASSWORD
@@ -272,13 +320,17 @@ p_ubuntu_install() {
   [[ -f $over ]] && { printf '\n# ---- from the stick ----\n'; cat "$over"; } >>"$STATE_DIR/repo/donkeybox.conf"
 
   local user pw pass hash disk
-  _waiting; read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}
-  ask_secret pw "Ubuntu login password for $user"
-  ask_secret pass "Ubuntu disk encryption passphrase (LUKS, asked at every boot)"
+  if tm; then user=$TEST_USER pw=$TEST_PASSWORD pass=$TEST_PASSWORD
+  else
+    _waiting; read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}
+    ask_secret pw "Ubuntu login password for $user"
+    ask_secret pass "Ubuntu disk encryption passphrase (LUKS, asked at every boot)"
+  fi
   hash=$(openssl passwd -6 -stdin <<<"$pw"); unset pw
   disk=$(lsblk -no PKNAME "$(bylabel donkeybox-ubuntu)"); disk=/dev/$disk
   psize() { lsblk -bno SIZE "$(bylabel "$1")"; }
   local ai=$STAGING/autoinstall; mkdir -p "$ai"; chmod 700 "$ai"
+  local SSH_PKG=""; tm && SSH_PKG="openssh-server, "   # test runs: reachable over SSH (VirtualBox forwards port 2222)
   local q=${pass//\'/\'\'}
   cat >"$ai/autoinstall.yaml" <<EOF
 autoinstall:
@@ -306,7 +358,7 @@ autoinstall:
     - {type: mount, id: m5, device: f5, path: /}
     - {type: mount, id: m2, device: f2, path: /boot}
     - {type: mount, id: m1, device: f1, path: /boot/efi}
-  packages: [mame, qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
+  packages: [${SSH_PKG}mame, qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
   late-commands:
     - cp -a $STATE_DIR/repo /target/opt/donkeybox
     - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
@@ -340,6 +392,7 @@ live_main() {
     mark preflight; mark msdm; mark partition
   fi
   dash_start "$STAGING/dash" 8080
+  test_ssh; cache_setup
   FLOORS=("Live-session tools" "Downloads")
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS recovery image")
   [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Unattended Windows ISO")
@@ -368,7 +421,7 @@ make_volume() { # make_volume win|mac STATE_GIB
   local vm=$1 sgib=$2 part; part=$(bylabel "donkeybox-$vm")
   mkdir -p "$KEYS"; chmod 700 "$KEYS"
   [[ -f $KEYS/$vm.key ]] || { dd if=/dev/urandom of="$KEYS/$vm.key" bs=512 count=8 status=none; chmod 400 "$KEYS/$vm.key"; }
-  local rp; ask_secret rp "RECOVERY passphrase for the $vm volume (write it down)"
+  local rp; if tm; then rp=$TEST_PASSWORD; else ask_secret rp "RECOVERY passphrase for the $vm volume (write it down)"; fi
   printf '%s' "$rp" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$part"
   printf '%s' "$rp" | cryptsetup luksAddKey --key-file=- "$part" "$KEYS/$vm.key"; unset rp
   cryptsetup open --key-file "$KEYS/$vm.key" "$part" "donkeybox-$vm"
@@ -541,7 +594,7 @@ DESK
 }
 
 p_cleanup() {
-  ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run donkeybox again when ready."
+  tm || ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run donkeybox again when ready."
   local disk; disk=/dev/$(lsblk -no PKNAME "$(bylabel donkeybox-staging)")
   cp "$LOG_FILE" /var/log/donkeybox.log; LOG_FILE=/var/log/donkeybox.log
   [[ -n ${DASH_PID:-} ]] && kill "$DASH_PID" 2>/dev/null || true

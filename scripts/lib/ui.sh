@@ -179,7 +179,12 @@ download() { # download URL FILE LABEL
   local url=$1 out=$2 label=$3 total
   total=$(curl -fsIL "$url" | awk 'tolower($1)=="content-length:"{v=$2} END{gsub(/\r/,"",v); print v+0}')
   if [[ -f $out ]] && (( $(stat -c %s "$out") == total && total > 0 )); then ok "$label already downloaded"; return; fi
+  local c=${CACHE_DIR:+$CACHE_DIR/$(basename "$out")}   # test runs keep a copy of every download
+  if [[ -n $c && -f $c ]] && (( $(stat -c %s "$c") == total )); then
+    run_metered "$label (from the test cache)" "$total" "stat -c %s '$out' 2>/dev/null || echo 0" -- cp "$c" "$out"; return
+  fi
   run_metered "$label" "$total" "stat -c %s '$out' 2>/dev/null || echo 0" -- curl -fsSL -C - -o "$out" "$url"
+  if declare -F cache_put >/dev/null; then cache_put "$out"; fi
 }
 
 # Bytes written to a block device since boot (for metering dd/mkfs/VM installs).

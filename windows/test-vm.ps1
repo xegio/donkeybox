@@ -14,11 +14,17 @@
 # 2. Administrator PowerShell:  irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1 | iex
 # 3. Watch it run in the VirtualBox window. In the live session: sudo /cdrom/donkeybox/scripts/donkeybox.sh
 #
-# Undo afterwards (deletes the VM and its disk, puts the stick back online):
+# Undo afterwards (deletes the VM and its disk, puts the stick back online; the download cache stays):
 # & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove
 #
-# STATUS: 0.2.0-alpha, UNTESTED.
-param([switch]$Remove)
+# Hands-off test mode: the stick conf gets TEST_MODE=yes and a random TEST_PASSWORD (shown once, also kept in
+# %LOCALAPPDATA%\DonkeyBox\test\test-password.txt). DonkeyBox then answers its own questions with it, and the VM
+# is reachable over SSH on this PC:  ssh -p 2222 ubuntu@localhost (live)  or  ssh -p 2222 beast@localhost (installed).
+# Big downloads (Ubuntu/Windows ISOs, macOS recovery) are kept on a 64 GB cache disk that survives -Remove.
+# Snapshots per milestone:  ... test-vm.ps1 -Snap after-live   /   -Restore after-live   /   -Snaps
+#
+# STATUS: 0.2.0-alpha, used for the first practice run; hands-off mode untested.
+param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps)
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'
 $Name  = 'donkeybox-test'
@@ -34,10 +40,21 @@ if (-not (Test-Path $VBox)) {
     throw 'VirtualBox is not installed. Install it with:  winget install Oracle.VirtualBox   then run this again.'
 }
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+$Cache = Join-Path $Dir 'donkeybox-cache.vdi'   # 64 GiB download cache (DBXCACHE), kept between test VMs
+function Detach-Cache { $ErrorActionPreference = 'Continue'; & $VBox storageattach $Name --storagectl SATA --port 1 --device 0 --medium none 2>$null | Out-Null; $ErrorActionPreference = 'Stop' }
+
+if ($Snaps) { VBM snapshot $Name list; return }
+if ($Snap) { VBM snapshot $Name take $Snap --live | Out-Null; Say "Snapshot '$Snap' taken." Green; return }
+if ($Restore) {
+    $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'
+    VBM snapshot $Name restore $Restore | Out-Null; VBM startvm $Name | Out-Null
+    Say "Back at snapshot '$Restore' and running." Green; return
+}
 
 if ($Remove) {
     $ErrorActionPreference = 'Continue'   # PS 5.1: redirected native stderr would otherwise stop the script
     & $VBox controlvm $Name poweroff 2>$null | Out-Null
+    Start-Sleep 2; Detach-Cache; $ErrorActionPreference = 'Continue'
     & $VBox unregistervm $Name --delete 2>$null | Out-Null
     Get-ChildItem $Dir -Filter *.vmdk -ErrorAction SilentlyContinue | Remove-Item -Force
     Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.IsOffline } | Set-Disk -IsOffline $false
@@ -109,6 +126,13 @@ if (-not $vol.DriveLetter) {   # dismounted by an earlier run: mount it again to
     $vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'DONKEYBOX'
 }
 
+# A fresh random password per test VM: never in the repo, only on the stick and in $Dir.
+$pwFile = Join-Path $Dir 'test-password.txt'
+$chars = [char[]]'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create(); $b = New-Object byte[] 20; $rng.GetBytes($b)
+$testPw = -join ($b | ForEach-Object { $chars[$_ % $chars.Length] })
+Set-Content -Encoding ascii -Path $pwFile -Value $testPw
+
 # Test settings ride on the stick (donkeybox.sh reads <stick>\donkeybox.conf and carries it into the installed Ubuntu).
 @'
 # Written by test-vm.ps1: practice run inside VirtualBox (8 cores, 32 GB)
@@ -118,8 +142,12 @@ MAC_VCPUS=4
 MAC_MEM=8G
 AI_GTT_GIB=4
 OLLAMA_MODELS="llama3.2:3b"
-'@ | Set-Content -Encoding ascii "$($vol.DriveLetter):\donkeybox.conf"
-Say 'Test settings written to the stick (smaller VMs, one small model).' Green
+# Hands-off: DonkeyBox answers its own questions (refused outside a VM)
+TEST_MODE=yes
+TEST_USER=beast
+'@ + "TEST_PASSWORD=$testPw`r`n" | Set-Content -Encoding ascii "$($vol.DriveLetter):\donkeybox.conf"
+Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green
+Say "Test password (Ubuntu user, LUKS, Windows, SSH): $testPw   (kept in $pwFile)" Yellow
 
 # Windows must let go of the stick before the VM can own it.
 # Fixed disks can go offline; removable sticks can't, so their volumes get dismounted instead.
@@ -135,19 +163,21 @@ if (Test-Path $rawVmdk) { $ErrorActionPreference = 'Continue'; & $VBox closemedi
 VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null
 
 # ---- 4. The fake laptop ----
-if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; VBM unregistervm $Name --delete | Out-Null }
+if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; Detach-Cache; VBM unregistervm $Name --delete | Out-Null }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
     --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `
     --usb-xhci on --mouse usbtablet --clipboard-mode bidirectional `
-    --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000'
+    --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
 $ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
 VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
 VBM storagectl $Name --name NVMe --add pcie --controller NVMe --portcount 2
 VBM storageattach $Name --storagectl NVMe --port 0 --device 0 --type hdd --medium $ssd --nonrotational on
 # The stick sits on SATA: VirtualBox's EFI boots from that reliably (the live session sees it as /dev/sda).
-VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 1
+VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 2
 VBM storageattach $Name --storagectl SATA --port 0 --device 0 --type hdd --medium $rawVmdk
+if (-not (Test-Path $Cache)) { VBM createmedium disk --filename $Cache --size 65536 --format VDI --variant Standard | Out-Null }   # exactly 64 GiB: DonkeyBox formats it as DBXCACHE
+VBM storageattach $Name --storagectl SATA --port 1 --device 0 --type hdd --medium $Cache --nonrotational on
 
 # Firmware: your MSDM table + this PC's Lenovo identity.
 if ($msdmFile) { VBM setextradata $Name 'VBoxInternal/Devices/acpi/0/Config/CustomTable0' $msdmFile }
@@ -157,10 +187,11 @@ VBM setextradata $Name "$dmi/DmiSystemVendor"  $cs.Vendor
 VBM setextradata $Name "$dmi/DmiSystemProduct" $cs.Name
 VBM setextradata $Name "$dmi/DmiSystemVersion" $cs.Version
 VBM setextradata $Name "$dmi/DmiBIOSVendor"    $bios.Manufacturer
-Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse NVMe, nested virtualization, your stick, your key table." Green
+Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse NVMe, 64 GB download cache, nested virtualization, your stick, your key table." Green
 
 VBM startvm $Name | Out-Null
 Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow
 Say 'Live dashboard (with the full log): http://localhost:8080 on this PC, or http://<this-PC-IP>:8080 from your phone.' Green
 Say 'In the live session open a terminal:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Yellow
+Say 'SSH once DonkeyBox has started:  ssh -p 2222 ubuntu@localhost  (password above)' Yellow
 Say "When you're done testing, remove it with the -Remove command in the README (and undo the hypervisor change)." Yellow
