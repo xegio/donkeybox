@@ -641,5 +641,10 @@ installed_main() {
 }
 
 [[ $EUID -eq 0 ]] || exec sudo -E "$SELF" "$@"
+# No sleep, suspend or idle action while DonkeyBox runs (a suspend would freeze a VM install).
+if [[ -z ${DONKEYBOX_INHIBITED:-} ]] && command -v systemd-inhibit >/dev/null; then
+  DONKEYBOX_INHIBITED=1 exec systemd-inhibit --what=sleep:idle:handle-lid-switch --who=DonkeyBox \
+    --why="Installing" "$SELF" "$@"
+fi
 touch "$LOG_FILE"
 if is_live; then live_main "$@"; else installed_main; fi

@@ -29,6 +29,7 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   own boot environment had them and Windows asked for a network driver.
 - macOS VM: sets KVM's `ignore_msrs` (as OSX-KVM's kvm_amd.conf does). Without it macOS stopped at the
   "no entry" circle on AMD.
+- DonkeyBox blocks sleep, idle suspend and lid-close suspend while it runs (systemd-inhibit).
 - macOS VM gets a plain USB mouse next to the tablet; in the nested practice run the tablet alone gave no pointer.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
