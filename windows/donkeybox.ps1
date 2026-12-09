@@ -1,16 +1,14 @@
-<#
-  DonkeyBox Stage 0: run on the factory Windows of a new laptop. Needs: internet, a blank USB stick (16 GB+), your dkong.zip.
-  This one file carries the whole DonkeyBox kit inside it.
-
-  One-liner (Administrator PowerShell):
-      irm https://raw.githubusercontent.com/xegio/donkeybox/main/dist/donkeybox.ps1 | iex
-  Or from a file:   powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1
-
-  Dumb on purpose: asks for the ROM, starts Donkey Kong (downloads MAME for Windows), builds the Ubuntu live stick with the kit and ROM on it, reboots into it.
-  Nothing on the laptop's SSD is touched. Firmware key, SSD wipe and installs happen in the live session.
-
-  STATUS: 0.1.0-alpha, UNTESTED. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
-#>
+# DonkeyBox Stage 0: run on the factory Windows of a new laptop. Needs: internet, a blank USB stick (16 GB+), your dkong.zip.
+# This one file carries the whole DonkeyBox kit inside it.
+#
+# One-liner (Administrator PowerShell):
+# irm https://raw.githubusercontent.com/xegio/donkeybox/main/dist/donkeybox.ps1 | iex
+# Or from a file:   powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1
+#
+# Dumb on purpose: asks for the ROM, starts Donkey Kong (downloads MAME for Windows), builds the Ubuntu live stick with the kit and ROM on it, reboots into it.
+# Nothing on the laptop's SSD is touched. Firmware key, SSD wipe and installs happen in the live session.
+#
+# STATUS: 0.1.0-alpha, UNTESTED. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
 $ErrorActionPreference = 'Stop'
 $Seed     = $PSScriptRoot                          # empty when run through irm | iex
 $Work     = Join-Path $env:LOCALAPPDATA 'DonkeyBox'   # laptop SSD: downloads + a safe copy of the ROM

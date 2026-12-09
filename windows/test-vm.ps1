@@ -1,25 +1,23 @@
-<#
-  DonkeyBox practice run: a VirtualBox VM that looks like the real laptop, so the whole install can be
-  rehearsed without wiping anything real.
-
-    - Your laptop's real MSDM table (Windows key) is put into the VM's firmware, so DonkeyBox finds it
-      exactly like on the real machine. The file stays in %LOCALAPPDATA%\DonkeyBox\test, never in the repo.
-    - Lenovo SMBIOS identity copied from this PC.
-    - 4 TB NVMe disk that only uses the space actually written (sparse VDI): expect 150-250 GB on your drive.
-    - Nested virtualization on, so DonkeyBox can build its Windows and macOS VMs inside.
-    - Boots your real DonkeyBox stick (raw USB passthrough).
-    - Writes a donkeybox.conf to the stick with test-friendly settings (smaller VMs, one small model).
-
-  Steps:
-    1. Build the stick as normal (the one-liner), but answer N at "Reboot now?".
-    2. Administrator PowerShell:  irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1 | iex
-    3. Watch it run in the VirtualBox window. In the live session: sudo /cdrom/donkeybox/scripts/donkeybox.sh
-
-  Undo afterwards (deletes the VM and its disk, puts the stick back online):
-    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove
-
-  STATUS: 0.1.0-alpha, UNTESTED.
-#>
+# DonkeyBox practice run: a VirtualBox VM that looks like the real laptop, so the whole install can be
+# rehearsed without wiping anything real.
+#
+# - Your laptop's real MSDM table (Windows key) is put into the VM's firmware, so DonkeyBox finds it
+# exactly like on the real machine. The file stays in %LOCALAPPDATA%\DonkeyBox\test, never in the repo.
+# - Lenovo SMBIOS identity copied from this PC.
+# - 4 TB NVMe disk that only uses the space actually written (sparse VDI): expect 150-250 GB on your drive.
+# - Nested virtualization on, so DonkeyBox can build its Windows and macOS VMs inside.
+# - Boots your real DonkeyBox stick (raw USB passthrough).
+# - Writes a donkeybox.conf to the stick with test-friendly settings (smaller VMs, one small model).
+#
+# Steps:
+# 1. Build the stick as normal (the one-liner), but answer N at "Reboot now?".
+# 2. Administrator PowerShell:  irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1 | iex
+# 3. Watch it run in the VirtualBox window. In the live session: sudo /cdrom/donkeybox/scripts/donkeybox.sh
+#
+# Undo afterwards (deletes the VM and its disk, puts the stick back online):
+# & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove
+#
+# STATUS: 0.1.0-alpha, UNTESTED.
 param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $Name  = 'donkeybox-test'
