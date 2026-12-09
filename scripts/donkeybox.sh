@@ -418,8 +418,19 @@ allow_root_display() { # QEMU runs as root (raw LVs) but shows its window on you
   export DISPLAY=:0
 }
 
+# Ubuntu's AppArmor profile for swtpm only allows libvirt's folders: let it use ours too.
+swtpm_apparmor() {
+  local f=/etc/apparmor.d/local/usr.bin.swtpm
+  [[ -f /etc/apparmor.d/usr.bin.swtpm ]] || return 0
+  grep -q donkeybox "$f" 2>/dev/null && return 0
+  mkdir -p "$(dirname "$f")"
+  printf '# DonkeyBox VM TPM state\n%s/** rwk,\n' "$VM_DIR" >>"$f"
+  apparmor_parser -r /etc/apparmor.d/usr.bin.swtpm >>"$LOG_FILE" 2>&1 || warn "Couldn't reload the swtpm AppArmor profile."
+}
+
 p_win_install() {
   allow_root_display
+  swtpm_apparmor
   info "Windows installs by itself in the window that opens (wipes only the VM's own disk)."
   info "When you reach the Windows desktop, shut Windows down. DonkeyBox continues after that."
   run_metered "Windows install (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- \
