@@ -56,11 +56,19 @@ cache_put() { # cache_put FILE   (test runs only)
   [[ -f $c && $(stat -c %s "$c") == $(stat -c %s "$1") ]] && return 0
   run_metered "Save $(basename "$1") to the test cache" "$(stat -c %s "$1")" "stat -c %s '$c' 2>/dev/null || echo 0" -- cp "$1" "$c"
 }
+# Public SSH key test-vm.ps1 put in the stick's root (donkeybox-test.pub), if any.
+test_pubkey() { local f; for f in "$(dirname "$REPO")/donkeybox-test.pub" /mnt/donkeybox-stick/donkeybox-test.pub; do
+    [[ -f $f ]] && { head -n1 "$f" | tr -d '\r'; return 0; }; done; return 0; }
 # Test runs: SSH into the live session too (VirtualBox forwards host port 2222).
 test_ssh() {
   tm || return 0
   command -v sshd >/dev/null || run_apt "Install SSH (test mode)" install -y openssh-server
   printf '%s:%s\n' "$LIVE_USER" "$TEST_PASSWORD" | chpasswd
+  local pub h; pub=$(test_pubkey); h=$(eval echo "~$LIVE_USER")
+  if [[ -n $pub ]]; then   # key login from the laptop (test-vm.ps1 made the key)
+    install -d -m 700 -o "$LIVE_USER" "$h/.ssh"; grep -qxF "$pub" "$h/.ssh/authorized_keys" 2>/dev/null ||
+      echo "$pub" >>"$h/.ssh/authorized_keys"; chown "$LIVE_USER" "$h/.ssh/authorized_keys"; chmod 600 "$h/.ssh/authorized_keys"
+  fi
   systemctl start ssh 2>/dev/null || true
 }
 
@@ -330,7 +338,22 @@ p_ubuntu_install() {
   disk=$(lsblk -no PKNAME "$(bylabel donkeybox-ubuntu)"); disk=/dev/$disk
   psize() { lsblk -bno SIZE "$(bylabel "$1")"; }
   local ai=$STAGING/autoinstall; mkdir -p "$ai"; chmod 700 "$ai"
-  local SSH_PKG=""; tm && SSH_PKG="openssh-server, "   # test runs: reachable over SSH (VirtualBox forwards port 2222)
+  local SSH_PKG="" TEST_YAML="" TEST_LATE=""
+  if tm; then   # test VMs need nobody to type a password: SSH key, self-unlocking disk, auto login
+    SSH_PKG="openssh-server, "
+    local pub; pub=$(test_pubkey)
+    TEST_YAML="  ssh: {install-server: true, allow-pw: true${pub:+, authorized-keys: ['$pub']}}"
+    local kf=/etc/cryptsetup-keys.d/donkeybox-root.key
+    TEST_LATE="    - mkdir -p /target/etc/cryptsetup-keys.d && dd if=/dev/urandom of=/target$kf bs=64 count=1 status=none && chmod 400 /target$kf
+    - printf %s '$TEST_PASSWORD' | cryptsetup luksAddKey --key-file=- $(bylabel donkeybox-ubuntu) /target$kf
+    - sed -i -E 's|^(\\S+\\s+\\S+)\\s+none|\\1 $kf|' /target/etc/crypttab
+    - echo 'KEYFILE_PATTERN=\"/etc/cryptsetup-keys.d/*.key\"' >>/target/etc/cryptsetup-initramfs/conf-hook
+    - echo UMASK=0077 >>/target/etc/initramfs-tools/initramfs.conf
+    - curtin in-target -- update-initramfs -u -k all
+    - printf '[daemon]\\nAutomaticLoginEnable=true\\nAutomaticLogin=$user\\n' >/target/etc/gdm3/custom.conf
+    - echo '$user ALL=(ALL) NOPASSWD:ALL' >/target/etc/sudoers.d/donkeybox-test && chmod 440 /target/etc/sudoers.d/donkeybox-test
+"
+  fi
   local q=${pass//\'/\'\'}
   cat >"$ai/autoinstall.yaml" <<EOF
 autoinstall:
@@ -358,13 +381,14 @@ autoinstall:
     - {type: mount, id: m5, device: f5, path: /}
     - {type: mount, id: m2, device: f2, path: /boot}
     - {type: mount, id: m1, device: f1, path: /boot/efi}
+${TEST_YAML}
   packages: [${SSH_PKG}mame, qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
   late-commands:
     - cp -a $STATE_DIR/repo /target/opt/donkeybox
     - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
     - cp /target/opt/donkeybox/scripts/donkeybox-autostart.desktop /target/etc/xdg/autostart/donkeybox.desktop
     - sed -i 's/^Prompt=.*/Prompt=never/' /target/etc/update-manager/release-upgrades
-    - touch $STATE_DIR/ubuntu-installed
+${TEST_LATE}    - touch $STATE_DIR/ubuntu-installed
 EOF
   unset q pass
   chmod 600 "$ai/autoinstall.yaml"

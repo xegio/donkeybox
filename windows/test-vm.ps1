@@ -19,7 +19,7 @@
 #
 # Hands-off test mode: the stick conf gets TEST_MODE=yes and a random TEST_PASSWORD (shown once, also kept in
 # %LOCALAPPDATA%\DonkeyBox\test\test-password.txt). DonkeyBox then answers its own questions with it, and the VM
-# is reachable over SSH on this PC:  ssh -p 2222 ubuntu@localhost (live)  or  ssh -p 2222 beast@localhost (installed).
+# is reachable over SSH on this PC with the key in %LOCALAPPDATA%\DonkeyBox\test\ssh (no password):  ssh -p 2222 ubuntu@localhost (live)  or  ssh -p 2222 beast@localhost (installed).
 # Big downloads (Ubuntu/Windows ISOs, macOS recovery) are kept on a 64 GB cache disk that survives -Remove.
 # Snapshots per milestone:  ... test-vm.ps1 -Snap after-live   /   -Restore after-live   /   -Snaps
 #
@@ -133,6 +133,13 @@ $rng = [Security.Cryptography.RandomNumberGenerator]::Create(); $b = New-Object 
 $testPw = -join ($b | ForEach-Object { $chars[$_ % $chars.Length] })
 Set-Content -Encoding ascii -Path $pwFile -Value $testPw
 
+# SSH key for hands-off runs: Claude (or you) log in to the VM with it, no password typed.
+$sshDir = Join-Path $Dir 'ssh'; $sshKey = Join-Path $sshDir 'id_ed25519'
+New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
+if (-not (Test-Path $sshKey) -and (Get-Command ssh-keygen -ErrorAction SilentlyContinue)) {
+    Start-Process ssh-keygen -ArgumentList "-q -t ed25519 -N `"`" -C donkeybox-test -f `"$sshKey`"" -Wait -NoNewWindow
+}
+
 # Test settings ride on the stick (donkeybox.sh reads <stick>\donkeybox.conf and carries it into the installed Ubuntu).
 @'
 # Written by test-vm.ps1: practice run inside VirtualBox (8 cores, 32 GB)
@@ -146,6 +153,7 @@ OLLAMA_MODELS="llama3.2:3b"
 TEST_MODE=yes
 TEST_USER=beast
 '@ + "TEST_PASSWORD=$testPw`r`n" | Set-Content -Encoding ascii "$($vol.DriveLetter):\donkeybox.conf"
+if (Test-Path "$sshKey.pub") { Copy-Item "$sshKey.pub" "$($vol.DriveLetter):\donkeybox-test.pub" -Force }
 Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green
 Say "Test password (Ubuntu user, LUKS, Windows, SSH): $testPw   (kept in $pwFile)" Yellow
 
@@ -193,5 +201,5 @@ VBM startvm $Name | Out-Null
 Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow
 Say 'Live dashboard (with the full log): http://localhost:8080 on this PC, or http://<this-PC-IP>:8080 from your phone.' Green
 Say 'In the live session open a terminal:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Yellow
-Say 'SSH once DonkeyBox has started:  ssh -p 2222 ubuntu@localhost  (password above)' Yellow
+Say "SSH once DonkeyBox has started:  ssh -i `"$sshKey`" -p 2222 ubuntu@localhost   (installed system: beast@localhost)" Yellow
 Say "When you're done testing, remove it with the -Remove command in the README (and undo the hypervisor change)." Yellow
