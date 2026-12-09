@@ -147,7 +147,7 @@ if ($verify -notmatch 'romset dkong .*is good') { Write-Host $verify; throw "$Ro
 $env:DONKEYBOX_STATUS = $StatusFile; $env:DONKEYBOX_PANEL = 'yes'
 $mameArgs = @('dkong', '-rompath', "`"$Work`"", '-artpath', "`"$KitDir\scripts\mame\artwork`"",
               '-pluginspath', "`"$MameDir\plugins;$KitDir\scripts\mame\plugins`"", '-plugin', 'donkeybox',
-              '-view', '"DonkeyBox Cabinet"', '-window', '-skip_gameinfo')
+              '-view', '"DonkeyBox Cabinet"', '-uifont', 'Consolas', '-window', '-skip_gameinfo')
 Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir | Out-Null
 $script:PanelStatus = 'Stage 0 (Windows): building the stick'; Say 'Donkey Kong is up. Play while the stick gets built.' Green
 

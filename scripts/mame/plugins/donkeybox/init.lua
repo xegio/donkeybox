@@ -76,10 +76,30 @@ function db.startplugin()
   end
   c_text = function(y, t, color) manager.machine.render.ui_container:draw_text(X0, y, t, color) end
 
+  -- The installer needs you in the terminal: pause the game, resume when you're done.
+  local paused_by_us = false
+  local function auto_pause()
+    local m = manager.machine
+    local waiting = st.status:find("WAITING FOR YOU", 1, true) ~= nil
+    if waiting and not m.paused then m:pause(); paused_by_us = true
+    elseif not waiting and paused_by_us then
+      if m.paused then m:resume() end
+      paused_by_us = false
+    end
+    if waiting then
+      local cc = m.render.ui_container
+      cc:draw_box(0.04, 0.44, 0.44, 0.56, 0xffffcc00, 0xdd000000)
+      local gx = 0.24   -- middle of the game screen
+      if tick % 60 < 40 then cc:draw_text(gx - width("PAUSED") / 2, 0.46, "PAUSED", 0xffffcc00) end
+      cc:draw_text(gx - width("ANSWER IN THE TERMINAL") / 2, 0.50, "ANSWER IN THE TERMINAL", 0xffffffff)
+    end
+  end
+
   local function draw()
-    if not panel_showing() then return end
     tick = tick + 1
     if tick % 30 == 1 then pcall(read); cache = {} end
+    pcall(auto_pause)
+    if not panel_showing() then return end
     local c = manager.machine.render.ui_container
     local y = 0.09
     c_text(y, "ELEVATOR: FLOOR " .. st.floor, 0xffffcc00); y = y + 0.05
@@ -100,15 +120,21 @@ function db.startplugin()
     local d = st.detail
     if st.pct >= 0 then d = string.format("%d%%  %s", st.pct, st.detail) end
     y = lines(y, d, 0xffdddddd, 2) + 0.03
-    -- recent log, newest at the bottom, wrapped, as much as fits above the controls hint
-    local bottom, rows = 0.87, {}
+    -- recent log in a little terminal window, newest at the bottom, wrapped to fit
+    local ty, bottom = y, 0.875
+    c:draw_box(X0 - 0.008, ty, X1 + 0.006, bottom, 0xff33cc33, 0xff000000)
+    c:draw_box(X0 - 0.008, ty, X1 + 0.006, ty + 0.032, 0xff33cc33, 0xff123012)
+    c_text(ty + 0.002, "donkeybox@laptop: tail -f donkeybox.log", 0xffbbffbb)
+    y = ty + 0.04
+    local rows = {}
     for i = #st.log, 1, -1 do
       local w = wrap(st.log[i])
       for j = #w, 1, -1 do table.insert(rows, 1, w[j]) end
-      if y + #rows * LH > bottom then break end
+      if y + #rows * LH > bottom - 0.005 then break end
     end
-    while #rows > 0 and y + #rows * LH > bottom do table.remove(rows, 1) end
-    for _, r in ipairs(rows) do c_text(y, r, 0xff88bb88); y = y + LH end
+    while #rows > 0 and y + #rows * LH > bottom - 0.005 do table.remove(rows, 1) end
+    for _, r in ipairs(rows) do c_text(y, r, 0xff33ff33); y = y + LH end
+    if tick % 60 < 30 then c_text(y, "_", 0xff33ff33) end   -- blinking cursor
     c_text(0.90, "5 = COIN   1 = START   ARROWS + CTRL = JUMP", 0xff8888aa)
   end
 

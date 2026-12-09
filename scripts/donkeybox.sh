@@ -76,7 +76,7 @@ pick_disk() {
   info "Disks found:"
   lsblk -dno NAME,SIZE,MODEL,SERIAL,TRAN | grep -v '^loop' | sed 's/^/    /'
   local guess; guess=$(lsblk -dnpo NAME,MODEL | awk '/P310/{print $1; exit}')
-  local d; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}
+  local d; _waiting; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}; _resumed
   [[ -b $d ]] || die "$d is not a disk"
   [[ $(basename "$d") != "$boot_dev" ]] || die "$d is the stick we booted from"
   local size; size=$(lsblk -bdno SIZE "$d")
@@ -171,7 +171,7 @@ p_donkey_kong() {
   as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" \
     "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
     -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
-    -view "$view" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 &
+    -view "$view" -uifont "DejaVu Sans Mono" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 &
   ok "Donkey Kong is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
 }
 
@@ -201,7 +201,7 @@ p_downloads() {
   info "Opening the unattend generator with your options pre-selected (edition = Firmware, no key)."
   info "Change anything you like, then Download the XML. Or just close it to use the sample."
   as_user firefox "$url" >>"$LOG_FILE" 2>&1 &
-  read -r -p "Press Enter when done. " _
+  _waiting; read -r -p "Press Enter when done. " _; _resumed
 }
 
 p_macos_fetch() {
@@ -272,7 +272,7 @@ p_ubuntu_install() {
   [[ -f $over ]] && { printf '\n# ---- from the stick ----\n'; cat "$over"; } >>"$STATE_DIR/repo/donkeybox.conf"
 
   local user pw pass hash disk
-  read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}
+  _waiting; read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}
   ask_secret pw "Ubuntu login password for $user"
   ask_secret pass "Ubuntu disk encryption passphrase (LUKS, asked at every boot)"
   hash=$(openssl passwd -6 -stdin <<<"$pw"); unset pw
