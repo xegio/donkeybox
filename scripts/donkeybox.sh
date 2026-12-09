@@ -42,7 +42,13 @@ win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in "$d"
     [[ -f $f && ! -e $f.part && $(stat -c %s "$f") -gt 4000000000 ]] && { echo "$f"; return 0; }
   done; return 1; }
 # dkong.zip: next to the kit (stick or /opt/donkeybox), or on a plugged-in DonkeyBox stick.
-find_roms() { local d; for d in "$REPO/roms" /media/*/DONKEYBOX/donkeybox/roms /cdrom/donkeybox/roms; do
+find_roms() { local d dev
+  # A DonkeyBox stick that's plugged in but not opened yet: mount it read-only ourselves.
+  dev=$(blkid -L DONKEYBOX 2>/dev/null || true)
+  if [[ -n $dev ]] && ! findmnt -rn -S "$dev" >/dev/null; then
+    mkdir -p /mnt/donkeybox-stick && mount -o ro "$dev" /mnt/donkeybox-stick 2>/dev/null || true
+  fi
+  for d in "$REPO/roms" /mnt/donkeybox-stick/donkeybox/roms /media/*/DONKEYBOX/donkeybox/roms /cdrom/donkeybox/roms; do
     [[ -f $d/dkong.zip ]] && { echo "$d"; return 0; }; done; return 1; }
 bylabel() { echo "/dev/disk/by-partlabel/$1"; }
 done_phase() { [[ -f $STATE ]] && grep -qx "$1" "$STATE"; }
