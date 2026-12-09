@@ -127,6 +127,13 @@ curl -fsSL https://raw.githubusercontent.com/xegio/donkeybox/main/install.sh | b
 > booting the FAT32 stick, partitioning, the Ubuntu autoinstall, both VM installs, MSDM key
 > injection, cleanup. The progress meter and the XML tool are the only parts exercised so far.
 
+**Switches** (after `--` in the one-liner, e.g. `... | bash -s -- -t`): `-t` test run with tiny stand-in guests,
+`-T` test run with the real Windows/macOS installers, `-d` trace every command, `-f` start over, `-l URL` send logs to a
+Grafana Loki server, `-h` list them all. Test switches only work inside a VM.
+
+**Log server and dashboard:** `cd tools/logstack && docker compose up -d` on any box with Docker starts Loki and
+Grafana; open `http://<box>:3001` for the DonkeyBox dashboard, and run DonkeyBox with `-l http://<box>:3100`.
+
 ## What happens
 1. **On the new laptop's factory Windows**, run the command above (or download `dist/donkeybox.ps1` and run
    `powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1`).

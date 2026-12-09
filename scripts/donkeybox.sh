@@ -29,20 +29,37 @@ for _c in "$(dirname "$REPO")/donkeybox.conf" /etc/donkeybox/donkeybox.conf; do
   [[ -f $_c ]] && source "$_c"
 done
 # ---- Command-line switches (DonkeyBox's "#ifdef DEBUG"): set once, remembered for the whole run ----
-#   --test        test mode with tiny stand-in guests (minutes, VM only)
-#   --test-real   test mode with the real Windows/macOS installers
-#   --debug       trace every command to /var/log/donkeybox.trace
-#   --fresh       start over (wipes the SSD again)
+usage() { cat <<'HELP'
+DonkeyBox: one stick rebuilds the whole laptop (Ubuntu + Windows/macOS VMs + AI workbench).
+
+Usage: donkeybox [options]          (from the web: wget -qO- .../live | bash -s -- [options])
+
+  -t, --test        test run with tiny stand-in guests instead of Windows/macOS (minutes; VM only)
+  -T, --test-real   test run with the real Windows/macOS installers (VM only)
+  -d, --debug       trace every command to /var/log/donkeybox.trace
+  -f, --fresh       start over (wipes the SSD again; you'll type ERASE)
+  -l, --log URL     also send logs to a Grafana Loki server, e.g. -l http://pi.local:3100
+  -h, --help        this help
+
+Options are remembered for the rest of the run, across reboots. Settings: donkeybox.conf
+(a donkeybox.conf in the stick's root overrides it).
+HELP
+}
 FRESH=no CLI_CONF=""
-for _a in "$@"; do
-  case $_a in
-    --test) TEST_MODE=yes; TEST_GUESTS=fake; CLI_CONF+=$'TEST_MODE=yes\nTEST_GUESTS=fake\n' ;;
-    --test-real) TEST_MODE=yes; TEST_GUESTS=real; CLI_CONF+=$'TEST_MODE=yes\nTEST_GUESTS=real\n' ;;
-    --debug) DEBUG=yes; CLI_CONF+=$'DEBUG=yes\n' ;;
-    --fresh) FRESH=yes ;;
-    *) printf 'Unknown option: %s (use --test, --test-real, --debug, --fresh)\n' "$_a" >&2; exit 2 ;;
+_args=("$@")
+for ((_i = 0; _i < ${#_args[@]}; _i++)); do
+  case ${_args[$_i]} in
+    -t|--test) TEST_MODE=yes; TEST_GUESTS=fake; CLI_CONF+=$'TEST_MODE=yes\nTEST_GUESTS=fake\n' ;;
+    -T|--test-real) TEST_MODE=yes; TEST_GUESTS=real; CLI_CONF+=$'TEST_MODE=yes\nTEST_GUESTS=real\n' ;;
+    -d|--debug) DEBUG=yes; CLI_CONF+=$'DEBUG=yes\n' ;;
+    -f|--fresh) FRESH=yes ;;
+    -l|--log) _i=$((_i + 1)); LOG_SINK=${_args[$_i]:-}; [[ $LOG_SINK == http* ]] || { echo "--log needs a URL like http://host:3100" >&2; exit 2; }
+              CLI_CONF+="LOG_SINK=$LOG_SINK"$'\n' ;;
+    -h|--help) usage; exit 0 ;;
+    *) printf 'Unknown option: %s\n\n' "${_args[$_i]}" >&2; usage >&2; exit 2 ;;
   esac
 done
+export LOG_SINK=${LOG_SINK:-}
 # ---- Test mode (practice runs in a VM only): every question is answered from donkeybox.conf ----
 TEST_MODE=${TEST_MODE:-no}
 tm() { [[ $TEST_MODE == yes ]]; }
@@ -145,8 +162,8 @@ FLOORS=()   # phase titles of the current run, for the elevator
 phase() { # phase NAME "Title" function
   if done_phase "$1"; then printf '%s✓ %s (already done)%s\n' "$C_DIM" "$2" "$C_0"; return; fi
   local i idx=0; for i in "${!FLOORS[@]}"; do [[ ${FLOORS[$i]} == "$2" ]] && idx=$i; done
-  banner "$2"; ((${#FLOORS[@]})) && elevator "$idx" "${FLOORS[@]}"
-  "$3"; mark "$1"
+  LOG_PHASE=$1; export LOG_PHASE; banner "$2"; ((${#FLOORS[@]})) && elevator "$idx" "${FLOORS[@]}"
+  _ship PHASE "start: $2"; "$3"; mark "$1"; _ship PHASE "done: $2"
 }
 as_user() { # run a GUI program as the desktop user
   local uid wl=(); uid=$(id -u "$LIVE_USER")
@@ -767,6 +784,7 @@ p_cleanup() {
 }
 
 installed_main() {
+  export LOG_STAGE=installed
   banner "DonkeyBox $VERSION (installed Ubuntu)"
   [[ -e $(bylabel donkeybox-exchange) ]] && { ok "DonkeyBox already finished. Run VMs with /opt/donkeybox/scripts/vm/run-*.sh"; exit 0; }
   mount_staging

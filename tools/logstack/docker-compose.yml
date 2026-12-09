@@ -1,0 +1,34 @@
+# DonkeyBox log stack: Grafana Loki (stores the logs) + Grafana (dashboard), proof of concept.
+# Runs anywhere Docker runs: a Raspberry Pi, a home server, the AI laptop itself (images are arm64 + amd64).
+#
+#   cd tools/logstack && docker compose up -d
+#   Dashboard:  http://<this-machine>:3001   (DonkeyBox dashboard is the home page; viewing needs no login,
+#               log in as admin / the GRAFANA_ADMIN_PASSWORD you set below to edit)
+#   Point DonkeyBox at it:  donkeybox --log http://<this-machine>:3100
+#
+# Anything else can log here too: Loki takes JSON pushes on :3100/loki/api/v1/push, and collectors like
+# Grafana Alloy, Vector or Fluent Bit can ship files and journals to it. That's the start of the master dashboard.
+services:
+  loki:
+    image: grafana/loki:3.5.0
+    command: -config.file=/etc/loki/local-config.yaml
+    ports: ["3100:3100"]
+    volumes: [loki-data:/loki]
+    restart: unless-stopped
+  grafana:
+    image: grafana/grafana:12.0.0
+    ports: ["3001:3000"]          # 3000 is Open WebUI on the AI laptop
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-change-me}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"          # read-only viewing from your phone on the home network
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/donkeybox.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [loki]
+    restart: unless-stopped
+volumes:
+  loki-data:
+  grafana-data:

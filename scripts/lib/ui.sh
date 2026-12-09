@@ -13,7 +13,41 @@ LOG_FILE=${LOG_FILE:-/tmp/donkeybox.log}
 DASH_DIR=${DASH_DIR:-}
 
 _ts() { date '+%H:%M:%S'; }
-_logfile() { printf '%s %s\n' "$(_ts)" "$*" >>"$LOG_FILE"; }
+_logfile() { printf '%s %s\n' "$(_ts)" "$*" >>"$LOG_FILE"; local m=${*#* }; _ship "${1%% *}" "${m#"${m%%[! ]*}"}"; }
+
+# ---- Structured logs, ready for an aggregator ----
+# Every log line also goes, as one JSON object, to:
+#   - <log>.jsonl next to the plain log (any collector can tail it: Grafana Alloy, Vector, Fluent Bit),
+#   - the systemd journal (tag "donkeybox"),
+#   - and, with LOG_SINK=http://host:3100 (or --log URL), straight to a Grafana Loki server.
+# Labels: app=donkeybox, host, stage (live|installed), level, run. Fields: phase, msg, pct.
+# Secrets never get here: secret() and password prompts don't log.
+export DONKEYBOX_RUN=${DONKEYBOX_RUN:-$(date +%Y%m%d-%H%M%S)}
+LOG_STAGE=${LOG_STAGE:-live} LOG_PHASE=${LOG_PHASE:-start}
+_jesc() { local t=${1//\\/\\\\}; t=${t//\"/\\\"}; printf '%s' "$t" | tr -d '\000-\037'; }
+_ship() { # _ship LEVEL MESSAGE [PCT]
+  local lvl=${1:-INFO} msg pct=${3:-} host j ns
+  msg=$(_jesc "${2:-}"); host=$(hostname 2>/dev/null || echo unknown)
+  j="{\"ts\":\"$(date -Is)\",\"level\":\"$lvl\",\"stage\":\"$LOG_STAGE\",\"phase\":\"$(_jesc "$LOG_PHASE")\",\"run\":\"$DONKEYBOX_RUN\",\"msg\":\"$msg\"${pct:+,\"pct\":$pct}}"
+  printf '%s\n' "$j" >>"${LOG_FILE%.log}.jsonl" 2>/dev/null || true
+  command -v logger >/dev/null && logger -t donkeybox -- "$j" 2>/dev/null || true
+  [[ -n ${LOG_SINK:-} ]] || return 0
+  ns=$(date +%s%N)
+  local body; body="{\"streams\":[{\"stream\":{\"app\":\"donkeybox\",\"host\":\"$host\",\"stage\":\"$LOG_STAGE\",\"level\":\"$lvl\",\"run\":\"$DONKEYBOX_RUN\"},\"values\":[[\"$ns\",\"$(_jesc "$j")\"]]}]}"
+  if command -v curl >/dev/null; then
+    ( curl -fsS -m 3 -H 'Content-Type: application/json' --data-binary "$body" "${LOG_SINK%/}/loki/api/v1/push" >/dev/null 2>&1 & )
+  else
+    ( wget -q -T 3 -O /dev/null --header='Content-Type: application/json' --post-data="$body" "${LOG_SINK%/}/loki/api/v1/push" 2>/dev/null & )
+  fi
+  return 0
+}
+_ship_last=0 _ship_pct=-1
+_ship_progress() { # throttled: at most every 5 s, and only when the whole percent changed
+  local now pct=${2%.*}; now=$(date +%s)
+  [[ $pct =~ ^-?[0-9]+$ ]] || return 0
+  (( pct != _ship_pct && now - _ship_last >= 5 )) || return 0
+  _ship_last=$now _ship_pct=$pct; _ship PROG "$1" "$pct"
+}
 info() { printf '%s[%s]%s %s\n' "$C_C" "$(_ts)" "$C_0" "$*"; _logfile "INFO $*"; dash_status "$*"; }
 ok()   { printf '%s[%s] ✓%s %s\n' "$C_G" "$(_ts)" "$C_0" "$*"; _logfile "OK   $*"; dash_status "✓ $*"; }
 warn() { printf '%s[%s] !%s %s\n' "$C_Y" "$(_ts)" "$C_0" "$*" >&2; _logfile "WARN $*"; }
@@ -226,7 +260,7 @@ HTML
 }
 _dash_status_txt=""
 dash_status() { [[ -n $DASH_DIR ]] || return 0; _dash_status_txt=${1//\"/\'}; _dash_write "" 0 ""; }
-dash_progress() { [[ -n $DASH_DIR ]] || return 0; _dash_write "$1" "$2" "$3"; }
+dash_progress() { _ship_progress "$1" "${2:-0}"; [[ -n $DASH_DIR ]] || return 0; _dash_write "$1" "$2" "$3"; }
 _dash_write() {
   printf '{"status":"%s","label":"%s","pct":%s,"detail":"%s"}\n' "$_dash_status_txt" "${1//\"/\'}" "${2:-0}" "${3//\"/\'}" >"$DASH_DIR/status.json.tmp" &&
     mv "$DASH_DIR/status.json.tmp" "$DASH_DIR/status.json"

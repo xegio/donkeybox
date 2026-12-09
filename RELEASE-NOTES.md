@@ -47,6 +47,14 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   All of it only with TEST_MODE=yes, which refuses to run outside a VM.
 - DonkeyBox blocks sleep, idle suspend and lid-close suspend while it runs (systemd-inhibit).
 - macOS VM gets a plain USB mouse next to the tablet; in the nested practice run the tablet alone gave no pointer.
+- Short switches and help: `-t` (`--test`), `-T` (`--test-real`), `-d` (`--debug`), `-f` (`--fresh`),
+  `-l URL` (`--log URL`), `-h` (`--help`) lists them all. Unknown switches print the help and stop.
+- Structured logs: every log line and step also goes to `<log>.jsonl` (one JSON object per line: time, level,
+  stage, step, message, percent) and to the system journal (`journalctl -t donkeybox`). `-l http://host:3100`
+  (or `LOG_SINK=` in donkeybox.conf) also ships them to a Grafana Loki log server in the background; if it's
+  down, the install carries on. Labels: app, host, stage, level, run.
+- `tools/logstack/`: Loki + Grafana in one `docker compose up -d`, with a ready DonkeyBox dashboard on port 3001
+  (current progress, failures, steps, progress per step, full log, pick a run). First piece of the master dashboard.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)
