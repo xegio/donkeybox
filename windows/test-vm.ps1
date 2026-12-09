@@ -104,6 +104,10 @@ $num = Read-Host "Disk number of the DonkeyBox stick [$($usb[0].Number)]"; if (-
 $stick = Get-Disk -Number $num
 $vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'DONKEYBOX'
 if (-not $vol) { throw "Disk $num has no DONKEYBOX volume. Is it the stick donkeybox.ps1 built?" }
+if (-not $vol.DriveLetter) {   # dismounted by an earlier run: mount it again to write the test settings
+    Get-Partition -DiskNumber $num | Where-Object { ($_ | Get-Volume).FileSystemLabel -eq 'DONKEYBOX' } | Add-PartitionAccessPath -AssignDriveLetter
+    $vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'DONKEYBOX'
+}
 
 # Test settings ride on the stick (donkeybox.sh reads <stick>\donkeybox.conf and carries it into the installed Ubuntu).
 @'
