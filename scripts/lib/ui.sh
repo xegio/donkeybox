@@ -66,17 +66,19 @@ fmt_t() { local s=${1:-0}; ((s<0)) && s=0; printf '%d:%02d:%02d' $((s/3600)) $((
 #   GiB done/total, rate and an ETA smoothed by an exponential moving average.
 #   SIZE_CMD is evaluated each second and must print bytes done so far.
 #   TOTAL_BYTES=0 means unknown: shows size, rate and elapsed instead.
+# Run a meter's size command with no error trap: "file not there yet" is normal, not a failure.
+_measure() { ( trap - ERR; set +eE +o pipefail; eval "$1" ) 2>/dev/null | tail -n 1; return 0; }
 run_metered() {
   local label=$1 total=$2 sizecmd=$3; shift 3; [[ $1 == -- ]] && shift
   local start now prev=0 cur ema=0 alpha=0.15 pct bar w=30 fill eta rate elapsed line rc
   "$@" >>"$LOG_FILE" 2>&1 &
   local pid=$!
   start=$(date +%s); local tprev=$start
-  prev=$(eval "$sizecmd" 2>/dev/null | tail -1 || true); prev=${prev//[^0-9]/}; prev=${prev:-0}
+  prev=$(_measure "$sizecmd"); prev=${prev//[^0-9]/}; prev=${prev:-0}
   _logfile "RUN  $label: $*"
   while kill -0 "$pid" 2>/dev/null; do
     sleep 1
-    now=$(date +%s); cur=$(eval "$sizecmd" 2>/dev/null | tail -1 || true); cur=${cur//[^0-9]/}; cur=${cur:-0}
+    now=$(date +%s); cur=$(_measure "$sizecmd"); cur=${cur//[^0-9]/}; cur=${cur:-0}
     local dt=$((now - tprev)); ((dt < 1)) && dt=1
     local inst=$(( (cur - prev) / dt )); ((inst < 0)) && inst=0
     ema=$(awk -v e="$ema" -v i="$inst" -v a="$alpha" 'BEGIN{printf "%d", (e==0? i : a*i+(1-a)*e)}')
