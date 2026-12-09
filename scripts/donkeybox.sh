@@ -165,14 +165,20 @@ p_downloads() {
   local dl; dl=$(eval echo "~$LIVE_USER")/Downloads
   mkdir -p "$dl" "$STAGING/downloads/firefox"; chown "$LIVE_USER" "$STAGING/downloads/firefox"
   mountpoint -q "$dl" || mount --bind "$STAGING/downloads/firefox" "$dl"
-  if ! ls "$dl"/Win11*.iso >/dev/null 2>&1; then
-    info "Opening Microsoft's Windows 11 page. Choose: Download Windows 11 Disk Image (ISO) for x64 devices → English (United States) → 64-bit Download."
+  # Any finished Windows ISO counts (Microsoft renames them now and then): *.iso over 4 GB whose .part is gone.
+  win_iso() { local f; for f in "$dl"/*.[iI][sS][oO]; do
+      [[ -f $f && ! -e $f.part && $(stat -c %s "$f") -gt 4000000000 ]] && { echo "$f"; return 0; }
+    done; return 1; }
+  if ! WIN_ISO=$(win_iso); then
+    info "Opening Microsoft's Windows 11 page. Choose: Download Windows 11 Disk Image (ISO) for x64 devices, English (United States), 64-bit Download."
     as_user firefox "$WIN_URL" >>"$LOG_FILE" 2>&1 &
+    export dl; export -f win_iso
     run_metered "Windows 11 ISO (in Firefox)" 0 \
-      "stat -c %s $dl/Win11*.iso* 2>/dev/null | sort -n | tail -1" -- \
-      bash -c "until ls $dl/Win11*.iso >/dev/null 2>&1 && ! ls $dl/*.part >/dev/null 2>&1; do sleep 3; done"
+      "ls -1 '$dl' | grep -i '\\.iso' | while read -r f; do stat -c %s '$dl'/\"\$f\"; done | sort -n | tail -1" -- \
+      bash -c 'until win_iso >/dev/null; do sleep 3; done'
+    WIN_ISO=$(win_iso)
   fi
-  WIN_ISO=$(ls -t "$dl"/Win11*.iso | head -1); ok "Windows ISO: $(basename "$WIN_ISO") $(human "$(stat -c %s "$WIN_ISO")")"
+  ok "Windows ISO: $(basename "$WIN_ISO") $(human "$(stat -c %s "$WIN_ISO")")"
   info "SHA256 (compare with Microsoft's list on the download page):"; sha256sum "$WIN_ISO" | tee -a "$LOG_FILE"
 
   # Unattended XML: open the generator with your saved options so you can tweak them.
