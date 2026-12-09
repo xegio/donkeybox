@@ -37,6 +37,10 @@ VIRTIO_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stab
 WIN_URL=https://www.microsoft.com/software-download/windows11
 OSXKVM_URL=https://github.com/kholia/OSX-KVM
 
+# The Windows ISO you download in Firefox: any finished *.iso over 4 GB in Downloads, whatever Microsoft names it.
+win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in "$d"/*.[iI][sS][oO]; do
+    [[ -f $f && ! -e $f.part && $(stat -c %s "$f") -gt 4000000000 ]] && { echo "$f"; return 0; }
+  done; return 1; }
 bylabel() { echo "/dev/disk/by-partlabel/$1"; }
 done_phase() { [[ -f $STATE ]] && grep -qx "$1" "$STATE"; }
 mark() { echo "$1" >>"$STATE"; }
@@ -165,10 +169,6 @@ p_downloads() {
   local dl; dl=$(eval echo "~$LIVE_USER")/Downloads
   mkdir -p "$dl" "$STAGING/downloads/firefox"; chown "$LIVE_USER" "$STAGING/downloads/firefox"
   mountpoint -q "$dl" || mount --bind "$STAGING/downloads/firefox" "$dl"
-  # Any finished Windows ISO counts (Microsoft renames them now and then): *.iso over 4 GB whose .part is gone.
-  win_iso() { local f; for f in "$dl"/*.[iI][sS][oO]; do
-      [[ -f $f && ! -e $f.part && $(stat -c %s "$f") -gt 4000000000 ]] && { echo "$f"; return 0; }
-    done; return 1; }
   if ! WIN_ISO=$(win_iso); then
     info "Opening Microsoft's Windows 11 page. Choose: Download Windows 11 Disk Image (ISO) for x64 devices, English (United States), 64-bit Download."
     as_user firefox "$WIN_URL" >>"$LOG_FILE" 2>&1 &
@@ -209,7 +209,7 @@ p_macos_fetch() {
 p_winiso() {
   local dl tree=$STAGING/build/win src=/mnt/donkeybox-winsrc vio=/mnt/donkeybox-virtio out=$STAGING/downloads/Win11_donkeybox_autounattend.iso
   dl=$(eval echo "~$LIVE_USER")/Downloads
-  WIN_ISO=$(ls -t "$dl"/Win11*.iso | head -1)
+  WIN_ISO=$(win_iso) || die "No Windows ISO (over 4 GB) in $dl. Download it again and rerun."
   rm -rf "$tree"; mkdir -p "$tree" "$src" "$vio"
   mount -o loop,ro "$WIN_ISO" "$src"
   run_metered "Copy Windows ISO contents" "$(du -sb "$src" | cut -f1)" "du -sb '$tree' | cut -f1" -- cp -a "$src/." "$tree/"
