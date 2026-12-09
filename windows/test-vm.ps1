@@ -18,8 +18,8 @@
 # & ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove
 #
 # STATUS: 0.2.0-alpha, UNTESTED.
-trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 param([switch]$Remove)
+trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'
 $Name  = 'donkeybox-test'
 $Dir   = Join-Path $env:LOCALAPPDATA 'DonkeyBox\test'
