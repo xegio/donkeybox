@@ -82,7 +82,14 @@ run_metered() {
     ema=$(awk -v e="$ema" -v i="$inst" -v a="$alpha" 'BEGIN{printf "%d", (e==0? i : a*i+(1-a)*e)}')
     prev=$cur; tprev=$now; elapsed=$((now - start))
     rate="$(human "$ema")/s"
-    if ((total > 0)); then
+    local act; act=$(tail -n 1 "$LOG_FILE" 2>/dev/null | tr -cd '[:print:]' | cut -c1-60)
+    if [[ ${METER_MODE:-} == pct ]]; then   # sizecmd prints a percentage (apt): no bytes, show what it's doing
+      pct=${cur:-0}; ((pct > 100)) && pct=100
+      fill=$(( pct * w / 100 ))
+      if ((pct > 0)); then eta=$(fmt_t $(( elapsed * (100 - pct) / pct ))); else eta='--:--:--'; fi
+      line=$(printf '%s %s %3d%%  ETA %s  %s' "$label" "$(girder "$fill" "$w" "$elapsed")" "$pct" "$eta" "$act")
+      dash_progress "$label" "$pct" "ETA $eta  $act"
+    elif ((total > 0)); then
       pct=$(( cur * 100 / total )); ((pct > 100)) && pct=100
       fill=$(( pct * w / 100 ))
       bar=$(girder "$fill" "$w" "$elapsed")
@@ -91,8 +98,9 @@ run_metered() {
       dash_progress "$label" "$pct" "$(human "$cur") / $(human "$total")  $rate  ETA $eta"
     else
       local pos=$(( elapsed % (2 * (w - 1)) )); ((pos >= w)) && pos=$(( 2 * (w - 1) - pos ))
-      line=$(printf '%s %s  %s  %s  elapsed %s' "$label" "$(girder_bounce "$pos" "$w" "$elapsed")" "$(human "$cur")" "$rate" "$(fmt_t "$elapsed")")
-      dash_progress "$label" -1 "$(human "$cur")  $rate  elapsed $(fmt_t "$elapsed")"
+      local what; what="$(human "$cur")  $rate"; ((cur == 0)) && what=$act   # nothing to count: show the latest activity
+      line=$(printf '%s %s  elapsed %s  %s' "$label" "$(girder_bounce "$pos" "$w" "$elapsed")" "$(fmt_t "$elapsed")" "$what")
+      dash_progress "$label" -1 "elapsed $(fmt_t "$elapsed")  $what"
     fi
     printf '\r\e[K%s' "$line"
   done
@@ -154,6 +162,15 @@ elevator() {
   done
   printf '%s   ╚═══╝%s\n' "$C_B" "$C_0"
   [[ -n $DASH_DIR ]] && printf '%d/%d\n' $((cur + 1)) "$n" >"$DASH_DIR/floor.txt" || true
+}
+
+# apt with a real percentage (download half + install half) via apt's status channel.
+#   run_apt "Label" install -y pkg...    |   run_apt "Label" update
+run_apt() {
+  local label=$1; shift; local sf=/tmp/donkeybox-apt.status; : >"$sf"
+  METER_MODE=pct run_metered "$label" 100 \
+    "awk -F: '/^dlstatus/{p=\$3/2} /^pmstatus/{p=50+\$3/2} END{printf \"%d\", p}' $sf" -- \
+    apt-get -o APT::Status-Fd=3 "$@" 3>>"$sf"
 }
 
 download() { # download URL FILE LABEL

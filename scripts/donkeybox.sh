@@ -80,7 +80,8 @@ p_preflight() {
   done
   [[ $net == yes ]] || die "No internet. Connect Wi-Fi and run again."
   if ! command -v curl >/dev/null; then   # the Ubuntu live session ships wget but not curl
-    run_metered "Install curl" 0 "echo 0" -- bash -c 'apt-get update && apt-get install -y curl'
+    run_apt "Package lists" update
+    run_apt "Install curl" install -y curl
   fi
   ok "Preflight passed"
 }
@@ -128,10 +129,9 @@ mount_staging() {
 }
 
 p_deps_live() {
-  run_metered "Enable universe + apt update" 0 "echo 0" -- bash -c 'add-apt-repository -y universe && apt-get update'
-  run_metered "Install build tools + MAME" 0 \
-    "du -sb /var/cache/apt/archives | cut -f1" -- \
-    apt-get install -y wimtools xorriso curl python3 mame qemu-utils
+  run_metered "Enable universe" 0 "echo 0" -- add-apt-repository -y -n universe
+  run_apt "Package lists" update
+  run_apt "Install build tools + MAME" install -y wimtools xorriso curl python3 mame qemu-utils
 }
 
 p_donkey_kong() {
@@ -333,8 +333,7 @@ VM_DIR=/var/lib/donkeybox
 KEYS=/etc/donkeybox/keys
 
 p_deps_host() {
-  run_metered "Install VM packages" 0 "du -sb /var/cache/apt/archives | cut -f1" -- \
-    apt-get install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode
+  run_apt "Install VM packages" install -y qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode
 }
 
 make_volume() { # make_volume win|mac STATE_GIB
@@ -436,8 +435,7 @@ p_ai() {
   mkdir -p /etc/default/grub.d
   echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT amd_iommu=on iommu=pt"' >/etc/default/grub.d/donkeybox.cfg
   update-grub >>"$LOG_FILE" 2>&1
-  run_metered "Vulkan + Docker packages" 0 "du -sb /var/cache/apt/archives | cut -f1" -- \
-    apt-get install -y mesa-vulkan-drivers vulkan-tools docker.io curl jq
+  run_apt "Vulkan + Docker packages" install -y mesa-vulkan-drivers vulkan-tools docker.io curl jq
   ok "iGPU may use ${AI_GTT_GIB} GiB for models after the next reboot"
 
   if [[ $ENABLE_LEMONADE == yes ]]; then
