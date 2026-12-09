@@ -2,5 +2,5 @@
 Type=Application
 Name=DonkeyBox (finish setup)
 Comment=Builds the Windows and macOS VMs. Removed automatically when DonkeyBox finishes.
-Exec=gnome-terminal --title=DonkeyBox -- sudo /usr/local/sbin/donkeybox
+Exec=gnome-terminal --title=DonkeyBox -- bash -c "sudo /usr/local/sbin/donkeybox; echo; read -r -p \"DonkeyBox stopped. Press Enter to close this window. \""
 X-GNOME-Autostart-enabled=true
