@@ -792,6 +792,7 @@ p_cleanup() {
     # Everything holding files on staging has to let go: dashboard, Donkey Kong (ignores a polite stop), leftovers.
     cd /
     [[ -n ${DASH_PID:-} ]] && kill "$DASH_PID" 2>/dev/null || true
+    DASH_DIR=""   # the dashboard lived on staging: stop writing status files there
     pkill -x mame 2>/dev/null || true; sleep 2; pkill -KILL -x mame 2>/dev/null || true
     if mountpoint -q "$STAGING"; then
       fuser -vm "$STAGING" >>"$LOG_FILE" 2>&1 || true
