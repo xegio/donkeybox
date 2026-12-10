@@ -29,19 +29,18 @@ def call(method, path):
     finally:
         c.close()
 
-def disks_in(plan):
+def touched_disks(plan):
+    """Paths of the disks the plan writes to: any partition that gets mounted, formatted or wiped."""
     found = set()
-    def walk(o):
-        if isinstance(o, dict):
-            if o.get("type") in ("Disk", "disk") and o.get("path"):
-                found.add(o["path"])
-            for v in o.values():
-                walk(v)
-        elif isinstance(o, list):
-            for v in o:
-                walk(v)
-    walk(plan)
+    for d in plan.get("disks", []) if isinstance(plan, dict) else []:
+        for p in d.get("partitions", []) or []:
+            if not isinstance(p, dict) or p.get("$type", "Partition") not in ("Partition", None):
+                continue
+            if p.get("mount") or (p.get("format") and not p.get("preserve")) or p.get("wipe"):
+                if d.get("path"):
+                    found.add(d["path"])
     return found
+
 
 def main():
     want = sys.argv[1]
@@ -53,7 +52,7 @@ def main():
             state = (st or {}).get("state")
             if state == "NEEDS_CONFIRMATION":
                 break
-            if state in ("RUNNING", "WAITING", "POST_WAIT", "POST_RUNNING", "UU_RUNNING", "UU_CANCELLING", "DONE"):
+            if state in ("RUNNING", "POST_WAIT", "POST_RUNNING", "UU_RUNNING", "UU_CANCELLING", "DONE"):
                 print(f"installer already past confirmation ({state})"); return 0
         except (OSError, http.client.HTTPException, ValueError):
             pass
@@ -63,9 +62,9 @@ def main():
     _, plan = call("GET", "/storage/v2")
     if (plan or {}).get("status") not in ("DONE", "done"):
         print(f"storage plan not ready: {(plan or {}).get('status')}"); return 1
-    got = disks_in(plan.get("disks", plan))
+    got = touched_disks(plan)
     if got != {want}:
-        print(f"storage plan disks {sorted(got)} != {want}: not confirming"); return 1
+        print(f"storage plan writes to {sorted(got)}, expected only {want}: not confirming"); return 1
     code, _ = call("POST", "/meta/confirm?tty=%22/dev/tty1%22")
     if code != 200:
         print(f"confirm answered HTTP {code}"); return 1

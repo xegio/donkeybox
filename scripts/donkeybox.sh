@@ -185,6 +185,7 @@ launch_window() {
   [[ -S /run/user/$uid/bus ]] || return 1   # nobody logged in to a desktop
   /usr/bin/python3 -c 'import gi; gi.require_version("Vte", "2.91"); gi.require_version("WebKit2", "4.1")' 2>/dev/null ||
     need+=(python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1)
+  /usr/bin/python3 -c 'import gi; gi.require_version("Keybinder", "3.0")' 2>/dev/null || need+=(gir1.2-keybinder-3.0)
   command -v xdotool >/dev/null || need+=(xdotool)
   if ((${#need[@]})); then
     info "Getting the parts for DonkeyBox's window (${need[*]})"
@@ -898,7 +899,9 @@ FSTAB
   chroot "$r" systemctl enable donkeybox-launch.service >>"$LOG_FILE" 2>&1
   chroot "$r" systemctl set-default multi-user.target >>"$LOG_FILE" 2>&1
   if fake; then echo FAKE=1 >"$r/etc/donkeybox/launcher.conf"; cp -r "$VM_DIR/fake" "$r/var/lib/donkeybox/"; fi
-  local used; used=$(du -sb "$r" | cut -f1); umount "$r"
+  local used; used=$(du -sbx "$r" 2>/dev/null | cut -f1) || true
+  # mmdebstrap's hooks can leave /proc (etc.) mounted inside: take everything down, lazily if something holds on.
+  umount -R "$r" 2>/dev/null || umount -lR "$r"
   ok "Launcher OS on $(basename "$part"): $(human "$used"), read-only, no desktop, no login"
   # TPM unlock for each VM volume, so the launcher never needs a key on disk (else it asks the recovery passphrase).
   if [[ -e /dev/tpmrm0 ]]; then
@@ -929,20 +932,31 @@ p_bootmenu() {
     done; } >"$f"
   chmod 755 "$f"
   printf 'GRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\n' >/etc/default/grub.d/donkeybox-menu.cfg
-  # No first-login "Welcome to Ubuntu" window.
-  local u h; u=$(getent passwd 1000 | cut -d: -f1); h=$(getent passwd 1000 | cut -d: -f6)
-  if [[ -n $u && -d $h ]]; then
-    install -d -o "$u" -g "$u" "$h/.config"; echo yes >"$h/.config/gnome-initial-setup-done"; chown "$u:" "$h/.config/gnome-initial-setup-done"
-  fi
+  quiet_desktop
   # The earlier stopgap (VM full screen on top of Ubuntu's desktop) is gone.
   rm -f /etc/sudoers.d/donkeybox-vms /etc/xdg/autostart/donkeybox-bootvm.desktop
   update-grub >>"$LOG_FILE" 2>&1
   ok "Boot menu: Ubuntu$([[ $ENABLE_WINDOWS == yes ]] && echo ', Windows 11')$([[ $ENABLE_MACOS == yes ]] && echo ', macOS') (5 seconds to pick at power-on)"
 }
 
+# No "Welcome to Ubuntu" window and no Software Updater pop-up over Donkey Kong (now and on later logins).
+quiet_desktop() {
+  local u h; u=$(getent passwd 1000 | cut -d: -f1); h=$(getent passwd 1000 | cut -d: -f6)
+  [[ -n $u && -d $h ]] || return 0
+  install -d -o "$u" -g "$u" "$h/.config" "$h/.config/autostart"
+  echo yes >"$h/.config/gnome-initial-setup-done"
+  printf '[Desktop Entry]\nType=Application\nName=Software Updater\nExec=update-notifier\nHidden=true\n' \
+    >"$h/.config/autostart/update-notifier.desktop"
+  chown "$u:" "$h/.config/gnome-initial-setup-done" "$h/.config/autostart/update-notifier.desktop"
+  pkill -u "$u" -x gnome-initial-setup 2>/dev/null || true
+  pkill -u "$u" -x update-notifier 2>/dev/null || true
+  pkill -u "$u" -f update-manager 2>/dev/null || true
+}
+
 installed_main() {
   export LOG_STAGE=installed
   banner "DonkeyBox $VERSION (installed Ubuntu)"
+  quiet_desktop
   if [[ -e $(bylabel donkeybox-exchange) ]]; then
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
     # Finished before the boot menu existed: add it now.

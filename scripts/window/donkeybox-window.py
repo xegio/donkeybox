@@ -27,10 +27,18 @@ gi.require_version("WebKit2", "4.1")
 gi.require_version("GdkX11", "3.0")
 from gi.repository import Gdk, GdkX11, GLib, Gtk, Pango, Vte, WebKit2  # noqa: E402
 
+try:   # global hotkeys: F1-F3 work even while Donkey Kong holds the keyboard
+    gi.require_version("Keybinder", "3.0")
+    from gi.repository import Keybinder  # noqa: E402
+except (ValueError, ImportError):
+    Keybinder = None
+
 UI = os.environ.get("DONKEYBOX_UI_DIR", "/tmp/donkeybox-ui")
 DOWNLOADS = os.path.expanduser("~/Downloads")
 DEBUG = bool(os.environ.get("DBX_DEBUG"))
-HINT = "F1 game   F2 terminal   F3 web page"
+HINT = "F1 game   F2 terminal   F3 web page   F4 let other windows on top"
+# MAME names its window e.g. "Donkey Kong (US set 1) [dkong] - MAME 0.264 (LP64)"
+MAME_TITLE = r"\[dkong\]|MAME"
 
 
 def ui_file(name):
@@ -63,6 +71,8 @@ class DonkeyBoxWindow(Gtk.Window):
         self.game.pack_start(self.placeholder, True, True, 0)
         self.socket = None      # the area Donkey Kong's own window is put into
         self.game_xid = None
+        self.moving_xid = None  # MAME's window while it is being moved in
+        self.on_top = True
         self.stack.add_named(self.game, "game")
 
         self.web = WebKit2.WebView()
@@ -105,6 +115,13 @@ class DonkeyBoxWindow(Gtk.Window):
         self.term.spawn_async(Vte.PtyFlags.DEFAULT, os.getcwd(), argv, env, GLib.SpawnFlags.SEARCH_PATH,
                               None, None, -1, None, None)
         GLib.timeout_add(500, self.poll)
+        # Stay in front of everything (installer, welcome screen, update pop-ups, VM windows). F4 toggles.
+        self.set_keep_above(True)
+        if Keybinder is not None:
+            Keybinder.init()
+            for key, fn in (("F1", self.hot_f1), ("F2", self.hot_f2), ("F3", self.hot_f3), ("F4", self.hot_f4)):
+                if not Keybinder.bind(key, fn) and DEBUG:
+                    print("could not grab", key, file=sys.stderr)
 
     # ---- the game ----
     def find_mame(self):
@@ -113,8 +130,8 @@ class DonkeyBoxWindow(Gtk.Window):
                 print("no xdotool on PATH", file=sys.stderr)
             return None
         try:
-            out = subprocess.run(["xdotool", "search", "--name", "^MAME"], capture_output=True, text=True,
-                                 timeout=2).stdout.split()
+            out = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", MAME_TITLE], capture_output=True,
+                                 text=True, timeout=2).stdout.split()
         except (OSError, subprocess.SubprocessError):
             return None
         return int(out[-1]) if out else None
@@ -125,7 +142,7 @@ class DonkeyBoxWindow(Gtk.Window):
             return
         if self.game_xid and not self.xdo("getwindowname", str(self.game_xid)):
             self.on_game_gone()   # MAME closed (e.g. before a reboot)
-        if self.game_xid:
+        if self.game_xid or self.moving_xid:
             return
         xid = self.find_mame()
         if not xid:
@@ -142,8 +159,17 @@ class DonkeyBoxWindow(Gtk.Window):
             return   # not on screen yet: next round
         win.ensure_native()
         Gdk.Display.get_default().flush()   # the X server must know our window before MAME's can move in
-        if self.xdo_ok("windowreparent", str(xid), str(win.get_xid())) is False:
-            return
+        # A mapped top-level window doesn't move cleanly: hide it, give the window manager a second to let go,
+        # move it in, show it again (what worked by hand in the 2026-12-10 test).
+        self.moving_xid = xid
+        self.xdo("windowunmap", str(xid))
+        GLib.timeout_add(1000, self.finish_embed, xid, win.get_xid())
+
+    def finish_embed(self, xid, parent):
+        self.moving_xid = None
+        if self.socket is None or not self.xdo_ok("windowreparent", str(xid), str(parent)):
+            self.xdo("windowmap", str(xid))   # don't leave the game hidden; try again next round
+            return False
         self.game_xid = xid
         self.xdo("windowmove", str(xid), "0", "0")
         self.fit_game()
@@ -151,6 +177,7 @@ class DonkeyBoxWindow(Gtk.Window):
         if self.state != "waiting" and not self.term_pinned:
             self.term_rev.set_reveal_child(False)
         self.focus_game()
+        return False
 
     def xdo(self, *args):
         try:
@@ -226,20 +253,41 @@ class DonkeyBoxWindow(Gtk.Window):
         self.web.grab_focus()
         self.pause("SEE THE PAGE")
 
-    def on_key(self, _w, ev):
-        k = ev.keyval
-        if k == Gdk.KEY_F1:
+    def hot_f1(self, *_):
+        self.present_self()
+        self.show_game(user=True)
+
+    def hot_f2(self, *_):
+        self.present_self()
+        if self.term_rev.get_reveal_child() and self.state != "waiting":
+            self.term_pinned = False
             self.show_game(user=True)
-        elif k == Gdk.KEY_F2:
-            if self.term_rev.get_reveal_child() and self.state != "waiting":
-                self.term_pinned = False
-                self.show_game(user=True)
-            else:
-                self.show_terminal(pinned=True)
-        elif k == Gdk.KEY_F3:
-            self.show_web()
         else:
+            self.show_terminal(pinned=True)
+
+    def hot_f3(self, *_):
+        self.present_self()
+        self.show_web()
+
+    def hot_f4(self, *_):
+        self.on_top = not self.on_top
+        self.set_keep_above(self.on_top)
+        if self.on_top:
+            self.present_self()
+        self.status.set_text(("DonkeyBox stays on top" if self.on_top else "Other windows may cover DonkeyBox now")
+                             + "   " + HINT)
+
+    def present_self(self):
+        if self.on_top:
+            self.present()
+
+    def on_key(self, _w, ev):
+        if Keybinder is not None:
+            return False   # the global hotkeys already handle F1-F4
+        fn = {Gdk.KEY_F1: self.hot_f1, Gdk.KEY_F2: self.hot_f2, Gdk.KEY_F3: self.hot_f3, Gdk.KEY_F4: self.hot_f4}
+        if ev.keyval not in fn:
             return False
+        fn[ev.keyval]()
         return True
 
     # ---- DonkeyBox's requests ----

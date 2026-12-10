@@ -13,6 +13,11 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   plain terminal, and DonkeyBox falls back to it if the window can't start.
 - Built with GTK 3, VTE (GNOME Terminal's terminal) and WebKitGTK; Donkey Kong runs under X11 (XWayland) so the
   window can hold it.
+- Fixes from the first window test (VirtualBox, 2026-12-10): finds MAME by its real title ("... [dkong] - MAME"),
+  moves it in hidden (unmap, wait a second, reparent, map), F1–F4 are global hotkeys (Keybinder) so they work
+  while you play, the window stays on top of installer/welcome/update pop-ups (F4 toggles), no Welcome or
+  Software Updater windows in installed Ubuntu, subiquity auto-confirm no longer mistakes WAITING for done and
+  checks only disks the plan actually writes, Launcher OS build no longer stops on a busy /proc at unmount.
 
 ## 0.3.0-alpha (2026-12-10) – Boot manager, hands-off runs
 - First practice run (VirtualBox on the laptop, 2026-12-09) got through the stick, partitioning, downloads,
