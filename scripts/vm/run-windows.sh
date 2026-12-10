@@ -5,6 +5,8 @@
 # Config: /var/lib/donkeybox/win/vm.conf (written by donkeybox.sh). Same definition is meant
 # to be used later by the no-login launcher.
 set -euo pipefail
+# --fullscreen (boot menu): the VM fills the screen like a native OS.
+FULL=""; [[ ${1:-} == --fullscreen ]] && { FULL=",full-screen=on"; shift; }
 STATE=/var/lib/donkeybox/win
 # shellcheck source=/dev/null
 source "$STATE/vm.conf"
@@ -29,7 +31,7 @@ args=(
   -chardev "socket,id=chrtpm,path=$STATE/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0
   -drive "file=$DISK,if=none,id=d0,format=raw,cache=none,aio=native,discard=unmap"
   -device virtio-blk-pci,drive=d0,bootindex=0
-  -device virtio-vga -display gtk,zoom-to-fit=on
+  -device virtio-vga -display "gtk,zoom-to-fit=on$FULL"
   -device qemu-xhci -device usb-tablet
   -smbios "type=0,vendor=$BIOS_VENDOR,version=$BIOS_VERSION,date=$BIOS_DATE"
   -smbios "type=1,manufacturer=$SYS_VENDOR,product=$SYS_PRODUCT,version=$SYS_VERSION,serial=$SYS_SERIAL,uuid=$SYS_UUID,sku=$SYS_SKU,family=$SYS_FAMILY"

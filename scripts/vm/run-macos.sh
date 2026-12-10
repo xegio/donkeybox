@@ -3,6 +3,8 @@
 # Run the macOS VM (OSX-KVM style). UNTESTED: macOS on Zen 5 with an emulated Intel CPU is unknown.
 # Usage: run-macos.sh [--install | --fake]
 set -euo pipefail
+# --fullscreen (boot menu): the VM fills the screen like a native OS.
+FULL=""; [[ ${1:-} == --fullscreen ]] && { FULL=",full-screen=on"; shift; }
 STATE=/var/lib/donkeybox/mac
 # shellcheck source=/dev/null
 source "$STATE/vm.conf"
@@ -30,7 +32,7 @@ args=(
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:c9:18:27
   -device qemu-xhci -device usb-kbd -device usb-tablet
   -device usb-mouse   # backup pointer: the tablet alone left macOS without a mouse two VMs deep
-  -device vmware-svga -display gtk,zoom-to-fit=on
+  -device vmware-svga -display "gtk,zoom-to-fit=on$FULL"
 )
 if [[ ${FAKE:-0} == 1 || ${1:-} == --fake ]]; then   # test run: stand-in guest, no OpenCore
   F=/var/lib/donkeybox/fake

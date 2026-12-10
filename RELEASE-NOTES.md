@@ -63,6 +63,11 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   is written with Linux line endings; `live` brings the test SSH key; stand-in Windows no longer clashes on boot
   order; inner VMs hide INVPCID/PCID when nested in VirtualBox (it crashed); test-vm.ps1 restarts a non-admin
   VirtualBox helper and moves a leftover VM folder aside.
+- Boot menu: at power-on GRUB shows Ubuntu, Windows 11 and macOS for 5 seconds. Picking Windows or macOS boots
+  Ubuntu, and right after login that VM opens full screen; when it shuts down, the laptop powers off. A stopgap
+  until the sealed no-login launcher. An already finished DonkeyBox adds the menu on its next run.
+- Ubuntu install: DonkeyBox places the answer file where the installer looks and restarts the installer, aiming
+  for no clicks (to be confirmed).
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)
