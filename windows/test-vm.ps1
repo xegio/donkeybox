@@ -71,7 +71,13 @@ public static class DbxStick {
   public static SafeFileHandle Hold(string letter) {
     var h = CreateFile(@"\\.\" + letter + ":", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
     if (h.IsInvalid) throw new Exception("opening " + letter + ": failed (Windows error " + Marshal.GetLastWin32Error() + ")");
-    Io(h, 0x90018, "locking " + letter + ":", true);     // FSCTL_LOCK_VOLUME
+    // FSCTL_LOCK_VOLUME. Windows (Defender, indexer) often still has the files just written open: retry ~30 s.
+    for (int i = 0; ; i++) {
+      uint r;
+      if (DeviceIoControl(h, 0x90018, IntPtr.Zero, 0, IntPtr.Zero, 0, out r, IntPtr.Zero)) break;
+      if (i >= 60) throw new Exception("locking " + letter + ": failed (Windows error " + Marshal.GetLastWin32Error() + ", something keeps a file open on it)");
+      System.Threading.Thread.Sleep(500);
+    }
     Io(h, 0x90020, "dismounting " + letter + ":", true); // FSCTL_DISMOUNT_VOLUME
     Io(h, 0x56C008, "", false);                          // IOCTL_VOLUME_ONLINE: raw writes stay allowed
     return h;
@@ -243,7 +249,7 @@ if (($stick.IsRemovable -or $stick.BusType -eq 'USB') -and $stickLetters.Count -
     [IO.File]::WriteAllText($HoldScript, $HoldCode, (New-Object Text.ASCIIEncoding))
     Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HoldScript,
         '-VBox', $VBox, '-Name', $Name, '-Ready', $ready, '-Letters', ($stickLetters -join ','))
-    $t = 0; while (-not (Test-Path $ready) -and $t -lt 30) { Start-Sleep 1; $t++ }
+    $t = 0; while (-not (Test-Path $ready) -and $t -lt 60) { Start-Sleep 1; $t++ }
     $msg = if (Test-Path $ready) { Get-Content $ready -Raw } else { 'no answer' }
     if ($msg -notmatch '^ok') { throw "Couldn't take the stick away from Windows: $msg (close Explorer windows on the stick and try again)" }
     Say 'Stick volumes locked for the VM (Windows gets them back when the VM powers off, or with -Remove).' Green
