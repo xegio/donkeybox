@@ -15,8 +15,9 @@ swtpm socket --tpm2 --tpmstate dir="$STATE/tpm" \
   --ctrl type=unixio,path="$STATE/swtpm.sock" --daemon --terminate
 for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
 
-# Nested inside VirtualBox (practice runs): VirtualBox crashes on INVPCID from an inner guest, so hide it (and PCID).
-NESTED_CPU=""; [[ $(systemd-detect-virt 2>/dev/null) == oracle ]] && NESTED_CPU=",-invpcid,-pcid"
+# Nested inside another VM (practice runs): VirtualBox crashes on INVPCID from an inner guest, so hide it (and PCID).
+# Any hypervisor counts: VirtualBox with its KVM interface reports "kvm", not "oracle". Bare metal = "none".
+NESTED_CPU=""; [[ $(systemd-detect-virt -v 2>/dev/null || true) =~ ^(none|)$ ]] || NESTED_CPU=",-invpcid,-pcid"
 args=(
   -name windows,process=donkeybox-windows
   -machine q35,accel=kvm,smm=on
