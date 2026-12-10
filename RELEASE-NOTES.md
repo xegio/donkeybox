@@ -74,6 +74,10 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   by TPM (enrolled from Ubuntu; recovery passphrase if there's no TPM), shows only the VM full screen (cage), and
   powers off when the VM shuts down. Ubuntu is never unlocked on that path. Replaces the stopgap that ran the VM on
   top of Ubuntu's desktop. test-vm.ps1 gives the practice VM a TPM 2.0.
+- Run 3 (2026-12-10): click-free Ubuntu install and the new boot manager both worked in the practice VM; Windows and
+  macOS entries unlocked by TPM and ran full screen from the launcher. Launcher fixes from it: HWE kernel plus
+  noble-updates/security, writable tmpfs for logind on the read-only root, software rendering only when nested in
+  another VM, power-off can't hang. Also: no "Welcome to Ubuntu" window, closing Donkey Kong no longer logs a FAIL.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)

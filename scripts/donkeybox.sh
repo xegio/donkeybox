@@ -301,7 +301,7 @@ p_donkey_kong() {
   as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" \
     "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
     -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
-    -view "$view" -uifont "DejaVu Sans Mono" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 &
+    -view "$view" -uifont "DejaVu Sans Mono" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
   ok "Donkey Kong is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
 }
 
@@ -837,16 +837,20 @@ p_launcher() {
   command -v mmdebstrap >/dev/null || run_apt "Install mmdebstrap" install -y mmdebstrap
   mountpoint -q "$r" && umount -R "$r"
   mkfs.ext4 -q -F -L DBXLAUNCH "$part"; mkdir -p "$r"; mount "$part" "$r"
-  local pkgs="linux-image-generic,linux-firmware,initramfs-tools,systemd-sysv,systemd-resolved,udev,kmod"
+  local pkgs="linux-image-generic-hwe-24.04,linux-firmware,initramfs-tools,systemd-sysv,systemd-resolved,udev,kmod"
   pkgs+=",cryptsetup,lvm2,qemu-system-x86,qemu-system-gui,ovmf,swtpm,swtpm-tools,cage,dbus,libpam-systemd,tpm2-tools,fonts-dejavu-core"
   run_metered "Launcher OS (stripped-down Ubuntu)" $((2600 * 1024**2)) "du -sb $r | cut -f1" -- \
     mmdebstrap --variant=apt --components=main,restricted,universe --include="$pkgs" \
       --customize-hook='chroot "$1" systemctl enable systemd-networkd systemd-resolved' \
       --customize-hook='cd "$1/boot" && ln -sf "$(ls vmlinuz-* | sort -V | tail -1)" vmlinuz && ln -sf "$(ls initrd.img-* | sort -V | tail -1)" initrd.img' \
-      noble "$r" http://archive.ubuntu.com/ubuntu
+      noble "$r" "deb http://archive.ubuntu.com/ubuntu noble main restricted universe" \
+      "deb http://archive.ubuntu.com/ubuntu noble-updates main restricted universe" \
+      "deb http://security.ubuntu.com/ubuntu noble-security main restricted universe"
   cat >"$r/etc/fstab" <<'FSTAB'
 LABEL=DBXLAUNCH / ext4 ro,noatime 0 1
 tmpfs /tmp tmpfs nosuid,nodev 0 0
+tmpfs /var/tmp tmpfs nosuid,nodev 0 0
+tmpfs /var/lib/systemd tmpfs mode=0755 0 0
 FSTAB
   echo donkeybox-launcher >"$r/etc/hostname"; : >"$r/etc/machine-id"
   mkdir -p "$r/etc/systemd/journald.conf.d" "$r/etc/systemd/network" "$r/var/lib/donkeybox/win" "$r/var/lib/donkeybox/mac" "$r/etc/donkeybox"
@@ -890,6 +894,11 @@ p_bootmenu() {
     done; } >"$f"
   chmod 755 "$f"
   printf 'GRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\n' >/etc/default/grub.d/donkeybox-menu.cfg
+  # No first-login "Welcome to Ubuntu" window.
+  local u h; u=$(getent passwd 1000 | cut -d: -f1); h=$(getent passwd 1000 | cut -d: -f6)
+  if [[ -n $u && -d $h ]]; then
+    install -d -o "$u" -g "$u" "$h/.config"; echo yes >"$h/.config/gnome-initial-setup-done"; chown "$u:" "$h/.config/gnome-initial-setup-done"
+  fi
   # The earlier stopgap (VM full screen on top of Ubuntu's desktop) is gone.
   rm -f /etc/sudoers.d/donkeybox-vms /etc/xdg/autostart/donkeybox-bootvm.desktop
   update-grub >>"$LOG_FILE" 2>&1

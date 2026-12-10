@@ -6,10 +6,11 @@ vm=$(grep -o 'donkeybox\.vm=[a-z]*' /proc/cmdline | cut -d= -f2)
 case $vm in
   windows) v=win ;;
   macos)   v=mac ;;
-  *) echo "No VM picked on the kernel command line (donkeybox.vm=windows|macos). Powering off."; sleep 10; systemctl poweroff; exit 0 ;;
+  *) echo "No VM picked on the kernel command line (donkeybox.vm=windows|macos). Powering off."; sleep 10; off; exit 0 ;;
 esac
 dev=/dev/disk/by-partlabel/donkeybox-$v
-fail() { echo; echo "DonkeyBox launcher: $*"; echo "Powering off in 60 seconds (Ctrl+Alt+Del reboots now)."; sleep 60; systemctl poweroff; exit 1; }
+off() { systemctl --no-block poweroff; sleep 30; poweroff -f; }   # -f: never hang on the way out
+fail() { echo; echo "DonkeyBox launcher: $*"; echo "Powering off in 60 seconds (Ctrl+Alt+Del reboots now)."; sleep 60; off; exit 1; }
 clear; echo "DonkeyBox: starting ${vm^}..."
 for _ in $(seq 20); do [[ -e $dev ]] && break; sleep 0.5; done
 [[ -e $dev ]] || fail "no $dev on this disk."
@@ -22,6 +23,9 @@ vgchange -q -ay "vg_$v" >/dev/null || fail "no vg_$v inside the volume."
 mountpoint -q "/var/lib/donkeybox/$v" || mount "/dev/vg_$v/state" "/var/lib/donkeybox/$v" || fail "couldn't mount the VM's state."
 fake=(); [[ -f /etc/donkeybox/launcher.conf ]] && grep -q '^FAKE=1' /etc/donkeybox/launcher.conf && fake=(--fake)
 # cage: a bare Wayland compositor that shows exactly one app full screen. Nothing else runs.
+# Inside another VM (practice runs) there's no 3D: draw in software. Real hardware keeps the GPU.
+v_hw=$(systemd-detect-virt -v 2>/dev/null || true)
+[[ $v_hw =~ ^(none|)$ ]] || export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
 cage -s -- "/opt/donkeybox/scripts/vm/run-$vm.sh" --fullscreen "${fake[@]}" || fail "the ${vm^} VM stopped with an error."
 umount "/var/lib/donkeybox/$v"; vgchange -q -an "vg_$v" >/dev/null; cryptsetup close "donkeybox-$v"
-systemctl poweroff
+off
