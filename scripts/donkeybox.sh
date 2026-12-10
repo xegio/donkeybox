@@ -482,10 +482,18 @@ EOF
   # Hands-off: Ubuntu's installer looks for /autoinstall.yaml in the live system when it starts and then runs
   # without questions. The URL below is the fallback if it shows its screens anyway.
   install -m 600 "$ai/autoinstall.yaml" /autoinstall.yaml
+  # Ubuntu already started its installer (and the installer's background service) at login, before this file
+  # existed: close both so the fresh start reads it.
+  pkill -f 'ubuntu-desktop-(bootstrap|installer)' 2>/dev/null || true
+  local u; for u in $(systemctl list-units --all --plain --no-legend 'snap.ubuntu-desktop-*' 2>/dev/null | awk '{print $1}'); do
+    systemctl restart "$u" >>"$LOG_FILE" 2>&1 || true
+  done
+  sleep 3
   info "Starting the Ubuntu installer. It should run by itself; if it asks, pick:"
   secret "   Automated installation  →  URL: http://127.0.0.1:8081/autoinstall.yaml"
   info "It installs into the prepared partitions and never touches the VM or staging partitions."
   if command -v ubuntu-desktop-bootstrap >/dev/null; then as_user ubuntu-desktop-bootstrap >>"$LOG_FILE" 2>&1 & disown
+  elif command -v ubuntu-desktop-installer >/dev/null; then as_user ubuntu-desktop-installer >>"$LOG_FILE" 2>&1 & disown
   else info "Click 'Install Ubuntu' on the desktop."; fi
   run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel donkeybox-ubuntu)" -- \
     bash -c "until [[ -f $STATE_DIR/ubuntu-installed ]]; do sleep 3; done"
