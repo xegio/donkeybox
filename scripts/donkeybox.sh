@@ -26,7 +26,8 @@ sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in do
 source "$REPO/donkeybox.conf"
 for _c in "$(dirname "$REPO")/donkeybox.conf" /etc/donkeybox/donkeybox.conf; do
   # shellcheck source=/dev/null
-  [[ -f $_c ]] && source "$_c"
+  # tr: a conf edited or written on Windows has CRLF line endings
+  [[ -f $_c ]] && source <(tr -d '\r' < "$_c")
 done
 # ---- Command-line switches (DonkeyBox's "#ifdef DEBUG"): set once, remembered for the whole run ----
 usage() { cat <<'HELP'

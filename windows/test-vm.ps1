@@ -156,7 +156,8 @@ if (-not (Test-Path $sshKey) -and (Get-Command ssh-keygen -ErrorAction SilentlyC
 }
 
 # Test settings ride on the stick (donkeybox.sh reads <stick>\donkeybox.conf and carries it into the installed Ubuntu).
-@'
+# Written with Linux line endings: bash chokes on a stray carriage return.
+$conf = @'
 # Written by test-vm.ps1: practice run inside VirtualBox (8 cores, 32 GB)
 WIN_VCPUS=4
 WIN_MEM=8G
@@ -168,7 +169,9 @@ OLLAMA_MODELS="llama3.2:3b"
 TEST_MODE=yes
 TEST_USER=beast
 TEST_GUESTS=fake   # tiny stand-ins for Windows/macOS (minutes, not hours); real = the actual installers
-'@ + "TEST_PASSWORD=$testPw`r`n" | Set-Content -Encoding ascii "$($vol.DriveLetter):\donkeybox.conf"
+'@
+$conf = ($conf -replace "`r", '') + "`nTEST_PASSWORD=$testPw`n"
+[IO.File]::WriteAllText("$($vol.DriveLetter):\donkeybox.conf", $conf, (New-Object Text.ASCIIEncoding))
 if (Test-Path "$sshKey.pub") { Copy-Item "$sshKey.pub" "$($vol.DriveLetter):\donkeybox-test.pub" -Force }
 Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green
 Say "Test password (Ubuntu user, LUKS, Windows, SSH): $testPw   (kept in $pwFile)" Yellow
