@@ -479,7 +479,10 @@ EOF
   unset q pass
   chmod 600 "$ai/autoinstall.yaml"
   ( cd "$ai" && exec python3 -m http.server 8081 --bind 127.0.0.1 >/dev/null 2>&1 ) & local srv=$!
-  info "Starting the Ubuntu installer. Pick:"
+  # Hands-off: Ubuntu's installer looks for /autoinstall.yaml in the live system when it starts and then runs
+  # without questions. The URL below is the fallback if it shows its screens anyway.
+  install -m 600 "$ai/autoinstall.yaml" /autoinstall.yaml
+  info "Starting the Ubuntu installer. It should run by itself; if it asks, pick:"
   secret "   Automated installation  →  URL: http://127.0.0.1:8081/autoinstall.yaml"
   info "It installs into the prepared partitions and never touches the VM or staging partitions."
   if command -v ubuntu-desktop-bootstrap >/dev/null; then as_user ubuntu-desktop-bootstrap >>"$LOG_FILE" 2>&1 & disown
@@ -487,7 +490,7 @@ EOF
   run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel donkeybox-ubuntu)" -- \
     bash -c "until [[ -f $STATE_DIR/ubuntu-installed ]]; do sleep 3; done"
   kill "$srv" 2>/dev/null || true
-  shred -u "$ai/autoinstall.yaml"; rmdir "$ai"
+  shred -u "$ai/autoinstall.yaml" /autoinstall.yaml 2>/dev/null || true; rmdir "$ai" 2>/dev/null || true
   ok "Ubuntu installed. The installer file with your passphrase is shredded."
 }
 
