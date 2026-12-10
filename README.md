@@ -11,13 +11,35 @@
   <img alt="QEMU/KVM" src="https://img.shields.io/badge/QEMU-KVM-FF6600?style=flat-square&logo=qemu&logoColor=white">
   <img alt="LUKS2" src="https://img.shields.io/badge/LUKS2-encrypted-2E7D32?style=flat-square">
   <img alt="ThinkPad P14s Gen 6 AMD" src="https://img.shields.io/badge/ThinkPad-P14s_Gen_6_AMD-E2231A?style=flat-square&logo=lenovo&logoColor=white">
-  <img alt="Status alpha" src="https://img.shields.io/badge/status-0.1.0--alpha_(untested)-yellow?style=flat-square">
+  <img alt="Status alpha" src="https://img.shields.io/badge/status-0.3.0--alpha_(VM--tested)-yellow?style=flat-square">
 </p>
 
-**Turns a brand-new laptop into the best laptop ever, and lets you play Donkey Kong while it does.**
+<p align="center"><b>Turns a brand-new laptop into the best laptop ever, and lets you play Donkey Kong while it does.</b></p>
+
+> [!CAUTION]
+> **DonkeyBox erases the entire disk it installs to.** Everything on it is gone, no undo.
+> It's **alpha**: so far it has only run in VirtualBox practice runs, built for one laptop (ThinkPad P14s Gen 6 AMD).
+> Don't run the one-liner on a computer whose data you want to keep. Try the [practice run](#practice-run) first.
+
+<p align="center">
+  <a href="#-the-main-feature-donkey-kong">Donkey Kong</a> ·
+  <a href="#why-youd-want-this">Why</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#what-you-get">What you get</a> ·
+  <a href="#start">Start</a> ·
+  <a href="#practice-run">Practice run</a> ·
+  <a href="#status">Status</a> ·
+  <a href="#layout">Layout</a>
+</p>
 
 ## 🦍 The main feature: Donkey Kong
 Rebuilding a laptop means gigabytes of downloads and ISO builds, so DonkeyBox hands you something better to do.
+
+**One window, never leave it.** On the new laptop everything happens in a single DonkeyBox window: Donkey Kong is
+the main view, a real terminal slides up only when DonkeyBox needs you to type and slides away again, and web pages
+(like Microsoft's Windows download page) swap in when a step needs one. The game pauses while you're busy and comes
+back by itself. **F1** game · **F2** terminal · **F3** web page · **F4** let other windows on top.
+
 Before the first big download, even on Windows, it opens straight into **Donkey Kong** (via MAME) in an arcade cabinet on the new machine:
 the game in the main window inside a red girder frame, and the laptop build in a side panel next to it
 (elevator floor, current step, a girder progress bar with a rolling barrel, and the latest log lines).
@@ -63,9 +85,10 @@ and Secure Boot drama, and partitions you're scared to touch.
 
 DonkeyBox does it differently: **it's all Linux underneath, and it still feels like multi-boot.**
 
-- **Pick Ubuntu, Windows or macOS at power-on.** The Windows and macOS entries boot a tiny, locked-down Linux
-  launcher that runs that one OS full-screen in a VM. To you it's a boot menu; under the hood it's one clean system.
-  *(Designed in `docs/launcher-vm-design.md`, not built yet. v0.1 runs the VMs from the Ubuntu desktop.)*
+- **Pick Ubuntu, Windows or macOS at power-on.** The Windows and macOS entries boot a tiny, read-only Linux
+  launcher (no desktop, no login) that unlocks that OS's encrypted volume with the laptop's TPM and runs it
+  full-screen in a VM. Power the VM off and the laptop powers off. To you it's a boot menu; under the hood it's one
+  clean system.
 - **Or run them from the Ubuntu desktop.** Same VM definition, same disk, same Windows license, just in a window.
 - **Nothing fights.** One bootloader, one partition table DonkeyBox owns, each OS on its own encrypted volume
   (LUKS2). Windows can't see Ubuntu, Ubuntu's drive stays locked from the VMs, and a shared exFAT partition moves files between them.
@@ -79,6 +102,29 @@ DonkeyBox does it differently: **it's all Linux underneath, and it still feels l
   use 48 GB of the 64 GB RAM, so 30B-class models fit.
 - **Configurable.** `donkeybox.conf` sets partition sizes, which VMs to build, the macOS version, the AI stack and
   the model list. Drop your own `donkeybox.conf` next to the kit to override it.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["Factory Windows<br/>one PowerShell line"] -->|"builds the stick,<br/>reboots"| B["Ubuntu live stick<br/>🦍 Donkey Kong starts"]
+  B -->|"saves firmware key,<br/>wipes + partitions SSD,<br/>downloads, installs Ubuntu"| C["Installed Ubuntu<br/>🦍 still playing"]
+  C -->|"AI workbench,<br/>Windows + macOS VMs,<br/>launcher, boot menu"| D["Done:<br/>pick an OS at power-on"]
+```
+
+```mermaid
+flowchart TB
+  BM["Boot menu (GRUB)"] --> U["🐧 Ubuntu<br/>LUKS2, your desktop + AI workbench"]
+  BM --> LW["Launcher OS<br/>read-only, no login"] --> W["🪟 Windows 11 VM<br/>OEM key from firmware, vTPM"]
+  BM --> LM["Launcher OS<br/>read-only, no login"] --> M["🍎 macOS VM"]
+  U -. "same VMs, in a window" .-> W
+  U -.-> M
+  X[("exFAT exchange partition<br/>shared by all three")]
+```
+
+**Disk layout** (one SSD, one partition table DonkeyBox owns): EFI · /boot · launcher A · launcher B (spare) ·
+Ubuntu (LUKS2) · Windows VM volume (LUKS2) · macOS VM volume (LUKS2) · exchange (exFAT). During the install a
+staging partition holds the downloads; at the end it's wiped and turned into the exchange partition.
 
 ## What you get
 One command on the factory Windows, and the machine rebuilds itself into:
@@ -123,9 +169,6 @@ curl -fsSL https://raw.githubusercontent.com/xegio/donkeybox/main/install.sh | b
 > ⚠️ **It wipes the laptop's SSD** (after you type `ERASE`), and the Windows answer file in here wipes
 > disk 0 of whatever it boots on. It's meant only for the Windows VM it builds.
 
-> **0.1.0-alpha: NOTHING HAS RUN ON THE REAL LAPTOP YET.** Untested: the Windows stick builder,
-> booting the FAT32 stick, partitioning, the Ubuntu autoinstall, both VM installs, MSDM key
-> injection, cleanup. The progress meter and the XML tool are the only parts exercised so far.
 
 **Switches** (after `--` in the one-liner, e.g. `... | bash -s -- -t`): `-t` test run with tiny stand-in guests,
 `-T` test run with the real Windows/macOS installers, `-d` trace every command, `-f` start over, `-l URL` send logs to a
@@ -139,19 +182,31 @@ Grafana; open `http://<box>:3001` for the DonkeyBox dashboard, and run DonkeyBox
    `powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1`).
    A file chooser asks for your `dkong.zip`; no ROM, no DonkeyBox. It downloads Ubuntu 24.04.x (checksum
    verified), builds a blank stick (16 GB+) into the live stick with the kit and ROM on it, and reboots into it.
-2. **In the Ubuntu live session:** open a terminal and run `sudo /cdrom/donkeybox/scripts/donkeybox.sh`.
+2. **In the Ubuntu live session:** DonkeyBox opens by itself (or run `sudo /cdrom/donkeybox/scripts/donkeybox.sh`).
    It saves the firmware key, wipes the SSD (asks you to type ERASE), downloads everything to a
    staging partition on the SSD while you play Donkey Kong, builds the unattended Windows ISO and installs Ubuntu.
 3. **After the reboot:** log in and DonkeyBox reopens by itself: it sets up the AI workbench and pulls the models,
    builds the Windows and macOS VMs, then deletes staging and creates the exchange partition.
 
-**Practice run first (recommended):** `windows/test-vm.ps1` builds a VirtualBox VM that looks like the laptop
+<a id="practice-run"></a>**Practice run first (recommended):** `windows/test-vm.ps1` builds a VirtualBox VM that looks like the laptop
 (your real Windows key table in its firmware, Lenovo identity, 4 TB sparse NVMe disk, nested virtualization) and
 boots your real stick in it, with test-sized settings. Build the stick, answer N at reboot, then in Administrator PowerShell:
 `irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1 | iex`
 
 Live progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/`.
 Run it again at any point and it resumes where it stopped. To start over from a blank disk, boot the stick and run it with `--fresh`.
+
+## Status
+**0.3.0-alpha** (see [RELEASE-NOTES.md](RELEASE-NOTES.md)). Practice runs in VirtualBox on the target laptop go
+hands-off from the Windows one-liner to the finished boot menu in about 26 minutes, with small stand-in guests in place of
+the real Windows and macOS installs.
+
+| Works in practice runs | Not yet proven |
+|---|---|
+| Windows one-liner builds the stick | Anything on real laptop hardware |
+| Partitioning, downloads, click-free Ubuntu install | Full Windows + macOS installs in one run |
+| Donkey Kong cabinet + all-in-one window | Windows activation in the VM |
+| Launcher OS, TPM unlock, boot menu, cleanup | Secure Boot, Wi-Fi in the launcher |
 
 ## Layout
 - `dist/donkeybox.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/donkeybox.ps1`, so the stick gets the exact kit that version shipped with)
@@ -160,6 +215,9 @@ Run it again at any point and it resumes where it stopped. To start over from a 
   `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/xegio/donkeybox/main/windows/test-vm.ps1))) -Remove`
 - `scripts/donkeybox.sh` – everything else (live session, then installed Ubuntu)
 - `scripts/lib/ui.sh` – progress meter (bar, %, GiB, EMA-smoothed ETA) and phone dashboard
+- `scripts/window/donkeybox-window.py` – the all-in-one window (GTK: game, terminal, web view)
+- `scripts/launcher/` – the launcher OS's start service (unlock, run one VM full-screen, power off)
+- `scripts/subiquity-confirm.py` – presses Ubuntu's "Install" for you, only for the prepared disk
 - `scripts/mame/` – the Donkey Kong cabinet: artwork view (`artwork/dkong/default.lay`) and the progress-panel plugin (`plugins/donkeybox`)
 - `scripts/prep_xml.py` – checks the unattended XML: refuses product keys, adds the VM disk layout, fills the password
 - `scripts/vm/run-windows.sh`, `run-macos.sh` – the VM definitions (also meant for the launcher later)
@@ -167,7 +225,8 @@ Run it again at any point and it resumes where it stopped. To start over from a 
 - `windows/disk-layout.fragment.xml` – the disk-0 layout re-inserted into any regenerated XML
 - `donkeybox.conf` – sizes, VMs, AI stack, models
 - `docs/PLAN.md`, `RELEASE-NOTES.md`, `VERSION`
-- `docs/launcher-vm-design.md` – the target architecture (launcher VMs, encryption, disk layout)
+- `docs/launcher-vm-design.md` – the original launcher design notes
+- `tools/logstack/` – Loki + Grafana for the log dashboard
 - `docs/install-guide-manual.md` – the older by-hand install guide (Ubuntu + VMs), kept as a fallback
 
 ## Never committed
