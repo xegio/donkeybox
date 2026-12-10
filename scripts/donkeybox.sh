@@ -495,6 +495,10 @@ EOF
   if command -v ubuntu-desktop-bootstrap >/dev/null; then as_user ubuntu-desktop-bootstrap >>"$LOG_FILE" 2>&1 & disown
   elif command -v ubuntu-desktop-installer >/dev/null; then as_user ubuntu-desktop-installer >>"$LOG_FILE" 2>&1 & disown
   else info "Click 'Install Ubuntu' on the desktop."; fi
+  # Press "Install" for you once the installer shows a plan for exactly the prepared disk (else: click it yourself).
+  ( if python3 -I "$REPO/scripts/subiquity-confirm.py" "$disk" 1800 >>"$LOG_FILE" 2>&1; then
+      _ship OK "Ubuntu installer confirmed automatically"
+    else _ship WARN "Ubuntu installer not confirmed automatically: click Install"; fi ) &
   run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel donkeybox-ubuntu)" -- \
     bash -c "until [[ -f $STATE_DIR/ubuntu-installed ]]; do sleep 3; done"
   kill "$srv" 2>/dev/null || true

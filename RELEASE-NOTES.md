@@ -66,8 +66,9 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
 - Boot menu: at power-on GRUB shows Ubuntu, Windows 11 and macOS for 5 seconds. Picking Windows or macOS boots
   Ubuntu, and right after login that VM opens full screen; when it shuts down, the laptop powers off. A stopgap
   until the sealed no-login launcher. An already finished DonkeyBox adds the menu on its next run.
-- Ubuntu install: DonkeyBox places the answer file where the installer looks and restarts the installer, aiming
-  for no clicks (to be confirmed).
+- Ubuntu install needs no clicks: DonkeyBox places the answer file where the installer looks, restarts the
+  installer, then presses "Install" itself through the installer's own service, but only if the plan touches
+  exactly the disk DonkeyBox prepared (otherwise you click it). Found by driving the practice VM in run 3.
 - Launcher OS (Beast: "literally like a boot manager"): the Windows 11 and macOS boot entries now boot their own
   partition (launcher A), a stripped-down read-only Ubuntu with no desktop and no login. It unlocks that VM's volume
   by TPM (enrolled from Ubuntu; recovery passphrase if there's no TPM), shows only the VM full screen (cage), and
