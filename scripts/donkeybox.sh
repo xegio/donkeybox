@@ -957,6 +957,74 @@ p_bootmenu() {
 }
 
 # No "Welcome to Ubuntu" window and no Software Updater pop-up over Donkey Kong (now and on later logins).
+# Icon-only boot picker (rEFInd): a penguin, an apple and a Windows logo on black, nothing else.
+# GRUB stays installed underneath and boots Ubuntu straight through (hold Esc at power-on for its menu).
+p_bootpicker() {
+  if [[ ${BOOT_PICKER:-refind} != refind ]]; then ok "Boot picker: GRUB's menu (BOOT_PICKER=${BOOT_PICKER})"; return 0; fi
+  echo "refind refind/install_to_esp boolean false" | debconf-set-selections   # we run refind-install ourselves
+  command -v refind-install >/dev/null || run_apt "Install rEFInd" install -y refind
+  refind-install --yes >>"$LOG_FILE" 2>&1 || die "refind-install failed (see $LOG_FILE)."
+  local esp=/boot/efi/EFI/refind src=/usr/share/refind/refind
+  [[ -f $esp/refind_x64.efi ]] || die "rEFInd isn't on the EFI partition ($esp)."
+  [[ -d $esp/icons ]] || cp -r "$src/icons" "$esp/"
+  python3 -I - "$esp/donkeybox-black.png" <<'PY'
+import struct, sys, zlib
+def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+w = h = 16
+raw = b"".join(b"\0" + b"\0\0\0" * w for _ in range(h))
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                              + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+PY
+  # Ubuntu: through its own shim/GRUB. Windows/macOS: the launcher's kernel, copied to the EFI partition
+  # (FAT, which every firmware and rEFInd read without extra drivers; the launcher partition itself is ext4).
+  local ul=/EFI/ubuntu/shimx64.efi; [[ -f /boot/efi$ul ]] || ul=/EFI/ubuntu/grubx64.efi
+  local m kern="" initrd="" cmd extra dl=/boot/efi/EFI/donkeybox
+  m=$(mktemp -d)
+  if mount -o ro "$(bylabel donkeybox-launcher-a)" "$m" 2>>"$LOG_FILE"; then
+    if [[ -f $m/boot/vmlinuz && -f $m/boot/initrd.img ]]; then
+      install -d "$dl"
+      cp -L "$m/boot/vmlinuz" "$dl/launcher-vmlinuz.efi" && cp -L "$m/boot/initrd.img" "$dl/launcher-initrd.img" \
+        && kern=/EFI/donkeybox/launcher-vmlinuz.efi initrd=/EFI/donkeybox/launcher-initrd.img
+    fi
+    umount "$m"
+  fi
+  rmdir "$m"
+  cmd=$(. /etc/default/grub 2>/dev/null; echo "${GRUB_CMDLINE_LINUX:-}")
+  extra=$(grep -o 'amd_iommu=on\|iommu=pt' /etc/default/grub.d/donkeybox.cfg 2>/dev/null | tr '\n' ' ' || true)
+  vm_entry() {   # $1 title  $2 icon  $3 vm id
+    [[ -n $kern ]] || return 0
+    printf 'menuentry "%s" {\n    icon /EFI/refind/icons/%s\n    loader %s\n    initrd %s\n    options "root=LABEL=DBXLAUNCH ro quiet %s donkeybox.vm=%s %s"\n    ostype Linux\n    graphics on\n}\n' \
+      "$1" "$2" "$kern" "$initrd" "$cmd" "$3" "$extra"
+  }
+  { cat <<CONF
+# Written by DonkeyBox (p_bootpicker). Icons only: Ubuntu (penguin), Windows, macOS.
+timeout 5
+default_selection Ubuntu
+hideui all
+showtools
+banner donkeybox-black.png
+banner_scale fillscreen
+big_icon_size 256
+resolution max
+enable_touch
+scanfor manual
+use_nvram false
+
+menuentry Ubuntu {
+    icon /EFI/refind/icons/os_linux.png
+    loader $ul
+    graphics on
+}
+CONF
+    [[ $ENABLE_WINDOWS == yes ]] && vm_entry "Windows 11" os_win.png windows
+    [[ $ENABLE_MACOS == yes ]] && vm_entry macOS os_mac.png macos
+    true; } >"$esp/refind.conf"
+  [[ -n $kern ]] || warn "No launcher kernel found: the picker shows Ubuntu only. Run donkeybox again after the Launcher OS step."
+  printf 'GRUB_TIMEOUT_STYLE=hidden\nGRUB_TIMEOUT=0\n' >/etc/default/grub.d/donkeybox-menu.cfg   # GRUB's menu stays one Esc away
+  update-grub >>"$LOG_FILE" 2>&1
+  ok "Boot picker: rEFInd, icons only ($(grep -c '^menuentry' "$esp/refind.conf") entries, 5 seconds, Ubuntu by default)"
+}
+
 # The disk passphrase was in the installer's answer file: make sure no copy of it survives anywhere.
 scrub_secrets() {
   local f
@@ -991,6 +1059,7 @@ installed_main() {
     if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
       phase launcher  "Launcher OS"  p_launcher
       phase bootmenu2 "Boot menu"    p_bootmenu
+      phase bootpicker "Boot picker" p_bootpicker
     fi
     ok "DonkeyBox already finished. Pick Windows or macOS in the boot menu, or run /opt/donkeybox/scripts/vm/run-*.sh"; exit 0
   fi
@@ -1006,7 +1075,7 @@ installed_main() {
   [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
   [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Windows VM volume + config" "Install Windows (unattended)")
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
-  [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu")
+  [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu" "Boot picker")
   FLOORS+=("Delete staging, create exchange")
   phase deps_host    "VM packages"                p_deps_host
   p_donkey_kong   # mandatory here too: the VM installs are the long part
@@ -1022,6 +1091,7 @@ installed_main() {
   if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
     phase launcher  "Launcher OS"  p_launcher
     phase bootmenu2 "Boot menu"    p_bootmenu
+    phase bootpicker "Boot picker" p_bootpicker
   fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
   banner "Done"; play "done"

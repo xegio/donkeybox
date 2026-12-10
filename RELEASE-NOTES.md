@@ -3,6 +3,13 @@
 Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop. Current version is in `VERSION`.
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
+## 0.5.0-alpha (in progress) – Icon-only boot picker
+- Power-on shows just three icons on black (rEFInd): a penguin for Ubuntu, a Windows logo and an apple. No text,
+  no tools row, 5 seconds, Ubuntu by default, touch works where the firmware allows. Windows and macOS boot the
+  launcher's kernel (copied to the EFI partition, so no extra drivers); Ubuntu goes through its own GRUB, which
+  now boots straight through (hold Esc for GRUB's old menu, which keeps the Windows/macOS entries as a fallback).
+  `BOOT_PICKER=grub` in donkeybox.conf keeps the plain GRUB menu. Runs as its own phase, also on finished installs.
+
 ## 0.4.0-alpha (2026-12-10) – All-in-one window
 - One window you never leave: Donkey Kong is the main view (MAME's own window is pulled in), a real terminal running
   DonkeyBox slides up only when it needs you to type (ERASE, passwords) and slides away again, and web pages
