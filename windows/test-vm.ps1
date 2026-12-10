@@ -126,8 +126,16 @@ if (-not $usb) { throw 'No USB stick found. Build it with donkeybox.ps1 first (a
 $usb | Format-Table Number, FriendlyName, @{n='GB';e={[int]($_.Size/1GB)}} | Out-Host
 $num = Read-Host "Disk number of the DonkeyBox stick [$($usb[0].Number)]"; if (-not $num) { $num = $usb[0].Number }
 $stick = Get-Disk -Number $num
+if ($stick.IsOffline) { $stick | Set-Disk -IsOffline $false }
 $vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'DONKEYBOX'
-if (-not $vol) { throw "Disk $num has no DONKEYBOX volume. Is it the stick donkeybox.ps1 built?" }
+if (-not $vol) {   # an earlier run dismounted it: Windows can't read the label until it has a drive letter again
+    $ErrorActionPreference = 'Continue'
+    Get-Partition -DiskNumber $num | Where-Object { $_.Type -ne 'Reserved' -and (-not $_.DriveLetter -or $_.DriveLetter -eq [char]0) } |
+        ForEach-Object { $_ | Add-PartitionAccessPath -AssignDriveLetter 2>$null }
+    $ErrorActionPreference = 'Stop'; Start-Sleep 2
+    $vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'DONKEYBOX'
+}
+if (-not $vol) { throw "Disk $num has no DONKEYBOX volume. Unplug the stick, plug it back in, and run this again." }
 if (-not $vol.DriveLetter) {   # dismounted by an earlier run: mount it again to write the test settings
     Get-Partition -DiskNumber $num | Where-Object { ($_ | Get-Volume).FileSystemLabel -eq 'DONKEYBOX' } | Add-PartitionAccessPath -AssignDriveLetter
     $vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'DONKEYBOX'
