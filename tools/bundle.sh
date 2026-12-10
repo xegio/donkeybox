@@ -5,12 +5,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 git ls-files -z | grep -zv '^dist/' | xargs -0 zip -q -X "$tmp/kit.zip"
-b64=$(base64 -w0 "$tmp/kit.zip")
+base64 -w0 "$tmp/kit.zip" >"$tmp/kit.b64"   # a file, not an argument: the kit outgrew the argument limit
 mkdir -p dist
-python3 -I - "$b64" <<'PY'
+python3 -I - "$tmp/kit.b64" <<'PY'
 import sys
+b64 = open(sys.argv[1]).read().strip()
 s = open('windows/donkeybox.ps1', encoding='utf-8').read()
 assert s.count("'@@DONKEYBOX_KIT@@'") == 1
-open('dist/donkeybox.ps1', 'w', encoding='ascii', newline='\r\n').write(s.replace("'@@DONKEYBOX_KIT@@'", "'" + sys.argv[1] + "'"))
+open('dist/donkeybox.ps1', 'w', encoding='ascii', newline='\r\n').write(s.replace("'@@DONKEYBOX_KIT@@'", "'" + b64 + "'"))
 PY
 echo "dist/donkeybox.ps1 $(stat -c %s dist/donkeybox.ps1) bytes, kit $(stat -c %s "$tmp/kit.zip") bytes"
