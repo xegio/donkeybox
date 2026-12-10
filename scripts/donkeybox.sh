@@ -957,7 +957,7 @@ p_bootmenu() {
 }
 
 # No "Welcome to Ubuntu" window and no Software Updater pop-up over Donkey Kong (now and on later logins).
-# Icon-only boot picker (rEFInd): a penguin, an apple and a Windows logo on black, nothing else.
+# Icon-only boot picker (rEFInd): the Ubuntu logo, an apple and a Windows logo on black, nothing else.
 # GRUB stays installed underneath and boots Ubuntu straight through (hold Esc at power-on for its menu).
 p_bootpicker() {
   if [[ ${BOOT_PICKER:-refind} != refind ]]; then ok "Boot picker: GRUB's menu (BOOT_PICKER=${BOOT_PICKER})"; return 0; fi
@@ -997,7 +997,7 @@ PY
       "$1" "$2" "$kern" "$initrd" "$cmd" "$3" "$extra"
   }
   { cat <<CONF
-# Written by DonkeyBox (p_bootpicker). Icons only: Ubuntu (penguin), Windows, macOS.
+# Written by DonkeyBox (p_bootpicker). Icons only: Ubuntu, Windows, macOS.
 timeout 5
 default_selection Ubuntu
 hideui all
@@ -1011,7 +1011,7 @@ scanfor manual
 use_nvram false
 
 menuentry Ubuntu {
-    icon /EFI/refind/icons/os_linux.png
+    icon /EFI/refind/icons/os_ubuntu.png
     loader $ul
     graphics on
 }

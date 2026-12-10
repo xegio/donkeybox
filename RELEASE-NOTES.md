@@ -4,7 +4,7 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
-- Power-on shows just three icons on black (rEFInd): a penguin for Ubuntu, a Windows logo and an apple. No text,
+- Power-on shows just three icons on black (rEFInd): the Ubuntu logo, a Windows logo and an apple. No text,
   no tools row, 5 seconds, Ubuntu by default, touch works where the firmware allows. Windows and macOS boot the
   launcher's kernel (copied to the EFI partition, so no extra drivers); Ubuntu goes through its own GRUB, which
   now boots straight through (hold Esc for GRUB's old menu, which keeps the Windows/macOS entries as a fallback).
