@@ -21,10 +21,12 @@
 # %LOCALAPPDATA%\DonkeyBox\test\test-password.txt). DonkeyBox then answers its own questions with it, and the VM
 # is reachable over SSH on this PC with the key in %LOCALAPPDATA%\DonkeyBox\test\ssh (no password):  ssh -p 2222 ubuntu@localhost (live)  or  ssh -p 2222 beast@localhost (installed).
 # Big downloads (Ubuntu/Windows ISOs, macOS recovery) are kept on a 64 GB cache disk that survives -Remove.
+# Video of the whole run (only the VM's screen, through every reboot):  ... test-vm.ps1 -Record
+#   -> screens\run-<time>.webm; speed it up with tools/timelapse.sh
 # Snapshots per milestone:  ... test-vm.ps1 -Snap after-live   /   -Restore after-live   /   -Snaps
 #
 # STATUS: 0.3.0-alpha, drives the hands-off practice runs (three so far, 2026-12-10).
-param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps)
+param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record)
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'
 $Name  = 'donkeybox-test'
@@ -205,6 +207,15 @@ VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --
     --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `
     --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
+# No VirtualBox splash: nothing of VirtualBox shows in screenshots or the recording.
+VBM modifyvm $Name --bios-logo-fade-in off --bios-logo-fade-out off --bios-logo-display-time 0
+if ($Record) {
+    $screens = Join-Path (Split-Path $Dir) 'screens'; New-Item -ItemType Directory -Force -Path $screens | Out-Null
+    $video = Join-Path $screens ("run-{0}.webm" -f (Get-Date -Format yyyyMMdd-HHmm))
+    VBM modifyvm $Name --recording on --recording-screens 0 --recording-file $video `
+        --recording-video-res 1920x1080 --recording-video-fps 15 --recording-video-rate 2048
+    Say "Recording the VM's screen to $video (stops when the VM powers off)." Green
+}
 $ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
 Drop-Medium $ssd
 VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
