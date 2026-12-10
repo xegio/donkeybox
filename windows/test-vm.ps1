@@ -273,6 +273,21 @@ VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
 # No VirtualBox splash: nothing of VirtualBox shows in screenshots or the recording.
 VBM modifyvm $Name --bios-logo-fade-in off --bios-logo-fade-out off --bios-logo-display-time 0
+# Ubuntu's boot splash still shows the firmware's logo (BGRT): make that logo plain black.
+# VirtualBox wants an uncompressed 256-colour BMP, at most 640x480.
+$logo = Join-Path $Dir 'black-logo.bmp'
+if (-not (Test-Path $logo)) {
+    $w = 640; $h = 480; $pal = 256 * 4; $off = 14 + 40 + $pal; $size = $off + $w * $h
+    $b = New-Object byte[] $size
+    $b[0] = 0x42; $b[1] = 0x4D
+    [BitConverter]::GetBytes([int]$size).CopyTo($b, 2); [BitConverter]::GetBytes([int]$off).CopyTo($b, 10)
+    [BitConverter]::GetBytes([int]40).CopyTo($b, 14); [BitConverter]::GetBytes([int]$w).CopyTo($b, 18)
+    [BitConverter]::GetBytes([int]$h).CopyTo($b, 22); [BitConverter]::GetBytes([int16]1).CopyTo($b, 26)
+    [BitConverter]::GetBytes([int16]8).CopyTo($b, 28); [BitConverter]::GetBytes([int]($w * $h)).CopyTo($b, 34)
+    [BitConverter]::GetBytes([int]256).CopyTo($b, 46)   # palette all zeros = black, pixels all index 0
+    [IO.File]::WriteAllBytes($logo, $b)
+}
+VBM modifyvm $Name --bios-logo-image-path $logo
 if ($Record) {
     $screens = Join-Path (Split-Path $Dir) 'screens'; New-Item -ItemType Directory -Force -Path $screens | Out-Null
     $video = Join-Path $screens ("run-{0}.webm" -f (Get-Date -Format yyyyMMdd-HHmm))
