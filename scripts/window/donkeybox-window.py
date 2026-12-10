@@ -56,8 +56,10 @@ def read(name):
 class DonkeyBoxWindow(Gtk.Window):
     def __init__(self, argv):
         super().__init__(title="DonkeyBox")
-        self.set_default_size(1400, 900)
-        self.maximize()
+        # Fill the screen without "maximize": GNOME ignores keep-above for maximized windows.
+        geo = self.workarea()
+        self.set_default_size(geo.width, geo.height)
+        self.move(geo.x, geo.y)
         self.connect("delete-event", self.on_close)
         self.connect("key-press-event", self.on_key)
         os.makedirs(UI, exist_ok=True)
@@ -199,9 +201,21 @@ class DonkeyBoxWindow(Gtk.Window):
             a = self.socket.get_allocation()
             self.xdo("windowsize", str(self.game_xid), str(max(a.width, 64)), str(max(a.height, 64)))
 
+    def workarea(self):
+        d = Gdk.Display.get_default()
+        mon = d.get_primary_monitor() or d.get_monitor(0)
+        return mon.get_workarea()
+
     def focus_game(self):
+        # Our own window has to hold the focus first (e.g. coming back from the web page), then hand it to the game.
         if self.game_xid:
-            self.xdo("windowfocus", str(self.game_xid))
+            self.take_keyboard()
+            GLib.timeout_add(150, self.focus_game_now)
+
+    def focus_game_now(self):
+        if self.game_xid and self.stack.get_visible_child_name() == "game":
+            self.xdo("windowfocus", "--sync", str(self.game_xid))
+        return False
 
     def on_game_gone(self, *_):
         self.game_xid = None

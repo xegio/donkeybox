@@ -91,9 +91,12 @@ function db.startplugin()
     local why = pause_why
     if st.status:find("WAITING FOR YOU", 1, true) then why = why or "ANSWER IN THE TERMINAL" end
     local waiting = why ~= nil
-    if waiting and not m.paused then m:pause(); paused_by_us = true
+    -- MAME 0.264 has emu.pause()/emu.unpause(); machine:pause() doesn't exist there.
+    if waiting and not m.paused then
+      if emu.pause then emu.pause() else m:pause() end
+      paused_by_us = true
     elseif not waiting and paused_by_us then
-      if m.paused then m:resume() end
+      if m.paused then if emu.unpause then emu.unpause() else m:resume() end end
       paused_by_us = false
     end
     if waiting then

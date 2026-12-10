@@ -18,6 +18,12 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   while you play, the window stays on top of installer/welcome/update pop-ups (F4 toggles), no Welcome or
   Software Updater windows in installed Ubuntu, subiquity auto-confirm no longer mistakes WAITING for done and
   checks only disks the plan actually writes, Launcher OS build no longer stops on a busy /proc at unmount.
+- Second window test (2026-12-10, ran hands-off to the boot menu): Donkey Kong now really pauses (MAME 0.264 has
+  emu.pause, not machine:pause), installed Ubuntu logs in on X11 while DonkeyBox works (Wayland returns after
+  cleanup) so the game and F-keys get the keyboard, the window fills the screen without "maximize" so stay-on-top
+  holds, Welcome/Software Updater are switched off before the first login, F1 hands the keyboard back to the game.
+  Security: the installer's answer file (disk passphrase) is shredded before the installer reboots, installer
+  logs that could hold it are scrubbed, and the staging partition is discarded before it's deleted.
 
 ## 0.3.0-alpha (2026-12-10) – Boot manager, hands-off runs
 - First practice run (VirtualBox on the laptop, 2026-12-09) got through the stick, partitioning, downloads,

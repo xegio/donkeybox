@@ -510,7 +510,9 @@ ${TEST_YAML}
     - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
     - cp /target/opt/donkeybox/scripts/donkeybox-autostart.desktop /target/etc/xdg/autostart/donkeybox.desktop
     - sed -i 's/^Prompt=.*/Prompt=never/' /target/etc/update-manager/release-upgrades
-${TEST_LATE}    - touch $STATE_DIR/ubuntu-installed
+${TEST_LATE}    - bash /target/opt/donkeybox/scripts/late-install.sh /target $user
+    - shred -u $ai/autoinstall.yaml /autoinstall.yaml || true
+    - touch $STATE_DIR/ubuntu-installed
 EOF
   unset q pass
   chmod 600 "$ai/autoinstall.yaml"
@@ -839,6 +841,9 @@ p_cleanup() {
       fuser -km "$STAGING" 2>/dev/null || true; sleep 1
       umount "$STAGING" || die "Staging is still busy (see fuser output in $LOG_FILE). Close what uses $STAGING and run donkeybox again."
     fi
+    # Deleting the partition leaves its data readable: discard it (the SSD forgets it) before it goes.
+    blkdiscard -f "$(bylabel donkeybox-staging)" >>"$LOG_FILE" 2>&1 \
+      || dd if=/dev/zero of="$(bylabel donkeybox-staging)" bs=1M count=64 status=none 2>>"$LOG_FILE" || true
     # Ubuntu runs from this disk, so the kernel can't reread the whole table: change it, then tell the kernel per partition.
     sfdisk --no-reread --force --delete "$disk" "$P_STAGING" >>"$LOG_FILE" 2>&1
     partx -d --nr "$P_STAGING" "$disk" 2>>"$LOG_FILE" || true
@@ -861,6 +866,8 @@ p_cleanup() {
   mountpoint -q /srv/exchange || mount /srv/exchange
   grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
   rm -f /etc/xdg/autostart/donkeybox.desktop
+  # Back to Ubuntu's normal Wayland desktop from the next login.
+  [[ -f /etc/gdm3/custom.conf ]] && sed -i '/^# DonkeyBox: X11 while installing/{N;d}' /etc/gdm3/custom.conf
   ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
 }
 
@@ -940,6 +947,17 @@ p_bootmenu() {
 }
 
 # No "Welcome to Ubuntu" window and no Software Updater pop-up over Donkey Kong (now and on later logins).
+# The disk passphrase was in the installer's answer file: make sure no copy of it survives anywhere.
+scrub_secrets() {
+  local f
+  for f in /var/log/installer/autoinstall-user-data /var/log/installer/curtin-install/*partitioning*.conf \
+           /var/log/installer/curtin-install.log /var/log/installer/subiquity-curtin-install.conf \
+           ${STAGING:+$STAGING/autoinstall/autoinstall.yaml}; do
+    [[ -f $f ]] && grep -qE "dm_crypt|key:|autoinstall" "$f" 2>/dev/null && shred -u "$f"
+  done
+  rmdir "${STAGING:-/nonexistent}/autoinstall" 2>/dev/null || true
+}
+
 quiet_desktop() {
   local u h; u=$(getent passwd 1000 | cut -d: -f1); h=$(getent passwd 1000 | cut -d: -f6)
   [[ -n $u && -d $h ]] || return 0
@@ -948,7 +966,7 @@ quiet_desktop() {
   printf '[Desktop Entry]\nType=Application\nName=Software Updater\nExec=update-notifier\nHidden=true\n' \
     >"$h/.config/autostart/update-notifier.desktop"
   chown "$u:" "$h/.config/gnome-initial-setup-done" "$h/.config/autostart/update-notifier.desktop"
-  pkill -u "$u" -x gnome-initial-setup 2>/dev/null || true
+  pkill -u "$u" -f gnome-initial-setup 2>/dev/null || true   # -x matches only 15 characters of a name
   pkill -u "$u" -x update-notifier 2>/dev/null || true
   pkill -u "$u" -f update-manager 2>/dev/null || true
 }
@@ -972,6 +990,7 @@ installed_main() {
     banner "Done"; play "done"; exit 0
   fi
   mount_staging
+  scrub_secrets
   dash_start "$STAGING/dash" 8080
   FLOORS=("VM packages")
   [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
