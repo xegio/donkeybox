@@ -3,16 +3,7 @@
 Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop. Current version is in `VERSION`.
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
-## 0.2.0-alpha (2026-12-08) – DonkeyBox
-- Renamed from Genesis to **DonkeyBox** (repo: `xegio/donkeybox`). Files, stick folder (`/cdrom/donkeybox`),
-  partition labels (`donkeybox-*`), install paths (`/opt/donkeybox`, `/etc/donkeybox`, `/var/lib/donkeybox`) and one-liner URLs follow.
-- Arcade cabinet: MAME opens straight into Donkey Kong with a DonkeyBox artwork view (girder frame) and a Lua plugin
-  that draws the install progress in a side panel. `CABINET_PANEL=no` (or Tab > Video Options > Game Only) hides it.
-  Prompts flag "waiting for you in the terminal" on the panel and the phone dashboard.
-- Windows stage now starts Donkey Kong first: downloads the latest 64-bit MAME for Windows, checks the ROM
-  (`-verifyroms`), opens the cabinet with the side panel, then downloads Ubuntu and writes the stick.
-- Fixed: the Windows script called helper functions (Say, Human, Get-Download, Copy-Metered) that weren't defined.
-  They're back, with resumable downloads and live meters (percent, sizes, rate, ETA) in the terminal and the panel.
+## 0.3.0-alpha (2026-12-10) – Boot manager, hands-off runs
 - First practice run (VirtualBox on the laptop, 2026-12-09) got through the stick, partitioning, downloads,
   Windows ISO build, Ubuntu install and AI stack, into the Windows VM install. Fixes from it: no BOM in the ps1,
   PS 5.1 stderr handling, removable stick handling, live session without curl/git, MAME via /usr/games,
@@ -78,8 +69,19 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   macOS entries unlocked by TPM and ran full screen from the launcher. Launcher fixes from it: HWE kernel plus
   noble-updates/security, writable tmpfs for logind on the read-only root, software rendering only when nested in
   another VM, power-off can't hang. Also: no "Welcome to Ubuntu" window, closing Donkey Kong no longer logs a FAIL.
-- Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
+- Still untested on real hardware, and the real Windows/macOS installs are untested in the hands-off runs.
 
+
+## 0.2.0-alpha (2026-12-08) – DonkeyBox
+- Renamed from Genesis to **DonkeyBox** (repo: `xegio/donkeybox`). Files, stick folder (`/cdrom/donkeybox`),
+  partition labels (`donkeybox-*`), install paths (`/opt/donkeybox`, `/etc/donkeybox`, `/var/lib/donkeybox`) and one-liner URLs follow.
+- Arcade cabinet: MAME opens straight into Donkey Kong with a DonkeyBox artwork view (girder frame) and a Lua plugin
+  that draws the install progress in a side panel. `CABINET_PANEL=no` (or Tab > Video Options > Game Only) hides it.
+  Prompts flag "waiting for you in the terminal" on the panel and the phone dashboard.
+- Windows stage now starts Donkey Kong first: downloads the latest 64-bit MAME for Windows, checks the ROM
+  (`-verifyroms`), opens the cabinet with the side panel, then downloads Ubuntu and writes the stick.
+- Fixed: the Windows script called helper functions (Say, Human, Get-Download, Copy-Metered) that weren't defined.
+  They're back, with resumable downloads and live meters (percent, sizes, rate, ETA) in the terminal and the panel.
 ## 0.1.0-alpha (2026-12-08)
 - Repo created (private). Plan agreed: Windows Stage 0 only builds the stick and reboots; Ubuntu live session does everything else.
 - Staging is a temporary partition, deleted at the end and replaced by the exFAT exchange partition.

@@ -23,7 +23,7 @@
 # Big downloads (Ubuntu/Windows ISOs, macOS recovery) are kept on a 64 GB cache disk that survives -Remove.
 # Snapshots per milestone:  ... test-vm.ps1 -Snap after-live   /   -Restore after-live   /   -Snaps
 #
-# STATUS: 0.2.0-alpha, used for the first practice run; hands-off mode untested.
+# STATUS: 0.3.0-alpha, drives the hands-off practice runs (three so far, 2026-12-10).
 param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps)
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'
