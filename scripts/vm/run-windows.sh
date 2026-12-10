@@ -15,11 +15,13 @@ swtpm socket --tpm2 --tpmstate dir="$STATE/tpm" \
   --ctrl type=unixio,path="$STATE/swtpm.sock" --daemon --terminate
 for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
 
+# Nested inside VirtualBox (practice runs): VirtualBox crashes on INVPCID from an inner guest, so hide it.
+NESTED_CPU=""; [[ $(systemd-detect-virt 2>/dev/null) == oracle ]] && NESTED_CPU=",-invpcid"
 args=(
   -name windows,process=donkeybox-windows
   -machine q35,accel=kvm,smm=on
   -global driver=cfi.pflash01,property=secure,value=on
-  -cpu "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies"
+  -cpu "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies$NESTED_CPU"
   -smp "$VCPUS" -m "$MEM"
   -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF_CODE"
   -drive "if=pflash,format=raw,unit=1,file=$STATE/OVMF_VARS.fd"
@@ -40,6 +42,7 @@ args=(
 # Normal runs get the network.
 if [[ ${1:-} == --fake ]]; then   # test run: stand-in guest (see fake_guest in donkeybox.sh)
   F=/var/lib/donkeybox/fake
+  args=("${args[@]/,bootindex=0/}")   # -kernel already takes the first boot slot
   args+=(-nic none -kernel "$F/vmlinuz" -initrd "$F/initrd.gz" -append "console=tty0 quiet dbx_name=Windows")
 elif [[ ${1:-} == --install ]]; then
   args+=(-nic none
