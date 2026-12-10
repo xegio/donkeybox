@@ -247,8 +247,10 @@ if (($stick.IsRemovable -or $stick.BusType -eq 'USB') -and $stickLetters.Count -
     Stop-StickHold
     $ready = Join-Path $Dir 'hold-stick.ready'; Remove-Item $ready -Force -ErrorAction SilentlyContinue
     [IO.File]::WriteAllText($HoldScript, $HoldCode, (New-Object Text.ASCIIEncoding))
-    Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HoldScript,
-        '-VBox', $VBox, '-Name', $Name, '-Ready', $ready, '-Letters', ($stickLetters -join ','))
+    # PS 5.1 joins -ArgumentList with plain spaces: quote every path ("C:\Program Files\..." would arrive as "C:\Program").
+    function Q([string]$v) { '"' + $v + '"' }
+    Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Q $HoldScript),
+        '-VBox', (Q $VBox), '-Name', (Q $Name), '-Ready', (Q $ready), '-Letters', ($stickLetters -join ','))
     $t = 0; while (-not (Test-Path $ready) -and $t -lt 60) { Start-Sleep 1; $t++ }
     $msg = if (Test-Path $ready) { Get-Content $ready -Raw } else { 'no answer' }
     if ($msg -notmatch '^ok') { throw "Couldn't take the stick away from Windows: $msg (close Explorer windows on the stick and try again)" }
