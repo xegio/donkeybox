@@ -1,0 +1,19 @@
+[Unit]
+Description=DonkeyBox launcher (unlock and run the picked VM)
+After=systemd-user-sessions.service systemd-networkd.service plymouth-quit-wait.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/donkeybox-launch
+User=root
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

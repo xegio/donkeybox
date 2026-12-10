@@ -203,7 +203,7 @@ if (Test-Path $vmDir) { $old = "$vmDir.old-$(Get-Date -Format yyyyMMdd-HHmmss)";
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
     --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `
-    --usb-xhci on --mouse usbtablet --clipboard-mode bidirectional `
+    --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
 $ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
 Drop-Medium $ssd

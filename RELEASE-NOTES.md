@@ -68,6 +68,11 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   until the sealed no-login launcher. An already finished DonkeyBox adds the menu on its next run.
 - Ubuntu install: DonkeyBox places the answer file where the installer looks and restarts the installer, aiming
   for no clicks (to be confirmed).
+- Launcher OS (Beast: "literally like a boot manager"): the Windows 11 and macOS boot entries now boot their own
+  partition (launcher A), a stripped-down read-only Ubuntu with no desktop and no login. It unlocks that VM's volume
+  by TPM (enrolled from Ubuntu; recovery passphrase if there's no TPM), shows only the VM full screen (cage), and
+  powers off when the VM shuts down. Ubuntu is never unlocked on that path. Replaces the stopgap that ran the VM on
+  top of Ubuntu's desktop. test-vm.ps1 gives the practice VM a TPM 2.0.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)

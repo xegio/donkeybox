@@ -824,46 +824,71 @@ p_cleanup() {
   ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
 }
 
+p_launcher() {
+  # The boot manager's Windows and macOS entries boot this: a stripped-down Ubuntu on its own partition
+  # (launcher A) with no desktop and no login. It unlocks that VM's volume, runs the VM full screen and powers off.
+  # It holds no keys: the VM volumes unlock by TPM (enrolled below) or their recovery passphrase.
+  local part r=/mnt/donkeybox-launcher v
+  part=$(bylabel donkeybox-launcher-a); [[ -e $part ]] || die "No launcher partition (donkeybox-launcher-a)."
+  command -v mmdebstrap >/dev/null || run_apt "Install mmdebstrap" install -y mmdebstrap
+  mountpoint -q "$r" && umount -R "$r"
+  mkfs.ext4 -q -F -L DBXLAUNCH "$part"; mkdir -p "$r"; mount "$part" "$r"
+  local pkgs="linux-image-generic,linux-firmware,initramfs-tools,systemd-sysv,systemd-cryptsetup,systemd-resolved,udev,kmod"
+  pkgs+=",cryptsetup,lvm2,qemu-system-x86,qemu-system-gui,ovmf,swtpm,swtpm-tools,cage,dbus,libpam-systemd,tpm2-tools,fonts-dejavu-core"
+  run_metered "Launcher OS (stripped-down Ubuntu)" $((2600 * 1024**2)) "du -sb $r | cut -f1" -- \
+    mmdebstrap --variant=apt --components=main,restricted,universe --include="$pkgs" \
+      --customize-hook='chroot "$1" systemctl enable systemd-networkd systemd-resolved' \
+      --customize-hook='cd "$1/boot" && ln -sf "$(ls vmlinuz-* | sort -V | tail -1)" vmlinuz && ln -sf "$(ls initrd.img-* | sort -V | tail -1)" initrd.img' \
+      noble "$r" http://archive.ubuntu.com/ubuntu
+  cat >"$r/etc/fstab" <<'FSTAB'
+LABEL=DBXLAUNCH / ext4 ro,noatime 0 1
+tmpfs /tmp tmpfs nosuid,nodev 0 0
+FSTAB
+  echo donkeybox-launcher >"$r/etc/hostname"; : >"$r/etc/machine-id"
+  mkdir -p "$r/etc/systemd/journald.conf.d" "$r/etc/systemd/network" "$r/var/lib/donkeybox/win" "$r/var/lib/donkeybox/mac" "$r/etc/donkeybox"
+  printf '[Journal]\nStorage=volatile\n' >"$r/etc/systemd/journald.conf.d/volatile.conf"
+  printf '[Match]\nType=ether\n\n[Network]\nDHCP=yes\n' >"$r/etc/systemd/network/20-wired.network"
+  echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >"$r/etc/modprobe.d/donkeybox-kvm.conf"
+  mkdir -p "$r/opt/donkeybox/scripts"; cp -r "$REPO/scripts/vm" "$r/opt/donkeybox/scripts/"
+  install -m 755 "$REPO/scripts/launcher/donkeybox-launch" "$r/usr/local/sbin/donkeybox-launch"
+  install -m 644 "$REPO/scripts/launcher/donkeybox-launch.service" "$r/etc/systemd/system/"
+  chroot "$r" systemctl enable donkeybox-launch.service >>"$LOG_FILE" 2>&1
+  chroot "$r" systemctl set-default multi-user.target >>"$LOG_FILE" 2>&1
+  if fake; then echo FAKE=1 >"$r/etc/donkeybox/launcher.conf"; cp -r "$VM_DIR/fake" "$r/var/lib/donkeybox/"; fi
+  local used; used=$(du -sb "$r" | cut -f1); umount "$r"
+  ok "Launcher OS on $(basename "$part"): $(human "$used"), read-only, no desktop, no login"
+  # TPM unlock for each VM volume, so the launcher never needs a key on disk (else it asks the recovery passphrase).
+  if [[ -e /dev/tpmrm0 ]]; then
+    for v in win mac; do
+      [[ -e $(bylabel "donkeybox-$v") && -f $KEYS/$v.key ]] || continue
+      systemd-cryptenroll --wipe-slot=tpm2 --unlock-key-file="$KEYS/$v.key" --tpm2-device=auto --tpm2-pcrs=7 \
+        "$(bylabel "donkeybox-$v")" >>"$LOG_FILE" 2>&1 && ok "$v volume unlocks by TPM in the launcher" ||
+        warn "TPM enrolment for the $v volume failed: the launcher will ask for its recovery passphrase."
+    done
+  else
+    warn "No TPM: the launcher asks for the VM volume's recovery passphrase each time."
+  fi
+}
+
 p_bootmenu() {
-  # Boot menu: Ubuntu, Windows, macOS. The Windows/macOS entries boot this same Ubuntu with donkeybox.boot=...;
-  # after login bootvm.sh runs that VM full screen and powers off when it shuts down. (The sealed no-login
-  # launcher from the spec replaces this later.)
-  local bootuuid root e id name on f=/etc/grub.d/42_donkeybox
-  bootuuid=$(findmnt -no UUID /boot)
-  root=$(grep -o 'root=[^ ]*' /proc/cmdline | head -1)
-  # Expanded when update-grub runs, from the same GRUB_CMDLINE_* settings as the Ubuntu entry (iommu=pt etc.).
+  # Boot manager: Ubuntu, Windows 11, macOS. Windows/macOS boot the launcher partition, not Ubuntu.
+  local e id name on f=/etc/grub.d/42_donkeybox
   { echo '#!/bin/sh'
     for e in "windows:Windows 11:${ENABLE_WINDOWS}" "macos:macOS:${ENABLE_MACOS}"; do
       IFS=: read -r id name on <<<"$e"; [[ $on == yes ]] || continue
       echo "cat <<MENU"
-      echo "menuentry '$name (DonkeyBox)' --class $id {"
-      echo "  search --no-floppy --fs-uuid --set=root $bootuuid"
-      echo "  linux /vmlinuz $root ro \${GRUB_CMDLINE_LINUX} \${GRUB_CMDLINE_LINUX_DEFAULT} donkeybox.boot=$id"
-      echo "  initrd /initrd.img"
+      echo "menuentry '$name' --class $id {"
+      echo "  search --no-floppy --label --set=root DBXLAUNCH"
+      echo "  linux /boot/vmlinuz root=LABEL=DBXLAUNCH ro quiet \${GRUB_CMDLINE_LINUX} donkeybox.vm=$id $(grep -o 'amd_iommu=on\|iommu=pt' /etc/default/grub.d/donkeybox.cfg 2>/dev/null | tr '\n' ' ')"
+      echo "  initrd /boot/initrd.img"
       echo "}"
       echo "MENU"
     done; } >"$f"
   chmod 755 "$f"
   printf 'GRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\n' >/etc/default/grub.d/donkeybox-menu.cfg
+  # The earlier stopgap (VM full screen on top of Ubuntu's desktop) is gone.
+  rm -f /etc/sudoers.d/donkeybox-vms /etc/xdg/autostart/donkeybox-bootvm.desktop
   update-grub >>"$LOG_FILE" 2>&1
-  cat >/etc/sudoers.d/donkeybox-vms <<'SUDO'
-Defaults!/opt/donkeybox/scripts/vm/run-windows.sh,/opt/donkeybox/scripts/vm/run-macos.sh env_keep += "DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_RUNTIME_DIR"
-%sudo ALL=(root) NOPASSWD: /opt/donkeybox/scripts/vm/run-windows.sh, /opt/donkeybox/scripts/vm/run-macos.sh
-SUDO
-  chmod 440 /etc/sudoers.d/donkeybox-vms; visudo -cf /etc/sudoers.d/donkeybox-vms >>"$LOG_FILE"
-  cat >/etc/xdg/autostart/donkeybox-bootvm.desktop <<'DESK'
-[Desktop Entry]
-Type=Application
-Name=DonkeyBox boot menu VM
-Exec=/opt/donkeybox/scripts/vm/bootvm.sh
-X-GNOME-Autostart-enabled=true
-NoDisplay=true
-DESK
-  # No first-login "Welcome to Ubuntu" window on top of a VM picked from the menu.
-  local u h; u=$(getent passwd 1000 | cut -d: -f1); h=$(getent passwd 1000 | cut -d: -f6)
-  if [[ -n $u && -d $h ]]; then
-    install -d -o "$u" -g "$u" "$h/.config"; echo yes >"$h/.config/gnome-initial-setup-done"; chown "$u:" "$h/.config/gnome-initial-setup-done"
-  fi
   ok "Boot menu: Ubuntu$([[ $ENABLE_WINDOWS == yes ]] && echo ', Windows 11')$([[ $ENABLE_MACOS == yes ]] && echo ', macOS') (5 seconds to pick at power-on)"
 }
 
@@ -873,7 +898,10 @@ installed_main() {
   if [[ -e $(bylabel donkeybox-exchange) ]]; then
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
     # Finished before the boot menu existed: add it now.
-    [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && phase bootmenu "Boot menu" p_bootmenu
+    if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
+      phase launcher  "Launcher OS"  p_launcher
+      phase bootmenu2 "Boot menu"    p_bootmenu
+    fi
     ok "DonkeyBox already finished. Pick Windows or macOS in the boot menu, or run /opt/donkeybox/scripts/vm/run-*.sh"; exit 0
   fi
   if [[ ! -e $(bylabel donkeybox-staging) && -f /var/lib/donkeybox/state ]]; then   # stopped halfway through cleanup
@@ -887,7 +915,7 @@ installed_main() {
   [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
   [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Windows VM volume + config" "Install Windows (unattended)")
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
-  [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Boot menu")
+  [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu")
   FLOORS+=("Delete staging, create exchange")
   phase deps_host    "VM packages"                p_deps_host
   p_donkey_kong   # mandatory here too: the VM installs are the long part
@@ -900,7 +928,10 @@ installed_main() {
     phase mac_prep     "macOS VM volume + config"   p_mac_prep
     phase mac_install  "Install macOS"              p_mac_install
   fi
-  [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && phase bootmenu "Boot menu" p_bootmenu
+  if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
+    phase launcher  "Launcher OS"  p_launcher
+    phase bootmenu2 "Boot menu"    p_bootmenu
+  fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
   banner "Done"; play "done"
   ok "DonkeyBox finished. Windows: /opt/donkeybox/scripts/vm/run-windows.sh  macOS: /opt/donkeybox/scripts/vm/run-macos.sh"
