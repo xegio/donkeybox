@@ -41,6 +41,7 @@ Usage: donkeybox [options]          (from the web: wget -qO- .../live | bash -s 
   -d, --debug       trace every command to /var/log/donkeybox.trace
   -f, --fresh       start over (wipes the SSD again; you'll type ERASE)
   -l, --log URL     also send logs to a Grafana Loki server, e.g. -l http://pi.local:3100
+  -n, --no-window   stay in this terminal (no all-in-one window with Donkey Kong, terminal and web pages)
   -h, --help        this help
 
 Options are remembered for the rest of the run, across reboots. Settings: donkeybox.conf
@@ -57,6 +58,7 @@ for ((_i = 0; _i < ${#_args[@]}; _i++)); do
     -f|--fresh) FRESH=yes ;;
     -l|--log) _i=$((_i + 1)); LOG_SINK=${_args[$_i]:-}; [[ $LOG_SINK == http* ]] || { echo "--log needs a URL like http://host:3100" >&2; exit 2; }
               CLI_CONF+="LOG_SINK=$LOG_SINK"$'\n' ;;
+    -n|--no-window) WINDOW=no ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'Unknown option: %s\n\n' "${_args[$_i]}" >&2; usage >&2; exit 2 ;;
   esac
@@ -167,6 +169,36 @@ phase() { # phase NAME "Title" function
   LOG_PHASE=$1; export LOG_PHASE; banner "$2"; ((${#FLOORS[@]})) && elevator "$idx" "${FLOORS[@]}"
   _ship PHASE "start: $2"; "$3"; mark "$1"; _ship PHASE "done: $2"
 }
+# Web pages: inside the all-in-one window they swap in there (the game pauses); otherwise Firefox opens.
+open_page() {
+  if [[ -n ${DONKEYBOX_UI_DIR:-} && -f $DONKEYBOX_UI_DIR/active ]]; then echo "$1" >"$DONKEYBOX_UI_DIR/web"
+  else as_user firefox "$1" >>"$LOG_FILE" 2>&1 & fi
+}
+close_page() { [[ -n ${DONKEYBOX_UI_DIR:-} ]] && rm -f "$DONKEYBOX_UI_DIR/web"; return 0; }
+
+# The all-in-one window: Donkey Kong, a real terminal running DonkeyBox, and web pages, in one window.
+# Opens on a desktop unless WINDOW=no / --no-window; DonkeyBox then carries on inside it (this terminal can close).
+launch_window() {
+  [[ ${WINDOW:-yes} == yes && -z ${DONKEYBOX_WINDOW:-} && -t 0 ]] || return 1
+  local uid ui=/tmp/donkeybox-ui need=() pid
+  uid=$(id -u "$LIVE_USER" 2>/dev/null) || return 1
+  [[ -S /run/user/$uid/bus ]] || return 1   # nobody logged in to a desktop
+  /usr/bin/python3 -c 'import gi; gi.require_version("Vte", "2.91"); gi.require_version("WebKit2", "4.1")' 2>/dev/null ||
+    need+=(python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1)
+  command -v xdotool >/dev/null || need+=(xdotool)
+  if ((${#need[@]})); then
+    info "Getting the parts for DonkeyBox's window (${need[*]})"
+    apt-get update -qq >>"$LOG_FILE" 2>&1 || true
+    run_apt "Window parts" install -y "${need[@]}" || { warn "No all-in-one window (packages missing): carrying on here."; return 1; }
+  fi
+  rm -rf "$ui"; install -d -o "$LIVE_USER" -m 755 "$ui"
+  as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
+    sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@" >>/tmp/donkeybox-window.log 2>&1 &
+  pid=$!; disown
+  sleep 3; kill -0 "$pid" 2>/dev/null || { warn "The window didn't start (see /tmp/donkeybox-window.log): carrying on here."; return 1; }
+  ok "DonkeyBox carries on in its own window: Donkey Kong, the terminal and web pages in one. You can close this one."
+}
+
 as_user() { # run a GUI program as the desktop user
   local uid wl=(); uid=$(id -u "$LIVE_USER")
   # Wayland only if the desktop really runs it (VMs without 3D often get an X11 session).
@@ -298,7 +330,9 @@ p_donkey_kong() {
     "$mame" -verifyroms dkong -rompath "$ROMS" 2>&1 | tail -n 8
     die "$ROMS/dkong.zip doesn't match this MAME ($("$mame" -version 2>/dev/null | cut -d' ' -f1)). Get a dkong set for that version."
   fi
-  as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" \
+  local win_env=()   # inside the all-in-one window: X11 (so the window can pull the game in) + pause requests
+  [[ -n ${DONKEYBOX_UI_DIR:-} ]] && win_env=(SDL_VIDEODRIVER=x11 DONKEYBOX_PAUSE="$DONKEYBOX_UI_DIR/pause")
+  as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" "${win_env[@]}" \
     "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
     -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
     -view "$view" -uifont "DejaVu Sans Mono" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
@@ -319,12 +353,12 @@ p_downloads() {
   mountpoint -q "$dl" || mount --bind "$STAGING/downloads/firefox" "$dl"
   if ! WIN_ISO=$(win_iso); then
     info "Opening Microsoft's Windows 11 page. Choose: Download Windows 11 Disk Image (ISO) for x64 devices, English (United States), 64-bit Download."
-    as_user firefox "$WIN_URL" >>"$LOG_FILE" 2>&1 &
+    open_page "$WIN_URL"
     export dl; export -f win_iso
-    run_metered "Windows 11 ISO (in Firefox)" 0 \
+    run_metered "Windows 11 ISO (download page)" 0 \
       "ls -1 '$dl' | grep -i '\\.iso' | while read -r f; do stat -c %s '$dl'/\"\$f\"; done | sort -n | tail -1" -- \
       bash -c 'until win_iso >/dev/null; do sleep 3; done'
-    WIN_ISO=$(win_iso)
+    WIN_ISO=$(win_iso); close_page
   fi
   ok "Windows ISO: $(basename "$WIN_ISO") $(human "$(stat -c %s "$WIN_ISO")")"
   cache_put "$WIN_ISO"
@@ -335,8 +369,9 @@ p_downloads() {
     "$REPO/windows/autounattend.sample.xml" | head -1)
   info "Opening the unattend generator with your options pre-selected (edition = Firmware, no key)."
   info "Change anything you like, then Download the XML. Or just close it to use the sample."
-  as_user firefox "$url" >>"$LOG_FILE" 2>&1 &
+  open_page "$url"
   tm || { _waiting; read -r -p "Press Enter when done. " _; _resumed; }
+  close_page
 }
 
 p_macos_fetch() {
@@ -951,6 +986,7 @@ installed_main() {
 }
 
 [[ $EUID -eq 0 ]] || exec sudo -E bash "$SELF" "$@"
+launch_window "$@" && exit 0
 # No sleep, suspend or idle action while DonkeyBox runs (a suspend would freeze a VM install).
 if [[ -z ${DONKEYBOX_INHIBITED:-} ]] && command -v systemd-inhibit >/dev/null; then
   DONKEYBOX_INHIBITED=1 exec systemd-inhibit --what=sleep:idle:handle-lid-switch --who=DonkeyBox \

@@ -20,3 +20,4 @@ sounds/
 *.wav
 # your own banner art stays yours
 art/
+__pycache__/

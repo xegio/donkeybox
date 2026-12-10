@@ -10,6 +10,8 @@ local db = exports
 
 function db.startplugin()
   local path = os.getenv("DONKEYBOX_STATUS")
+  local pause_path = os.getenv("DONKEYBOX_PAUSE")   -- the all-in-one window asks for a pause through this file
+  local pause_why = nil
   local st = { status = "starting...", label = "", pct = 0, detail = "", floor = "-", log = {} }
   local tick = 0
   local X0, X1 = 0.505, 0.975          -- panel, as a fraction of the whole cabinet width
@@ -26,6 +28,12 @@ function db.startplugin()
     st.detail, st.floor = l[4] or "", l[5] or "-"
     st.log = {}
     for i = 6, #l do st.log[#st.log + 1] = l[i] end
+  end
+  local function read_pause()
+    pause_why = nil
+    if not pause_path then return end
+    local f = io.open(pause_path, "r"); if not f then return end
+    pause_why = f:read("l") or "PAUSED"; f:close()
   end
 
   -- Only draw while the cabinet view is showing (Tab > Video Options switches to "Game Only").
@@ -80,7 +88,9 @@ function db.startplugin()
   local paused_by_us = false
   local function auto_pause()
     local m = manager.machine
-    local waiting = st.status:find("WAITING FOR YOU", 1, true) ~= nil
+    local why = pause_why
+    if st.status:find("WAITING FOR YOU", 1, true) then why = why or "ANSWER IN THE TERMINAL" end
+    local waiting = why ~= nil
     if waiting and not m.paused then m:pause(); paused_by_us = true
     elseif not waiting and paused_by_us then
       if m.paused then m:resume() end
@@ -91,13 +101,14 @@ function db.startplugin()
       cc:draw_box(0.04, 0.44, 0.44, 0.56, 0xffffcc00, 0xdd000000)
       local gx = 0.24   -- middle of the game screen
       if tick % 60 < 40 then cc:draw_text(gx - width("PAUSED") / 2, 0.46, "PAUSED", 0xffffcc00) end
-      cc:draw_text(gx - width("ANSWER IN THE TERMINAL") / 2, 0.50, "ANSWER IN THE TERMINAL", 0xffffffff)
+      cc:draw_text(gx - width(why) / 2, 0.50, why, 0xffffffff)
     end
   end
 
   local function draw()
     tick = tick + 1
     if tick % 30 == 1 then pcall(read); cache = {} end
+    if tick % 10 == 1 then pcall(read_pause) end
     pcall(auto_pause)
     if not panel_showing() then return end
     local c = manager.machine.render.ui_container

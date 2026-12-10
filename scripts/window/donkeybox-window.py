@@ -1,0 +1,319 @@
+#!/usr/bin/python3
+"""DonkeyBox all-in-one window: Donkey Kong, a real terminal and a web view in one window you never leave.
+
+  donkeybox-window.py -- COMMAND...      (COMMAND runs in the built-in terminal, normally DonkeyBox itself)
+
+Donkey Kong (MAME, started by DonkeyBox) is pulled into the main view. The terminal slides up only when DonkeyBox
+needs you to type, and a web page swaps in when a step needs one (Windows ISO download). Either way the game pauses,
+and it comes back by itself when that's done.  F1 game  F2 terminal  F3 web page.
+
+DonkeyBox talks to this window through files in $DONKEYBOX_UI_DIR:
+  state   "waiting" (needs you in the terminal) or "working"     (written by DonkeyBox)
+  web     URL to show; removed when the page is no longer needed (written by DonkeyBox)
+  pause   reason text while the game should be paused            (written here, read by the MAME plugin)
+  active  exists while this window runs                          (written here)
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+gi.require_version("Vte", "2.91")
+gi.require_version("WebKit2", "4.1")
+gi.require_version("GdkX11", "3.0")
+from gi.repository import Gdk, GdkX11, GLib, Gtk, Pango, Vte, WebKit2  # noqa: E402
+
+UI = os.environ.get("DONKEYBOX_UI_DIR", "/tmp/donkeybox-ui")
+DOWNLOADS = os.path.expanduser("~/Downloads")
+DEBUG = bool(os.environ.get("DBX_DEBUG"))
+HINT = "F1 game   F2 terminal   F3 web page"
+
+
+def ui_file(name):
+    return os.path.join(UI, name)
+
+
+def read(name):
+    try:
+        with open(ui_file(name)) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+class DonkeyBoxWindow(Gtk.Window):
+    def __init__(self, argv):
+        super().__init__(title="DonkeyBox")
+        self.set_default_size(1400, 900)
+        self.maximize()
+        self.connect("delete-event", self.on_close)
+        self.connect("key-press-event", self.on_key)
+        os.makedirs(UI, exist_ok=True)
+        open(ui_file("active"), "w").close()
+
+        # Main area: a stack that slides between the game and the web page.
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=350)
+        self.game = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.placeholder = Gtk.Label(label="Donkey Kong is on its way...")
+        self.placeholder.get_style_context().add_class("dim-label")
+        self.game.pack_start(self.placeholder, True, True, 0)
+        self.socket = None      # the area Donkey Kong's own window is put into
+        self.game_xid = None
+        self.stack.add_named(self.game, "game")
+
+        self.web = WebKit2.WebView()
+        WebKit2.WebContext.get_default().connect("download-started", self.on_download)
+        web_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        bar = Gtk.Box(spacing=6)
+        self.web_label = Gtk.Label(xalign=0)
+        back = Gtk.Button(label="Back to the game (F1)")
+        back.connect("clicked", lambda *_: self.show_game(user=True))
+        bar.pack_start(self.web_label, True, True, 6)
+        bar.pack_end(back, False, False, 6)
+        web_box.pack_start(bar, False, False, 4)
+        web_box.pack_start(self.web, True, True, 0)
+        self.stack.add_named(web_box, "web")
+
+        # The terminal slides up from the bottom.
+        self.term = Vte.Terminal()
+        self.term.set_scrollback_lines(20000)
+        self.term.set_font(Pango.FontDescription("DejaVu Sans Mono 11"))
+        self.term.connect("child-exited", self.on_child_exit)
+        scroll = Gtk.ScrolledWindow()
+        scroll.add(self.term)
+        scroll.set_size_request(-1, 320)
+        self.term_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP, transition_duration=300)
+        self.term_rev.add(scroll)
+
+        self.status = Gtk.Label(label=HINT, xalign=0)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        root.pack_start(self.stack, True, True, 0)
+        root.pack_start(self.term_rev, False, False, 0)
+        root.pack_start(self.status, False, False, 2)
+        self.add(root)
+
+        self.web_url = ""
+        self.state = ""
+        self.term_pinned = False   # opened by hand (F2): stays until closed by hand
+        self.child_done = False
+        self.term_rev.set_reveal_child(True)   # at start: until Donkey Kong is up (and for a sudo password)
+        env = [f"{k}={v}" for k, v in os.environ.items()] + [f"DONKEYBOX_UI_DIR={UI}"]
+        self.term.spawn_async(Vte.PtyFlags.DEFAULT, os.getcwd(), argv, env, GLib.SpawnFlags.SEARCH_PATH,
+                              None, None, -1, None, None)
+        GLib.timeout_add(500, self.poll)
+
+    # ---- the game ----
+    def find_mame(self):
+        if not shutil.which("xdotool"):
+            if DEBUG:
+                print("no xdotool on PATH", file=sys.stderr)
+            return None
+        try:
+            out = subprocess.run(["xdotool", "search", "--name", "^MAME"], capture_output=True, text=True,
+                                 timeout=2).stdout.split()
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return int(out[-1]) if out else None
+
+    def embed_game(self):
+        # Pulling another program's window in only works on X11 (GDK_BACKEND=x11; XWayland is fine).
+        if not isinstance(Gdk.Display.get_default(), GdkX11.X11Display):
+            return
+        if self.game_xid and not self.xdo("getwindowname", str(self.game_xid)):
+            self.on_game_gone()   # MAME closed (e.g. before a reboot)
+        if self.game_xid:
+            return
+        xid = self.find_mame()
+        if not xid:
+            return
+        if self.socket is None:
+            self.socket = Gtk.DrawingArea()
+            self.socket.set_can_focus(True)
+            self.socket.connect("size-allocate", self.fit_game)
+            self.game.remove(self.placeholder)
+            self.game.pack_start(self.socket, True, True, 0)
+            self.socket.show()
+        win = self.socket.get_window()
+        if win is None or not self.socket.get_mapped():
+            return   # not on screen yet: next round
+        win.ensure_native()
+        Gdk.Display.get_default().flush()   # the X server must know our window before MAME's can move in
+        if self.xdo_ok("windowreparent", str(xid), str(win.get_xid())) is False:
+            return
+        self.game_xid = xid
+        self.xdo("windowmove", str(xid), "0", "0")
+        self.fit_game()
+        self.xdo("windowmap", str(xid))
+        if self.state != "waiting" and not self.term_pinned:
+            self.term_rev.set_reveal_child(False)
+        self.focus_game()
+
+    def xdo(self, *args):
+        try:
+            r = subprocess.run(["xdotool", *args], capture_output=True, text=True, timeout=2)
+            if DEBUG:
+                print("xdotool", *args, "->", r.returncode, r.stdout.strip()[:60], r.stderr.strip()[:80], file=sys.stderr)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def xdo_ok(self, *args):
+        try:
+            return subprocess.run(["xdotool", *args], capture_output=True, timeout=2).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def fit_game(self, *_):
+        if self.game_xid and self.socket is not None:
+            a = self.socket.get_allocation()
+            self.xdo("windowsize", str(self.game_xid), str(max(a.width, 64)), str(max(a.height, 64)))
+
+    def focus_game(self):
+        if self.game_xid:
+            self.xdo("windowfocus", str(self.game_xid))
+
+    def on_game_gone(self, *_):
+        self.game_xid = None
+        if self.socket is not None:
+            self.game.remove(self.socket)
+            self.socket = None
+        self.placeholder.set_text("Donkey Kong is taking a break (it comes back with the next long step).")
+        self.game.pack_start(self.placeholder, True, True, 0)
+        self.placeholder.show()
+
+    def pause(self, why):
+        with open(ui_file("pause"), "w") as f:
+            f.write(why + "\n")
+
+    def resume(self):
+        try:
+            os.remove(ui_file("pause"))
+        except OSError:
+            pass
+
+    # ---- switching views ----
+    def show_game(self, user=False):
+        self.stack.set_visible_child_name("game")
+        if user:
+            self.term_pinned = False
+        if self.state != "waiting" or user:
+            self.term_rev.set_reveal_child(False if not self.child_done else True)
+            self.resume()
+        self.focus_game()
+
+    def take_keyboard(self):
+        # The game's window holds the X keyboard focus while you play: take it back for the terminal/page.
+        w = self.get_window()
+        if w is not None:
+            w.focus(Gdk.CURRENT_TIME)
+
+    def show_terminal(self, pinned=False):
+        self.term_pinned = self.term_pinned or pinned
+        self.term_rev.set_reveal_child(True)
+        self.take_keyboard()
+        self.term.grab_focus()
+        self.pause("ANSWER IN THE TERMINAL")
+
+    def show_web(self):
+        if not self.web_url:
+            return
+        self.stack.set_visible_child_name("web")
+        self.take_keyboard()
+        self.web.grab_focus()
+        self.pause("SEE THE PAGE")
+
+    def on_key(self, _w, ev):
+        k = ev.keyval
+        if k == Gdk.KEY_F1:
+            self.show_game(user=True)
+        elif k == Gdk.KEY_F2:
+            if self.term_rev.get_reveal_child() and self.state != "waiting":
+                self.term_pinned = False
+                self.show_game(user=True)
+            else:
+                self.show_terminal(pinned=True)
+        elif k == Gdk.KEY_F3:
+            self.show_web()
+        else:
+            return False
+        return True
+
+    # ---- DonkeyBox's requests ----
+    def poll(self):
+        self.embed_game()
+        state, url = read("state"), read("web")
+        if state != self.state:
+            self.state = state
+            if state == "waiting":
+                self.show_terminal()
+            elif self.stack.get_visible_child_name() == "game" and not self.term_pinned:
+                self.show_game()
+        if url != self.web_url:
+            self.web_url = url
+            if url:
+                self.web_label.set_text(f"DonkeyBox needs this page. Donkey Kong waits (F1 brings it back).   {url}")
+                self.web.load_uri(url)
+                self.show_web()
+            elif self.stack.get_visible_child_name() == "web":
+                self.show_game()   # the page's job is done: back to the game by itself
+        return True
+
+    def on_download(self, _ctx, download):
+        download.connect("decide-destination", self.on_destination)
+        download.connect("finished", self.on_downloaded)
+        self.status.set_text("Downloading... (the page can stay open; F1 plays meanwhile)   " + HINT)
+
+    def on_destination(self, download, name):
+        os.makedirs(DOWNLOADS, exist_ok=True)
+        final = os.path.join(DOWNLOADS, os.path.basename(name or "download"))
+        download.donkeybox_final = final
+        download.set_destination("file://" + final + ".part")   # renamed when complete: DonkeyBox never sees half a file
+        return True
+
+    def on_downloaded(self, download):
+        final = getattr(download, "donkeybox_final", None)
+        if final and os.path.exists(final + ".part"):
+            os.replace(final + ".part", final)
+        self.status.set_text(f"Downloaded {os.path.basename(final or '')}   " + HINT)
+
+    def on_child_exit(self, _t, status):
+        self.child_done = True
+        self.resume()
+        self.term_rev.set_reveal_child(True)
+        self.status.set_text(f"DonkeyBox stopped (exit {status >> 8 if status > 255 else status}). Close this window when you're done.")
+
+    def on_close(self, *_):
+        if not self.child_done:
+            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                                  buttons=Gtk.ButtonsType.YES_NO, text="DonkeyBox is still working.")
+            d.format_secondary_text("Closing the window stops it. It picks up where it stopped when you run it again. Close anyway?")
+            ok = d.run() == Gtk.ResponseType.YES
+            d.destroy()
+            if not ok:
+                return True
+        for n in ("active", "pause"):
+            try:
+                os.remove(ui_file(n))
+            except OSError:
+                pass
+        Gtk.main_quit()
+        return False
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        argv = [os.environ.get("SHELL", "/bin/bash")]
+    w = DonkeyBoxWindow(argv)
+    w.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

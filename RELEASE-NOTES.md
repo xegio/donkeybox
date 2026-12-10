@@ -3,6 +3,17 @@
 Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop. Current version is in `VERSION`.
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
+## 0.4.0-alpha (in progress) – All-in-one window
+- One window you never leave: Donkey Kong is the main view (MAME's own window is pulled in), a real terminal running
+  DonkeyBox slides up only when it needs you to type (ERASE, passwords) and slides away again, and web pages
+  (Microsoft's Windows ISO page, the unattend generator) swap in when a step needs them, downloads included.
+  Donkey Kong pauses while the terminal or a page has you ("ANSWER IN THE TERMINAL" / "SEE THE PAGE") and
+  comes back by itself when that's done. F1 game, F2 terminal, F3 web page.
+- Opens by itself on a desktop (live session and installed Ubuntu); `-n` / `--no-window` or `WINDOW=no` keeps the
+  plain terminal, and DonkeyBox falls back to it if the window can't start.
+- Built with GTK 3, VTE (GNOME Terminal's terminal) and WebKitGTK; Donkey Kong runs under X11 (XWayland) so the
+  window can hold it.
+
 ## 0.3.0-alpha (2026-12-10) – Boot manager, hands-off runs
 - First practice run (VirtualBox on the laptop, 2026-12-09) got through the stick, partitioning, downloads,
   Windows ISO build, Ubuntu install and AI stack, into the Windows VM install. Fixes from it: no BOM in the ps1,

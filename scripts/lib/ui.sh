@@ -272,7 +272,8 @@ _dash_write() {
     mv "$DASH_DIR/status.txt.tmp" "$DASH_DIR/status.txt"
 }
 # While a prompt waits for typing, tell the phone dashboard and the arcade panel.
-_waiting() { [[ -n $DASH_DIR ]] || return 0
+_ui_state() { [[ -n ${DONKEYBOX_UI_DIR:-} && -d $DONKEYBOX_UI_DIR ]] && echo "$1" >"$DONKEYBOX_UI_DIR/state"; return 0; }   # all-in-one window
+_waiting() { _ui_state waiting; [[ -n $DASH_DIR ]] || return 0
   [[ $_dash_status_txt == *WAITING\ FOR\ YOU* ]] || _dash_prev=$_dash_status_txt
   dash_status ">>> WAITING FOR YOU IN THE TERMINAL <<<"; }
-_resumed() { [[ -n $DASH_DIR ]] || return 0; dash_status "${_dash_prev:-working}"; }
+_resumed() { _ui_state working; [[ -n $DASH_DIR ]] || return 0; dash_status "${_dash_prev:-working}"; }
