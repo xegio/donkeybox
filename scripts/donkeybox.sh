@@ -771,20 +771,43 @@ DESK
 
 p_cleanup() {
   tm || ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run donkeybox again when ready."
-  local disk; disk=/dev/$(lsblk -no PKNAME "$(bylabel donkeybox-staging)")
-  cp "$LOG_FILE" /var/log/donkeybox.log; LOG_FILE=/var/log/donkeybox.log
-  [[ -n ${DASH_PID:-} ]] && kill "$DASH_PID" 2>/dev/null || true
-  umount "$STAGING"
-  sfdisk --delete "$disk" "$P_STAGING" >>"$LOG_FILE"
-  # New exchange partition fills the freed staging space plus the rest of the disk.
-  echo ",,L" | sfdisk --append "$disk" >>"$LOG_FILE"
-  partprobe "$disk"; udevadm settle
-  local n; n=$(sfdisk -d "$disk" | grep -c '^/dev/')
-  sfdisk --part-label "$disk" "$n" donkeybox-exchange >>"$LOG_FILE"; udevadm settle
-  mkfs.exfat -L EXCHANGE "$(bylabel donkeybox-exchange)" >>"$LOG_FILE"
+  local disk n
+  # Progress and log move off staging first, so a run that stops halfway can still resume.
+  mkdir -p /var/lib/donkeybox
+  if [[ -e $(bylabel donkeybox-staging) ]]; then
+    disk=/dev/$(lsblk -no PKNAME "$(bylabel donkeybox-staging)")
+    cp "$STATE" /var/lib/donkeybox/state 2>/dev/null || true; STATE=/var/lib/donkeybox/state
+    cp "$LOG_FILE" /var/log/donkeybox.log; LOG_FILE=/var/log/donkeybox.log
+    # Everything holding files on staging has to let go: dashboard, Donkey Kong (ignores a polite stop), leftovers.
+    cd /
+    [[ -n ${DASH_PID:-} ]] && kill "$DASH_PID" 2>/dev/null || true
+    pkill -x mame 2>/dev/null || true; sleep 2; pkill -KILL -x mame 2>/dev/null || true
+    if mountpoint -q "$STAGING"; then
+      fuser -vm "$STAGING" >>"$LOG_FILE" 2>&1 || true
+      fuser -km "$STAGING" 2>/dev/null || true; sleep 1
+      umount "$STAGING" || die "Staging is still busy (see fuser output in $LOG_FILE). Close what uses $STAGING and run donkeybox again."
+    fi
+    # Ubuntu runs from this disk, so the kernel can't reread the whole table: change it, then tell the kernel per partition.
+    sfdisk --no-reread --force --delete "$disk" "$P_STAGING" >>"$LOG_FILE" 2>&1
+    partx -d --nr "$P_STAGING" "$disk" 2>>"$LOG_FILE" || true
+  else
+    disk=/dev/$(lsblk -no PKNAME "$(bylabel donkeybox-ubuntu)")   # staging already gone: an earlier try stopped after deleting it
+    STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log
+  fi
+  if [[ ! -e $(bylabel donkeybox-exchange) ]]; then
+    # New exchange partition fills the freed staging space plus the rest of the disk.
+    echo ",,L" | sfdisk --no-reread --force --append "$disk" >>"$LOG_FILE" 2>&1
+    n=$(sfdisk -d "$disk" | grep -c '^/dev/')
+    sfdisk --no-reread --force --part-label "$disk" "$n" donkeybox-exchange >>"$LOG_FILE" 2>&1
+    partx -a --nr "$n" "$disk" 2>>"$LOG_FILE" || partx -u --nr "$n" "$disk" 2>>"$LOG_FILE" || true
+    udevadm settle
+    [[ -e $(bylabel donkeybox-exchange) ]] || die "The new exchange partition didn't show up. Reboot and run donkeybox again: it picks up here."
+    mkfs.exfat -L EXCHANGE "$(bylabel donkeybox-exchange)" >>"$LOG_FILE"
+  fi
   mkdir -p /srv/exchange
   grep -q donkeybox-exchange /etc/fstab || echo "PARTLABEL=donkeybox-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=1000,gid=1000,nofail 0 0" >>/etc/fstab
-  mount /srv/exchange
+  mountpoint -q /srv/exchange || mount /srv/exchange
+  grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
   rm -f /etc/xdg/autostart/donkeybox.desktop
   ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
 }
@@ -793,6 +816,11 @@ installed_main() {
   export LOG_STAGE=installed
   banner "DonkeyBox $VERSION (installed Ubuntu)"
   [[ -e $(bylabel donkeybox-exchange) ]] && { ok "DonkeyBox already finished. Run VMs with /opt/donkeybox/scripts/vm/run-*.sh"; exit 0; }
+  if [[ ! -e $(bylabel donkeybox-staging) && -f /var/lib/donkeybox/state ]]; then   # stopped halfway through cleanup
+    STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log
+    phase cleanup "Delete staging, create exchange" p_cleanup
+    banner "Done"; play "done"; exit 0
+  fi
   mount_staging
   dash_start "$STAGING/dash" 8080
   FLOORS=("VM packages")

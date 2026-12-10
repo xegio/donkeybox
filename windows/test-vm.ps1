@@ -120,6 +120,13 @@ if ($msdm -and [Text.Encoding]::ASCII.GetString($msdm, 0, 4) -eq 'MSDM') {
     $msdmFile = $null
 }
 
+# VirtualBox's background helper (VBoxSVC) opens the stick for VirtualBox. One left over from a normal,
+# non-admin VirtualBox gets "access denied" on the raw stick, so restart it here when no VM is running.
+if ((Get-Process VBoxSVC -ErrorAction SilentlyContinue) -and -not (& $VBox list runningvms)) {
+    Stop-Process -Name VBoxSVC, VirtualBox -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+    Say 'Restarted VirtualBox''s background helper with admin rights.' Green
+}
+
 # ---- 3. The stick ----
 $usb = @(Get-Disk | Where-Object BusType -eq 'USB')
 if (-not $usb) { throw 'No USB stick found. Build it with donkeybox.ps1 first (answer N at reboot).' }
@@ -191,6 +198,8 @@ VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --prop
 
 # ---- 4. The fake laptop ----
 if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; Detach-Cache; VBM unregistervm $Name --delete | Out-Null }
+$vmDir = Join-Path $Dir $Name   # a folder left by a VM that's no longer registered blocks createvm
+if (Test-Path $vmDir) { $old = "$vmDir.old-$(Get-Date -Format yyyyMMdd-HHmmss)"; Rename-Item $vmDir $old; Say "Moved the old VM folder to $old" Yellow }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
     --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `

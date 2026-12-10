@@ -55,6 +55,14 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   down, the install carries on. Labels: app, host, stage, level, run.
 - `tools/logstack/`: Loki + Grafana in one `docker compose up -d`, with a ready DonkeyBox dashboard on port 3001
   (current progress, failures, steps, progress per step, full log, pick a run). First piece of the master dashboard.
+- First hands-off practice run (`-t`, 2026-12-10, ~47 min, Claude driving VirtualBox by Remote Control) reached the end
+  with stand-in guests. Fixes from it: final cleanup now stops Donkey Kong and anything else on staging before
+  unmounting, edits the partition table of the disk Ubuntu runs from without a full reread, keeps its progress off
+  staging and picks up again if it stops halfway; autostart after login works again (its Exec line was invalid);
+  scripts run even without the exec bit; apt never stops to ask; no Windows downloads with stand-ins; the test conf
+  is written with Linux line endings; `live` brings the test SSH key; stand-in Windows no longer clashes on boot
+  order; inner VMs hide INVPCID/PCID when nested in VirtualBox (it crashed); test-vm.ps1 restarts a non-admin
+  VirtualBox helper and moves a leftover VM folder aside.
 - Everything still UNTESTED on real hardware; next up is the VirtualBox practice run.
 
 ## 0.1.0-alpha (2026-12-08)

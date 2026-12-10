@@ -14,8 +14,8 @@ echo 1 >/sys/module/kvm/parameters/ignore_msrs
 [[ -f /etc/modprobe.d/donkeybox-kvm.conf ]] ||
   echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >/etc/modprobe.d/donkeybox-kvm.conf
 
-# Nested inside VirtualBox (practice runs): VirtualBox crashes on INVPCID from an inner guest, so hide it.
-NESTED_CPU=""; [[ $(systemd-detect-virt 2>/dev/null) == oracle ]] && NESTED_CPU=",-invpcid"
+# Nested inside VirtualBox (practice runs): VirtualBox crashes on INVPCID from an inner guest, so hide it (and PCID).
+NESTED_CPU=""; [[ $(systemd-detect-virt 2>/dev/null) == oracle ]] && NESTED_CPU=",-invpcid,-pcid"
 args=(
   -name macos,process=donkeybox-macos
   -machine q35,accel=kvm
