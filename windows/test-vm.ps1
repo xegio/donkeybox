@@ -41,6 +41,12 @@ if (-not (Test-Path $VBox)) {
 }
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $Cache = Join-Path $Dir 'donkeybox-cache.vdi'   # 64 GiB download cache (DBXCACHE), kept between test VMs
+# Forget and delete a leftover disk file (from an earlier VM that didn't unregister cleanly), so createmedium can't trip on it.
+function Drop-Medium([string]$f) {
+    if (-not (Test-Path $f)) { return }
+    $ErrorActionPreference = 'Continue'; & $VBox closemedium disk $f 2>$null | Out-Null; $ErrorActionPreference = 'Stop'
+    Remove-Item $f -Force
+}
 function Detach-Cache { $ErrorActionPreference = 'Continue'; & $VBox storageattach $Name --storagectl SATA --port 1 --device 0 --medium none 2>$null | Out-Null; $ErrorActionPreference = 'Stop' }
 
 if ($Snaps) { VBM snapshot $Name list; return }
@@ -56,6 +62,7 @@ if ($Remove) {
     & $VBox controlvm $Name poweroff 2>$null | Out-Null
     Start-Sleep 2; Detach-Cache; $ErrorActionPreference = 'Continue'
     & $VBox unregistervm $Name --delete 2>$null | Out-Null
+    Drop-Medium (Join-Path $Dir "$Name\donkeybox-ssd.vdi")
     Get-ChildItem $Dir -Filter *.vmdk -ErrorAction SilentlyContinue | Remove-Item -Force
     Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.IsOffline } | Set-Disk -IsOffline $false
     foreach ($d in Get-Disk | Where-Object BusType -eq 'USB') {
@@ -168,7 +175,7 @@ if ($stick.IsRemovable -or $stick.BusType -eq 'USB') {
 }
 try { $stick | Set-Disk -IsOffline $true } catch { }
 $rawVmdk = Join-Path $Dir 'stick.vmdk'
-if (Test-Path $rawVmdk) { $ErrorActionPreference = 'Continue'; & $VBox closemedium disk $rawVmdk 2>$null | Out-Null; $ErrorActionPreference = 'Stop'; Remove-Item $rawVmdk -Force }
+Drop-Medium $rawVmdk
 VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null
 
 # ---- 4. The fake laptop ----
@@ -179,6 +186,7 @@ VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --
     --usb-xhci on --mouse usbtablet --clipboard-mode bidirectional `
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
 $ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
+Drop-Medium $ssd
 VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
 VBM storagectl $Name --name NVMe --add pcie --controller NVMe --portcount 2
 VBM storageattach $Name --storagectl NVMe --port 0 --device 0 --type hdd --medium $ssd --nonrotational on
