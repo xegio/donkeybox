@@ -333,10 +333,17 @@ p_donkey_kong() {
   fi
   local win_env=()   # inside the all-in-one window: X11 (so the window can pull the game in) + pause requests
   [[ -n ${DONKEYBOX_UI_DIR:-} ]] && win_env=(SDL_VIDEODRIVER=x11 DONKEYBOX_PAUSE="$DONKEYBOX_UI_DIR/pause")
+  # Inside a VM (practice runs) the guest's audio clock drifts and small buffers crackle: give MAME and the
+  # sound server more slack there. Real hardware keeps the low-latency defaults.
+  local snd=()
+  if [[ $(systemd-detect-virt 2>/dev/null || true) != none ]]; then
+    win_env+=(PULSE_LATENCY_MSEC=120 PIPEWIRE_LATENCY=4096/48000 SDL_AUDIO_SAMPLES=4096)
+    snd=(-samplerate 48000 -audio_latency 4)
+  fi
   as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" "${win_env[@]}" \
     "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
     -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
-    -view "$view" -uifont "DejaVu Sans Mono" -window -skip_gameinfo >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
+    -view "$view" -uifont "DejaVu Sans Mono" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
   ok "Donkey Kong is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
 }
 
