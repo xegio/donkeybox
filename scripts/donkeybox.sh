@@ -837,7 +837,7 @@ p_launcher() {
   command -v mmdebstrap >/dev/null || run_apt "Install mmdebstrap" install -y mmdebstrap
   mountpoint -q "$r" && umount -R "$r"
   mkfs.ext4 -q -F -L DBXLAUNCH "$part"; mkdir -p "$r"; mount "$part" "$r"
-  local pkgs="linux-image-generic,linux-firmware,initramfs-tools,systemd-sysv,systemd-cryptsetup,systemd-resolved,udev,kmod"
+  local pkgs="linux-image-generic,linux-firmware,initramfs-tools,systemd-sysv,systemd-resolved,udev,kmod"
   pkgs+=",cryptsetup,lvm2,qemu-system-x86,qemu-system-gui,ovmf,swtpm,swtpm-tools,cage,dbus,libpam-systemd,tpm2-tools,fonts-dejavu-core"
   run_metered "Launcher OS (stripped-down Ubuntu)" $((2600 * 1024**2)) "du -sb $r | cut -f1" -- \
     mmdebstrap --variant=apt --components=main,restricted,universe --include="$pkgs" \
