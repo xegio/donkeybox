@@ -36,6 +36,7 @@ args=(
 )
 if [[ ${FAKE:-0} == 1 || ${1:-} == --fake ]]; then   # test run: stand-in guest, no OpenCore
   F=/var/lib/donkeybox/fake
+  args=("${args[@]/ide-hd,bus=sata.4,drive=MacHDD/virtio-blk-pci,drive=MacHDD}")   # the stand-in's kernel has no SATA driver built in
   args+=(-drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" -drive "if=pflash,format=raw,file=$STATE/OVMF_VARS.fd"
          -kernel "$F/vmlinuz" -initrd "$F/initrd.gz" -append "console=tty0 quiet dbx_name=macOS")
 else
