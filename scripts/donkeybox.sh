@@ -9,6 +9,7 @@
 set -Eeuo pipefail
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
+export DEBIAN_FRONTEND=noninteractive   # apt never stops to ask (e.g. "keep your sshd_config?")
 REPO=$(dirname "$(dirname "$SELF")")          # .../donkeybox
 VERSION=$(cat "$REPO/VERSION" 2>/dev/null || echo unknown)
 export LOG_FILE=/var/log/donkeybox.log
@@ -306,6 +307,10 @@ p_donkey_kong() {
 
 
 p_downloads() {
+  if fake || [[ $ENABLE_WINDOWS != yes ]]; then   # stand-in guests (or no Windows VM): no Windows downloads
+    ok "No Windows downloads needed ($(fake && echo 'stand-in guests' || echo 'Windows VM off'))."
+    return 0
+  fi
   download "$VIRTIO_URL" "$STAGING/downloads/virtio-win.iso" "virtio-win.iso"
   # Windows ISO: Microsoft's links expire, so you click through it in Firefox.
   # Downloads goes straight to the SSD (bind mount), never to RAM or the stick.
@@ -811,11 +816,11 @@ installed_main() {
   ok "DonkeyBox finished. Windows: /opt/donkeybox/scripts/vm/run-windows.sh  macOS: /opt/donkeybox/scripts/vm/run-macos.sh"
 }
 
-[[ $EUID -eq 0 ]] || exec sudo -E "$SELF" "$@"
+[[ $EUID -eq 0 ]] || exec sudo -E bash "$SELF" "$@"
 # No sleep, suspend or idle action while DonkeyBox runs (a suspend would freeze a VM install).
 if [[ -z ${DONKEYBOX_INHIBITED:-} ]] && command -v systemd-inhibit >/dev/null; then
   DONKEYBOX_INHIBITED=1 exec systemd-inhibit --what=sleep:idle:handle-lid-switch --who=DonkeyBox \
-    --why="Installing" "$SELF" "$@"
+    --why="Installing" bash "$SELF" "$@"   # bash: a fresh download may not be executable
 fi
 touch "$LOG_FILE"
 if [[ ${DEBUG:-no} == yes ]]; then   # every command, timestamped, in its own file (the normal log stays readable)

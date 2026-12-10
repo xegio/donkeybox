@@ -206,7 +206,7 @@ run_apt() {
   local label=$1; shift; local sf=/tmp/donkeybox-apt.status; : >"$sf"
   METER_MODE=pct run_metered "$label" 100 \
     "awk -F: '/^dlstatus/{p=\$3/2} /^pmstatus/{p=50+\$3/2} END{printf \"%d\", p}' $sf" -- \
-    apt-get -o APT::Status-Fd=3 "$@" 3>>"$sf"
+    env DEBIAN_FRONTEND=noninteractive apt-get -o APT::Status-Fd=3 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" 3>>"$sf"
 }
 
 download() { # download URL FILE LABEL
