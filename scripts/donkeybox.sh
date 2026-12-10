@@ -828,14 +828,20 @@ p_bootmenu() {
   # Boot menu: Ubuntu, Windows, macOS. The Windows/macOS entries boot this same Ubuntu with donkeybox.boot=...;
   # after login bootvm.sh runs that VM full screen and powers off when it shuts down. (The sealed no-login
   # launcher from the spec replaces this later.)
-  local bootuuid cmd e id name on f=/etc/grub.d/42_donkeybox
+  local bootuuid root e id name on f=/etc/grub.d/42_donkeybox
   bootuuid=$(findmnt -no UUID /boot)
-  cmd=$(sed -e 's/BOOT_IMAGE=[^ ]* //' -e 's/ *donkeybox\.boot=[a-z]*//' /proc/cmdline)
-  { echo '#!/bin/sh'; echo 'exec tail -n +3 $0'
+  root=$(grep -o 'root=[^ ]*' /proc/cmdline | head -1)
+  # Expanded when update-grub runs, from the same GRUB_CMDLINE_* settings as the Ubuntu entry (iommu=pt etc.).
+  { echo '#!/bin/sh'
     for e in "windows:Windows 11:${ENABLE_WINDOWS}" "macos:macOS:${ENABLE_MACOS}"; do
       IFS=: read -r id name on <<<"$e"; [[ $on == yes ]] || continue
-      printf "menuentry '%s (DonkeyBox)' --class %s {\n  search --no-floppy --fs-uuid --set=root %s\n  linux /vmlinuz %s donkeybox.boot=%s\n  initrd /initrd.img\n}\n" \
-        "$name" "$id" "$bootuuid" "$cmd" "$id"
+      echo "cat <<MENU"
+      echo "menuentry '$name (DonkeyBox)' --class $id {"
+      echo "  search --no-floppy --fs-uuid --set=root $bootuuid"
+      echo "  linux /vmlinuz $root ro \${GRUB_CMDLINE_LINUX} \${GRUB_CMDLINE_LINUX_DEFAULT} donkeybox.boot=$id"
+      echo "  initrd /initrd.img"
+      echo "}"
+      echo "MENU"
     done; } >"$f"
   chmod 755 "$f"
   printf 'GRUB_TIMEOUT_STYLE=menu\nGRUB_TIMEOUT=5\n' >/etc/default/grub.d/donkeybox-menu.cfg
@@ -853,6 +859,11 @@ Exec=/opt/donkeybox/scripts/vm/bootvm.sh
 X-GNOME-Autostart-enabled=true
 NoDisplay=true
 DESK
+  # No first-login "Welcome to Ubuntu" window on top of a VM picked from the menu.
+  local u h; u=$(getent passwd 1000 | cut -d: -f1); h=$(getent passwd 1000 | cut -d: -f6)
+  if [[ -n $u && -d $h ]]; then
+    install -d -o "$u" -g "$u" "$h/.config"; echo yes >"$h/.config/gnome-initial-setup-done"; chown "$u:" "$h/.config/gnome-initial-setup-done"
+  fi
   ok "Boot menu: Ubuntu$([[ $ENABLE_WINDOWS == yes ]] && echo ', Windows 11')$([[ $ENABLE_MACOS == yes ]] && echo ', macOS') (5 seconds to pick at power-on)"
 }
 

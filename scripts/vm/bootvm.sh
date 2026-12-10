@@ -6,7 +6,7 @@ vm=$(grep -o 'donkeybox\.boot=[a-z]*' /proc/cmdline | cut -d= -f2)
 [[ $vm == windows || $vm == macos ]] || exit 0
 fake=()
 # shellcheck source=/dev/null
-[[ -f /etc/donkeybox/donkeybox.conf ]] && source <(tr -d '\r' </etc/donkeybox/donkeybox.conf)
+for c in /opt/donkeybox/donkeybox.conf /etc/donkeybox/donkeybox.conf; do [[ -f $c ]] && source <(tr -d '\r' <"$c"); done
 [[ ${TEST_MODE:-no} == yes && ${TEST_GUESTS:-real} == fake ]] && fake=(--fake)
 sleep 2   # let the desktop settle so the VM window comes up on top
 sudo -n "/opt/donkeybox/scripts/vm/run-$vm.sh" --fullscreen "${fake[@]}"
