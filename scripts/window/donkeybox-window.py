@@ -119,6 +119,10 @@ class DonkeyBoxWindow(Gtk.Window):
         GLib.timeout_add(500, self.poll)
         # Stay in front of everything (installer, welcome screen, update pop-ups, VM windows). F4 toggles.
         self.set_keep_above(True)
+        # A VM's window (QEMU) grabs the keyboard when it opens, even behind us: take it straight back,
+        # or the game's keys would land in Windows setup.
+        self.connect("notify::is-active", self.on_active_changed)
+        self.term_rev.connect("notify::child-revealed", lambda *_: GLib.timeout_add(50, self.refit_later))
         if Keybinder is not None:
             Keybinder.init()
             for key, fn in (("F1", self.hot_f1), ("F2", self.hot_f2), ("F3", self.hot_f3), ("F4", self.hot_f4)):
@@ -290,6 +294,28 @@ class DonkeyBoxWindow(Gtk.Window):
             self.present_self()
         self.status.set_text(("DonkeyBox stays on top" if self.on_top else "Other windows may cover DonkeyBox now")
                              + "   " + HINT)
+
+    def on_active_changed(self, *_):
+        if not self.is_active() and self.on_top and not self.child_done:
+            GLib.timeout_add(400, self.reclaim_focus)
+
+    def reclaim_focus(self):
+        if self.is_active() or not self.on_top or self.child_done:
+            return False
+        if any(w.get_visible() and w is not self and w.get_transient_for() is self for w in Gtk.Window.list_toplevels()):
+            return False   # our own dialog has it
+        self.present_self()
+        if self.stack.get_visible_child_name() == "game" and not self.term_rev.get_reveal_child():
+            self.focus_game()
+        elif self.term_rev.get_reveal_child():
+            self.take_keyboard(); self.term.grab_focus()
+        return False
+
+    def refit_later(self):
+        # The terminal's slide changes the game area: fit MAME again once the slide has settled.
+        self.fit_game()
+        GLib.timeout_add(350, lambda: (self.fit_game(), False)[1])
+        return False
 
     def present_self(self):
         if self.on_top:

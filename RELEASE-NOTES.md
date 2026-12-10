@@ -24,6 +24,13 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   holds, Welcome/Software Updater are switched off before the first login, F1 hands the keyboard back to the game.
   Security: the installer's answer file (disk passphrase) is shredded before the installer reboots, installer
   logs that could hold it are scrubbed, and the staging partition is discarded before it's deleted.
+- Third window test (2026-12-10): window passes everything in the live session and installed Ubuntu (embeds,
+  F-keys, coin/start, pause overlay, stays on top, X11 during the run and Wayland after). Fixes from it: the kit
+  bundle now includes new files not yet committed (late-install.sh was missing), a VM window can't keep the
+  keyboard (DonkeyBox takes it back so game keys never land in Windows setup), the test password never appears on
+  an installer command line, the side panel strips terminal color codes, the game refits after the terminal slides.
+  Practice VM: the stick is held by lock + dismount + online handles instead of mountvol /p (VirtualBox paused at
+  the first stick write), HDA sound card, no VirtualBox splash, -Record for a video of the whole run.
 
 ## 0.3.0-alpha (2026-12-10) – Boot manager, hands-off runs
 - First practice run (VirtualBox on the laptop, 2026-12-09) got through the stick, partitioning, downloads,

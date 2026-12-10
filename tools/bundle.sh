@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-git ls-files -z | grep -zv '^dist/' | xargs -0 zip -q -X "$tmp/kit.zip"
+git ls-files -z -co --exclude-standard | grep -zv '^dist/' | xargs -0 zip -q -X "$tmp/kit.zip"
 base64 -w0 "$tmp/kit.zip" >"$tmp/kit.b64"   # a file, not an argument: the kit outgrew the argument limit
 mkdir -p dist
 python3 -I - "$tmp/kit.b64" <<'PY'

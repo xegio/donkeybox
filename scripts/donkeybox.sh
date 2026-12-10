@@ -473,8 +473,11 @@ p_ubuntu_install() {
     local pub; pub=$(test_pubkey)
     TEST_YAML="  ssh: {install-server: true, allow-pw: true${pub:+, authorized-keys: ['$pub']}}"
     local kf=/etc/cryptsetup-keys.d/donkeybox-root.key
+    # The installer logs every late-command in full: hand it the test password in a file, never on the command line.
+    ( umask 077; printf %s "$TEST_PASSWORD" >"$ai/test-pass" )
     TEST_LATE="    - mkdir -p /target/etc/cryptsetup-keys.d && dd if=/dev/urandom of=/target$kf bs=64 count=1 status=none && chmod 400 /target$kf
-    - printf %s '$TEST_PASSWORD' | cryptsetup luksAddKey --key-file=- $(bylabel donkeybox-ubuntu) /target$kf
+    - cryptsetup luksAddKey --key-file=$ai/test-pass $(bylabel donkeybox-ubuntu) /target$kf
+    - shred -u $ai/test-pass
     - sed -i -E 's|^(\\S+\\s+\\S+)\\s+none|\\1 $kf|' /target/etc/crypttab
     - echo 'KEYFILE_PATTERN=\"/etc/cryptsetup-keys.d/*.key\"' >>/target/etc/cryptsetup-initramfs/conf-hook
     - echo UMASK=0077 >>/target/etc/initramfs-tools/initramfs.conf
@@ -547,7 +550,7 @@ EOF
   run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel donkeybox-ubuntu)" -- \
     bash -c "until [[ -f $STATE_DIR/ubuntu-installed ]]; do sleep 3; done"
   kill "$srv" 2>/dev/null || true
-  shred -u "$ai/autoinstall.yaml" /autoinstall.yaml 2>/dev/null || true; rmdir "$ai" 2>/dev/null || true
+  shred -u "$ai/autoinstall.yaml" "$ai/test-pass" /autoinstall.yaml 2>/dev/null || true; rmdir "$ai" 2>/dev/null || true
   ok "Ubuntu installed. The installer file with your passphrase is shredded."
 }
 

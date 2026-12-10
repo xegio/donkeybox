@@ -259,16 +259,18 @@ HTML
   info "Live dashboard for your phone: http://${ip:-<this-ip>}:$port/"
 }
 _dash_status_txt=""
+# Log lines as a person reads them: no color/cursor codes, and of a line redrawn with \r only its last state.
+_plain() { sed -E $'s/\x1b\\[[0-9;?]*[ -\\/]*[@-~]//g; s/\x1b[()][A-Za-z0-9]//g; s/.*\r([^\r])/\\1/; s/\r//g'; }
 dash_status() { [[ -n $DASH_DIR ]] || return 0; _dash_status_txt=${1//\"/\'}; _dash_write "" 0 ""; }
 dash_progress() { _ship_progress "$1" "${2:-0}"; [[ -n $DASH_DIR ]] || return 0; _dash_write "$1" "$2" "$3"; }
 _dash_write() {
   printf '{"status":"%s","label":"%s","pct":%s,"detail":"%s"}\n' "$_dash_status_txt" "${1//\"/\'}" "${2:-0}" "${3//\"/\'}" >"$DASH_DIR/status.json.tmp" &&
     mv "$DASH_DIR/status.json.tmp" "$DASH_DIR/status.json"
-  tail -n 60 "$LOG_FILE" >"$DASH_DIR/log.txt" 2>/dev/null || true
+  tail -n 60 "$LOG_FILE" 2>/dev/null | _plain >"$DASH_DIR/log.txt" || true
   # Plain ASCII copy for the Donkey Kong cabinet panel (MAME's font has no emoji).
   { printf '%s\n%s\n%s\n%s\n' "$_dash_status_txt" "$1" "${2:-0}" "$3"
     cat "$DASH_DIR/floor.txt" 2>/dev/null || echo "-"
-    tail -n 12 "$LOG_FILE" 2>/dev/null | cut -c1-400; } | tr -cd '\11\12\40-\176' >"$DASH_DIR/status.txt.tmp" &&
+    tail -n 12 "$LOG_FILE" 2>/dev/null | _plain | cut -c1-400; } | tr -cd '\11\12\40-\176' >"$DASH_DIR/status.txt.tmp" &&
     mv "$DASH_DIR/status.txt.tmp" "$DASH_DIR/status.txt"
 }
 # While a prompt waits for typing, tell the phone dashboard and the arcade panel.

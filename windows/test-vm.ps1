@@ -19,7 +19,7 @@
 #
 # Hands-off test mode: the stick conf gets TEST_MODE=yes and a random TEST_PASSWORD (shown once, also kept in
 # %LOCALAPPDATA%\DonkeyBox\test\test-password.txt). DonkeyBox then answers its own questions with it, and the VM
-# is reachable over SSH on this PC with the key in %LOCALAPPDATA%\DonkeyBox\test\ssh (no password):  ssh -p 2222 ubuntu@localhost (live)  or  ssh -p 2222 beast@localhost (installed).
+# is reachable over SSH on this PC with the key in %LOCALAPPDATA%\DonkeyBox\test\ssh (no password):  ssh -p 2222 ubuntu@127.0.0.1 (live)  or  ssh -p 2222 beast@127.0.0.1 (installed).
 # Big downloads (Ubuntu/Windows ISOs, macOS recovery) are kept on a 64 GB cache disk that survives -Remove.
 # Video of the whole run (only the VM's screen, through every reboot):  ... test-vm.ps1 -Record
 #   -> screens\run-<time>.webm; speed it up with tools/timelapse.sh
@@ -51,6 +51,52 @@ function Drop-Medium([string]$f) {
 }
 function Detach-Cache { $ErrorActionPreference = 'Continue'; & $VBox storageattach $Name --storagectl SATA --port 1 --device 0 --medium none 2>$null | Out-Null; $ErrorActionPreference = 'Stop' }
 
+# The stick-holding helper (see step 3): runs hidden until the VM powers off.
+$HoldScript = Join-Path $Dir 'hold-stick.ps1'
+$HoldCode = @'
+param([string]$VBox, [string]$Name, [string]$Ready, [string]$Letters)
+$ErrorActionPreference = 'Stop'
+Add-Type @"
+using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class DbxStick {
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  static extern SafeFileHandle CreateFile(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr i, uint il, IntPtr o, uint ol, out uint r, IntPtr ov);
+  static void Io(SafeFileHandle h, uint code, string what, bool must) {
+    uint r;
+    if (!DeviceIoControl(h, code, IntPtr.Zero, 0, IntPtr.Zero, 0, out r, IntPtr.Zero) && must)
+      throw new Exception(what + " failed (Windows error " + Marshal.GetLastWin32Error() + ")");
+  }
+  public static SafeFileHandle Hold(string letter) {
+    var h = CreateFile(@"\\.\" + letter + ":", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (h.IsInvalid) throw new Exception("opening " + letter + ": failed (Windows error " + Marshal.GetLastWin32Error() + ")");
+    Io(h, 0x90018, "locking " + letter + ":", true);     // FSCTL_LOCK_VOLUME
+    Io(h, 0x90020, "dismounting " + letter + ":", true); // FSCTL_DISMOUNT_VOLUME
+    Io(h, 0x56C008, "", false);                          // IOCTL_VOLUME_ONLINE: raw writes stay allowed
+    return h;
+  }
+}
+"@
+$held = @()
+try { foreach ($l in ($Letters -split ',' | Where-Object { $_ })) { $held += [DbxStick]::Hold($l) } }
+catch { Set-Content $Ready "$($_.Exception.Message)"; exit 1 }
+Set-Content $Ready 'ok'
+# Hold until the VM has run and stopped (or never shows up within 5 minutes).
+$seen = $false; $t0 = Get-Date
+while ($true) {
+    Start-Sleep 5
+    $st = (& $VBox showvminfo $Name --machinereadable 2>$null | Select-String '^VMState=') -replace '.*="?([^"]*)"?', '$1'
+    if ($st -match 'running|paused|starting|restoring|saving|stuck') { $seen = $true; continue }
+    if ($seen -or ((Get-Date) - $t0).TotalMinutes -gt 5) { break }
+}
+$held | ForEach-Object { $_.Dispose() }
+'@
+function Stop-StickHold {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+        Where-Object { $_.CommandLine -like '*hold-stick.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
 if ($Snaps) { VBM snapshot $Name list; return }
 if ($Snap) { VBM snapshot $Name take $Snap --live | Out-Null; Say "Snapshot '$Snap' taken." Green; return }
 if ($Restore) {
@@ -66,6 +112,7 @@ if ($Remove) {
     & $VBox unregistervm $Name --delete 2>$null | Out-Null
     Drop-Medium (Join-Path $Dir "$Name\donkeybox-ssd.vdi")
     Get-ChildItem $Dir -Filter *.vmdk -ErrorAction SilentlyContinue | Remove-Item -Force
+    Stop-StickHold   # gives the stick's volumes back to Windows
     Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.IsOffline } | Set-Disk -IsOffline $false
     foreach ($d in Get-Disk | Where-Object BusType -eq 'USB') {
         Get-Partition -DiskNumber $d.Number | Where-Object { (-not $_.DriveLetter -or $_.DriveLetter -eq [char]0) -and ($_ | Get-Volume).FileSystemLabel -eq 'DONKEYBOX' } |
@@ -185,15 +232,24 @@ if (Test-Path "$sshKey.pub") { Copy-Item "$sshKey.pub" "$($vol.DriveLetter):\don
 Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green
 Say "Test password (Ubuntu user, LUKS, Windows, SSH): $testPw   (kept in $pwFile)" Yellow
 
-# Windows must let go of the stick before the VM can own it.
-# Fixed disks can go offline; removable sticks can't, so their volumes get dismounted instead.
-if ($stick.IsRemovable -or $stick.BusType -eq 'USB') {
-    foreach ($p in Get-Partition -DiskNumber $num) {
-        if ($p.DriveLetter -and $p.DriveLetter -ne [char]0) { mountvol "$($p.DriveLetter):\" /p | Out-Null }
-    }
-    Say 'Stick volumes dismounted from Windows (they come back with -Remove, or by replugging the stick).' Green
+# Windows must let go of the stick before the VM can own it, without blocking the VM's writes to it.
+# Fixed disks can go offline. Removable sticks can't, and "mountvol /p" makes Windows refuse the VM's raw writes
+# (VERR_WRITE_ERROR, VM paused at the first write to /cdrom). So a small helper locks and dismounts each stick
+# volume, keeps it online, and holds those handles until the VM powers off.
+$stickLetters = @(Get-Partition -DiskNumber $num | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne [char]0 } | ForEach-Object { [string]$_.DriveLetter })
+if (($stick.IsRemovable -or $stick.BusType -eq 'USB') -and $stickLetters.Count -gt 0) {
+    Stop-StickHold
+    $ready = Join-Path $Dir 'hold-stick.ready'; Remove-Item $ready -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText($HoldScript, $HoldCode, (New-Object Text.ASCIIEncoding))
+    Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $HoldScript,
+        '-VBox', $VBox, '-Name', $Name, '-Ready', $ready, '-Letters', ($stickLetters -join ','))
+    $t = 0; while (-not (Test-Path $ready) -and $t -lt 30) { Start-Sleep 1; $t++ }
+    $msg = if (Test-Path $ready) { Get-Content $ready -Raw } else { 'no answer' }
+    if ($msg -notmatch '^ok') { throw "Couldn't take the stick away from Windows: $msg (close Explorer windows on the stick and try again)" }
+    Say 'Stick volumes locked for the VM (Windows gets them back when the VM powers off, or with -Remove).' Green
+} else {
+    try { $stick | Set-Disk -IsOffline $true } catch { }
 }
-try { $stick | Set-Disk -IsOffline $true } catch { }
 $rawVmdk = Join-Path $Dir 'stick.vmdk'
 Drop-Medium $rawVmdk
 VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null
@@ -204,7 +260,7 @@ $vmDir = Join-Path $Dir $Name   # a folder left by a VM that's no longer registe
 if (Test-Path $vmDir) { $old = "$vmDir.old-$(Get-Date -Format yyyyMMdd-HHmmss)"; Rename-Item $vmDir $old; Say "Moved the old VM folder to $old" Yellow }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
-    --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on `
+    --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller hda `
     --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
 # No VirtualBox splash: nothing of VirtualBox shows in screenshots or the recording.
@@ -241,5 +297,5 @@ VBM startvm $Name | Out-Null
 Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow
 Say 'Live dashboard (with the full log): http://localhost:8080 on this PC, or http://<this-PC-IP>:8080 from your phone.' Green
 Say 'In the live session open a terminal:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Yellow
-Say "SSH once DonkeyBox has started:  ssh -i `"$sshKey`" -p 2222 ubuntu@localhost   (installed system: beast@localhost)" Yellow
+Say "SSH once DonkeyBox has started:  ssh -i `"$sshKey`" -p 2222 ubuntu@127.0.0.1   (installed system: beast@127.0.0.1)" Yellow
 Say "When you're done testing, remove it with the -Remove command in the README (and undo the hypervisor change)." Yellow
