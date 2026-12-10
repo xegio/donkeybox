@@ -25,7 +25,7 @@
 #   -> screens\run-<time>.webm; speed it up with tools/timelapse.sh
 # Snapshots per milestone:  ... test-vm.ps1 -Snap after-live   /   -Restore after-live   /   -Snaps
 #
-# STATUS: 0.3.0-alpha, drives the hands-off practice runs (three so far, 2026-12-10).
+# STATUS: 0.4.0-alpha, drives the hands-off practice runs (window test 3 passed, 2026-12-10).
 param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record)
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'

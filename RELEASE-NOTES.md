@@ -3,7 +3,7 @@
 Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop. Current version is in `VERSION`.
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
-## 0.4.0-alpha (in progress) – All-in-one window
+## 0.4.0-alpha (2026-12-10) – All-in-one window
 - One window you never leave: Donkey Kong is the main view (MAME's own window is pulled in), a real terminal running
   DonkeyBox slides up only when it needs you to type (ERASE, passwords) and slides away again, and web pages
   (Microsoft's Windows ISO page, the unattend generator) swap in when a step needs them, downloads included.

@@ -11,7 +11,7 @@
   <img alt="QEMU/KVM" src="https://img.shields.io/badge/QEMU-KVM-FF6600?style=flat-square&logo=qemu&logoColor=white">
   <img alt="LUKS2" src="https://img.shields.io/badge/LUKS2-encrypted-2E7D32?style=flat-square">
   <img alt="ThinkPad P14s Gen 6 AMD" src="https://img.shields.io/badge/ThinkPad-P14s_Gen_6_AMD-E2231A?style=flat-square&logo=lenovo&logoColor=white">
-  <img alt="Status alpha" src="https://img.shields.io/badge/status-0.3.0--alpha_(VM--tested)-yellow?style=flat-square">
+  <img alt="Status alpha" src="https://img.shields.io/badge/status-0.4.0--alpha_(VM--tested)-yellow?style=flat-square">
 </p>
 
 <p align="center"><b>Turns a brand-new laptop into the best laptop ever, and lets you play Donkey Kong while it does.</b></p>
@@ -197,7 +197,7 @@ Live progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/
 Run it again at any point and it resumes where it stopped. To start over from a blank disk, boot the stick and run it with `--fresh`.
 
 ## Status
-**0.3.0-alpha** (see [RELEASE-NOTES.md](RELEASE-NOTES.md)). Practice runs in VirtualBox on the target laptop go
+**0.4.0-alpha** (see [RELEASE-NOTES.md](RELEASE-NOTES.md)). Practice runs in VirtualBox on the target laptop go
 hands-off from the Windows one-liner to the finished boot menu in about 26 minutes, with small stand-in guests in place of
 the real Windows and macOS installs.
 
