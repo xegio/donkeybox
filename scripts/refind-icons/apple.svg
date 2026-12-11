@@ -9,10 +9,14 @@
     <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
       <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000" flood-opacity="0.45"/>
     </filter>
+    <mask id="bite" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+      <rect width="256" height="256" fill="#fff"/>
+      <circle cx="222" cy="128" r="30" fill="#000"/>
+    </mask>
   </defs>
   <g filter="url(#shadow)">
     <!-- fruit: two shoulders, a dip at the stem, a softly dented base -->
-    <path d="M128 76 C112 64 84 62 66 76 C44 94 40 128 48 158 C56 190 76 222 98 230 C110 234 118 228 128 228 C138 228 146 234 158 230 C180 222 200 190 208 158 C216 128 212 94 190 76 C172 62 144 64 128 76 Z" fill="url(#silver)"/>
+    <path mask="url(#bite)" d="M128 76 C112 64 84 62 66 76 C44 94 40 128 48 158 C56 190 76 222 98 230 C110 234 118 228 128 228 C138 228 146 234 158 230 C180 222 200 190 208 158 C216 128 212 94 190 76 C172 62 144 64 128 76 Z" fill="url(#silver)"/>
     <!-- stem -->
     <path d="M126 78 C124 62 128 46 138 34" stroke="#8a9098" stroke-width="7" fill="none" stroke-linecap="round"/>
     <!-- leaf -->
