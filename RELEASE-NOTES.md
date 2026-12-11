@@ -16,6 +16,11 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   counts /proc (showed 128 TiB). Test password removed from the installed conf at cleanup. Practice VM: stick lock
   retries while Windows scans the stick, helper paths quoted ("C:\Program Files"), black firmware logo.
 
+- Wi-Fi in the launcher: Windows/macOS booted from the boot screen get internet on a Wi-Fi-only laptop. Ubuntu's
+  saved Wi-Fi networks are copied (as iwd files) onto each VM's encrypted volume, again whenever they change
+  (donkeybox-wifi-sync.path); the launcher joins them with iwd after it unlocks that volume. Nothing about Wi-Fi
+  is stored on the launcher's own unencrypted partition. WPA-Enterprise networks are left out.
+
 ## 0.4.0-alpha (2026-12-10) – All-in-one window
 - One window you never leave: Donkey Kong is the main view (MAME's own window is pulled in), a real terminal running
   DonkeyBox slides up only when it needs you to type (ERASE, passwords) and slides away again, and web pages

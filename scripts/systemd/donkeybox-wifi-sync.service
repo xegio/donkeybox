@@ -1,0 +1,7 @@
+[Unit]
+Description=DonkeyBox: copy saved Wi-Fi networks to the Windows/macOS VM volumes (for the boot-menu launcher)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/donkeybox/scripts/wifi-sync.py

@@ -1,0 +1,8 @@
+[Unit]
+Description=DonkeyBox: watch Ubuntu's saved Wi-Fi networks
+
+[Path]
+PathChanged=/etc/NetworkManager/system-connections
+
+[Install]
+WantedBy=multi-user.target

@@ -895,6 +895,7 @@ p_launcher() {
   mkfs.ext4 -q -F -L DBXLAUNCH "$part"; mkdir -p "$r"; mount "$part" "$r"
   local pkgs="linux-image-generic-hwe-24.04,linux-firmware,initramfs-tools,systemd-sysv,systemd-resolved,udev,kmod"
   pkgs+=",cryptsetup,lvm2,qemu-system-x86,qemu-system-gui,ovmf,swtpm,swtpm-tools,cage,dbus,libpam-systemd,tpm2-tools,fonts-dejavu-core"
+  pkgs+=",iwd,wireless-regdb"   # Wi-Fi (the laptop has no Ethernet port); networks come from the unlocked VM volume
   run_metered "Launcher OS (stripped-down Ubuntu)" $((2600 * 1024**2)) "du -sbx $r | cut -f1" -- \
     mmdebstrap --variant=apt --components=main,restricted,universe --include="$pkgs" \
       --customize-hook='chroot "$1" systemctl enable systemd-networkd systemd-resolved' \
@@ -907,11 +908,15 @@ LABEL=DBXLAUNCH / ext4 ro,noatime 0 1
 tmpfs /tmp tmpfs nosuid,nodev 0 0
 tmpfs /var/tmp tmpfs nosuid,nodev 0 0
 tmpfs /var/lib/systemd tmpfs mode=0755 0 0
+tmpfs /var/lib/iwd tmpfs mode=0700 0 0
 FSTAB
   echo donkeybox-launcher >"$r/etc/hostname"; : >"$r/etc/machine-id"
   mkdir -p "$r/etc/systemd/journald.conf.d" "$r/etc/systemd/network" "$r/var/lib/donkeybox/win" "$r/var/lib/donkeybox/mac" "$r/etc/donkeybox"
   printf '[Journal]\nStorage=volatile\n' >"$r/etc/systemd/journald.conf.d/volatile.conf"
   printf '[Match]\nType=ether\n\n[Network]\nDHCP=yes\n' >"$r/etc/systemd/network/20-wired.network"
+  printf '[Match]\nType=wlan\n\n[Network]\nDHCP=yes\nIgnoreCarrierLoss=3s\n' >"$r/etc/systemd/network/25-wireless.network"
+  mkdir -p "$r/etc/iwd" "$r/var/lib/iwd"
+  printf '[General]\nEnableNetworkConfiguration=false\n\n[Network]\nNameResolvingService=systemd\n' >"$r/etc/iwd/main.conf"
   echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >"$r/etc/modprobe.d/donkeybox-kvm.conf"
   mkdir -p "$r/opt/donkeybox/scripts"; cp -r "$REPO/scripts/vm" "$r/opt/donkeybox/scripts/"
   install -m 755 "$REPO/scripts/launcher/donkeybox-launch" "$r/usr/local/sbin/donkeybox-launch"
@@ -923,6 +928,11 @@ FSTAB
   # mmdebstrap's hooks can leave /proc (etc.) mounted inside: take everything down, lazily if something holds on.
   umount -R "$r" 2>/dev/null || umount -lR "$r"
   ok "Launcher OS on $(basename "$part"): $(human "$used"), read-only, no desktop, no login"
+  # Wi-Fi for the launcher: Ubuntu's saved networks, copied onto each VM's encrypted volume (now and on every change).
+  install -m 644 "$REPO/scripts/systemd/donkeybox-wifi-sync.service" "$REPO/scripts/systemd/donkeybox-wifi-sync.path" /etc/systemd/system/
+  systemctl daemon-reload; systemctl enable --now donkeybox-wifi-sync.path >>"$LOG_FILE" 2>&1 || true
+  python3 -I "$REPO/scripts/wifi-sync.py" >>"$LOG_FILE" 2>&1 && ok "Saved Wi-Fi networks copied to the VM volumes (the launcher joins them)" ||
+    warn "Couldn't copy the Wi-Fi networks for the launcher (see $LOG_FILE)."
   # TPM unlock for each VM volume, so the launcher never needs a key on disk (else it asks the recovery passphrase).
   if [[ -e /dev/tpmrm0 ]]; then
     for v in win mac; do

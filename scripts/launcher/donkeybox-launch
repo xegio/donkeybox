@@ -21,6 +21,10 @@ if [[ ! -e /dev/mapper/donkeybox-$v ]]; then
 fi
 vgchange -q -ay "vg_$v" >/dev/null || fail "no vg_$v inside the volume."
 mountpoint -q "/var/lib/donkeybox/$v" || mount "/dev/vg_$v/state" "/var/lib/donkeybox/$v" || fail "couldn't mount the VM's state."
+# Wi-Fi: the networks Ubuntu knows, kept on this (now unlocked) VM volume. Wired works without them.
+if compgen -G "/var/lib/donkeybox/$v/wifi/*" >/dev/null; then
+  cp /var/lib/donkeybox/$v/wifi/* /var/lib/iwd/ 2>/dev/null && chmod 600 /var/lib/iwd/* && systemctl start iwd
+fi
 fake=(); [[ -f /etc/donkeybox/launcher.conf ]] && grep -q '^FAKE=1' /etc/donkeybox/launcher.conf && fake=(--fake)
 # cage: a bare Wayland compositor that shows exactly one app full screen. Nothing else runs.
 # Inside another VM (practice runs) there's no 3D: draw in software. Real hardware keeps the GPU.
