@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="silver" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.45" stop-color="#d9dce1"/><stop offset="1" stop-color="#9aa0a8"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#c4c8ce"/><stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <!-- fruit: two shoulders, a dip at the stem, a softly dented base -->
+    <path d="M128 76 C112 64 84 62 66 76 C44 94 40 128 48 158 C56 190 76 222 98 230 C110 234 118 228 128 228 C138 228 146 234 158 230 C180 222 200 190 208 158 C216 128 212 94 190 76 C172 62 144 64 128 76 Z" fill="url(#silver)"/>
+    <!-- stem -->
+    <path d="M126 78 C124 62 128 46 138 34" stroke="#8a9098" stroke-width="7" fill="none" stroke-linecap="round"/>
+    <!-- leaf -->
+    <path d="M140 52 C150 28 178 20 200 24 C194 46 170 60 140 52 Z" fill="url(#leaf)"/>
+    <path d="M142 51 C160 42 178 32 196 26" stroke="#a9aeb5" stroke-width="2" fill="none" stroke-linecap="round"/>
+    <!-- highlight -->
+    <path d="M74 98 C62 114 60 138 66 156 C70 132 80 112 96 100 C90 94 80 94 74 98 Z" fill="#fff" opacity="0.55"/>
+  </g>
+</svg>
