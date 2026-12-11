@@ -1030,15 +1030,20 @@ GRUBCFG
     else loaders+=("$id=/EFI/donkeybox-$id/grubx64.efi"); fi
   done
   loader_for() { local l; for l in "${loaders[@]}"; do [[ ${l%%=*} == "$1" ]] && { echo "${l#*=}"; return; }; done; }
-  icon() {   # first icon of the list that this rEFInd version ships
-    local i; for i in "$@"; do [[ -f $esp/icons/$i ]] && { echo "/EFI/refind/icons/$i"; return; }; done
+  # Our own icons (Ubuntu's rEFInd 0.13 has no apple: os_mac.png is an X; its Tux has a see-through belly).
+  install -d "$esp/donkeybox-icons"; cp "$REPO/scripts/refind-icons/"*.png "$esp/donkeybox-icons/"
+  icon() {   # first icon of the list that exists (ours first, then what this rEFInd version ships)
+    local i; for i in "$@"; do
+      [[ -f $esp/donkeybox-icons/$i ]] && { echo "/EFI/refind/donkeybox-icons/$i"; return; }
+      [[ -f $esp/icons/$i ]] && { echo "/EFI/refind/icons/$i"; return; }
+    done
     warn "rEFInd has none of these icons: $*"; echo "/EFI/refind/icons/$1"
   }
   vm_entry() {   # $1 title  $2 vm id  $3... icons to try
     local l; l=$(loader_for "$2"); [[ -n $l ]] || return 0
     printf 'menuentry "%s" {\n    icon %s\n    loader %s\n    graphics on\n}\n' "$1" "$(icon "${@:3}")" "$l"
   }
-  local linux_icon; [[ ${BOOT_LINUX_ICON:-penguin} == ubuntu ]] && linux_icon=$(icon os_ubuntu.png os_linux.png) || linux_icon=$(icon os_linux.png os_ubuntu.png)
+  local linux_icon; [[ ${BOOT_LINUX_ICON:-penguin} == ubuntu ]] && linux_icon=$(icon os_ubuntu.png penguin.png) || linux_icon=$(icon penguin.png os_linux.png)
   { cat <<CONF
 # Written by DonkeyBox (p_bootpicker). Icons only: Ubuntu, Windows, macOS.
 timeout 5
@@ -1058,8 +1063,8 @@ menuentry Ubuntu {
     graphics on
 }
 CONF
-    vm_entry "Windows 11" windows os_win11.png os_win.png os_win8.png
-    vm_entry macOS macos os_mac.png os_macos.png os_apple.png
+    vm_entry "Windows 11" windows windows.png os_win.png
+    vm_entry macOS macos apple.png os_mac.png
     true; } >"$esp/refind.conf"
   printf 'GRUB_TIMEOUT_STYLE=hidden\nGRUB_TIMEOUT=0\n' >/etc/default/grub.d/donkeybox-menu.cfg   # GRUB's menu stays one Esc away
   update-grub >>"$LOG_FILE" 2>&1

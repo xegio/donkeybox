@@ -18,7 +18,8 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
 
 - Practice run 5 (2026-12-11): picker boots all three, TPM unlock with no prompt. Fixes: icons at rEFInd's default
   size (256 didn't fit three across, so the apple was off screen), charcoal background instead of black (Tux's body
-  vanished), a soft highlight behind the picked icon. Practice VM: the stick helper never dies on a failed check.
+  vanished), a soft highlight behind the picked icon. DonkeyBox ships its own penguin, window and apple icons
+  (scripts/refind-icons; Ubuntu's rEFInd has no apple and a see-through Tux). Practice VM: the stick helper never dies on a failed check.
 - Wi-Fi in the launcher: Windows/macOS booted from the boot screen get internet on a Wi-Fi-only laptop. Ubuntu's
   saved Wi-Fi networks are copied (as iwd files) onto each VM's encrypted volume, again whenever they change
   (donkeybox-wifi-sync.path); the launcher joins them with iwd after it unlocks that volume. Nothing about Wi-Fi
