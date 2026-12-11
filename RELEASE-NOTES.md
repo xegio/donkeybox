@@ -16,6 +16,9 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   counts /proc (showed 128 TiB). Test password removed from the installed conf at cleanup. Practice VM: stick lock
   retries while Windows scans the stick, helper paths quoted ("C:\Program Files"), black firmware logo.
 
+- Practice run 5 (2026-12-11): picker boots all three, TPM unlock with no prompt. Fixes: icons at rEFInd's default
+  size (256 didn't fit three across, so the apple was off screen), charcoal background instead of black (Tux's body
+  vanished), a soft highlight behind the picked icon. Practice VM: the stick helper never dies on a failed check.
 - Wi-Fi in the launcher: Windows/macOS booted from the boot screen get internet on a Wi-Fi-only laptop. Ubuntu's
   saved Wi-Fi networks are copied (as iwd files) onto each VM's encrypted volume, again whenever they change
   (donkeybox-wifi-sync.path); the launcher joins them with iwd after it unlocks that volume. Nothing about Wi-Fi

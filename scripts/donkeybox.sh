@@ -981,13 +981,23 @@ p_bootpicker() {
   local esp=/boot/efi/EFI/refind src=/usr/share/refind/refind
   [[ -f $esp/refind_x64.efi ]] || die "rEFInd isn't on the EFI partition ($esp)."
   [[ -d $esp/icons ]] || cp -r "$src/icons" "$esp/"
-  python3 -I - "$esp/donkeybox-black.png" <<'PY'
-import struct, sys, zlib
-def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
-w = h = 16
-raw = b"".join(b"\0" + b"\0\0\0" * w for _ in range(h))
-open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-                              + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+  # Background: dark charcoal, not black (Tux's black body vanished on black, run 5). Selection: a soft light
+  # rounded square behind the picked icon, so it's clear what Enter boots.
+  python3 -I - "$esp" <<'PY'
+import os, struct, sys, zlib
+def png(path, w, h, px):   # px(x, y) -> (r, g, b, a)
+    def chunk(t, d): return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    raw = b"".join(b"\0" + b"".join(bytes(px(x, y)) for x in range(w)) for y in range(h))
+    open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                           + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+d = sys.argv[1]
+png(os.path.join(d, "donkeybox-bg.png"), 16, 16, lambda x, y: (0x2b, 0x2d, 0x30, 255))
+S, R = 288, 40   # selection square for the big icons, rounded corners
+def sel(x, y):
+    cx = min(max(x, R), S - 1 - R); cy = min(max(y, R), S - 1 - R)
+    inside = (x - cx) ** 2 + (y - cy) ** 2 <= R * R
+    return (0xff, 0xff, 0xff, 70 if inside else 0)
+png(os.path.join(d, "donkeybox-selection.png"), S, S, sel)
 PY
   # Every entry goes through shim + GRUB, exactly like a plain Ubuntu boot. That matters: the VM volumes unlock
   # with the TPM sealed to PCR 7, and shim adds its SBAT entry to PCR 7. A path that skips shim (rEFInd straight
@@ -1035,9 +1045,9 @@ timeout 5
 default_selection Ubuntu
 hideui label,hints,arrows,badges,editor,singleuser,safemode,hwtest
 showtools
-banner donkeybox-black.png
+banner donkeybox-bg.png
 banner_scale fillscreen
-big_icon_size 256
+selection_big donkeybox-selection.png
 enable_touch
 scanfor manual
 use_nvram false
