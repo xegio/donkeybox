@@ -485,6 +485,7 @@ p_ubuntu_install() {
     - curtin in-target -- update-initramfs -u -k all
     - printf '[daemon]\\nAutomaticLoginEnable=true\\nAutomaticLogin=$user\\n' >/target/etc/gdm3/custom.conf
     - echo '$user ALL=(ALL) NOPASSWD:ALL' >/target/etc/sudoers.d/donkeybox-test && chmod 440 /target/etc/sudoers.d/donkeybox-test
+    - printf 'GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT bgrt_disable\"\\n' >/target/etc/default/grub.d/donkeybox-test.cfg && curtin in-target -- update-grub
 "
   fi
   local q=${pass//\'/\'\'}

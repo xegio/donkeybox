@@ -88,13 +88,19 @@ $held = @()
 try { foreach ($l in ($Letters -split ',' | Where-Object { $_ })) { $held += [DbxStick]::Hold($l) } }
 catch { Set-Content $Ready "$($_.Exception.Message)"; exit 1 }
 Set-Content $Ready 'ok'
-# Hold until the VM has run and stopped (or never shows up within 5 minutes).
-$seen = $false; $t0 = Get-Date
+# Hold until the VM has run and stopped (or never shows up within 5 minutes). Never die on a failed check:
+# PS 5.1 turns VBoxManage's stderr into a fatal error under 'Stop', and a dead helper hands the stick back to
+# Windows mid-run (practice run 5). "list runningvms" also never touches the VM's session lock.
+$ErrorActionPreference = 'Continue'
+$seen = $false; $gone = 0; $t0 = Get-Date
 while ($true) {
     Start-Sleep 5
-    $st = (& $VBox showvminfo $Name --machinereadable 2>$null | Select-String '^VMState=') -replace '.*="?([^"]*)"?', '$1'
-    if ($st -match 'running|paused|starting|restoring|saving|stuck') { $seen = $true; continue }
-    if ($seen -or ((Get-Date) - $t0).TotalMinutes -gt 5) { break }
+    $running = $null
+    try { $running = (& $VBox list runningvms 2>$null) -join "`n" } catch { $running = $null }
+    if ($null -eq $running) { continue }                       # check failed: just try again
+    if ($running -match ('"' + [regex]::Escape($Name) + '"')) { $seen = $true; $gone = 0; continue }
+    if ($seen) { $gone++; if ($gone -ge 3) { break } }           # stopped for 15 s: really off
+    elseif (((Get-Date) - $t0).TotalMinutes -gt 5) { break }
 }
 $held | ForEach-Object { $_.Dispose() }
 '@
@@ -234,6 +240,17 @@ TEST_GUESTS=fake   # tiny stand-ins for Windows/macOS (minutes, not hours); real
 '@
 $conf = ($conf -replace "`r", '') + "`nTEST_PASSWORD=$testPw`n"
 [IO.File]::WriteAllText("$($vol.DriveLetter):\donkeybox.conf", $conf, (New-Object Text.ASCIIEncoding))
+# VirtualBox's EFI ignores a custom logo and Ubuntu's boot splash repeats the firmware logo (BGRT):
+# tell the stick's Linux not to (bgrt_disable). The installed system gets the same through test mode.
+foreach ($cfg in @("$($vol.DriveLetter):\boot\grub\grub.cfg", "$($vol.DriveLetter):\boot\grub\loopback.cfg")) {
+    if (Test-Path $cfg) {
+        $g = [IO.File]::ReadAllText($cfg)
+        if ($g -notmatch 'bgrt_disable') {
+            $g = [regex]::Replace($g, '(?m)^(\s*linux\s+\S+)', '$1 bgrt_disable')
+            [IO.File]::WriteAllText($cfg, $g, (New-Object Text.ASCIIEncoding))
+        }
+    }
+}
 if (Test-Path "$sshKey.pub") { Copy-Item "$sshKey.pub" "$($vol.DriveLetter):\donkeybox-test.pub" -Force }
 Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green
 Say "Test password (Ubuntu user, LUKS, Windows, SSH): $testPw   (kept in $pwFile)" Yellow
