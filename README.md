@@ -122,6 +122,9 @@ flowchart TB
   X[("exFAT exchange partition<br/>shared by all three")]
 ```
 
+<p align="center"><img alt="Boot picker icons: penguin, Windows, apple" src="docs/media/boot-picker-icons.png" width="600"></p>
+<p align="center"><sub>Power-on: three icons on charcoal, 5 seconds, Ubuntu by default (rEFInd, our own icons).</sub></p>
+
 **Disk layout** (one SSD, one partition table DonkeyBox owns): EFI · /boot · launcher A · launcher B (spare) ·
 Ubuntu (LUKS2) · Windows VM volume (LUKS2) · macOS VM volume (LUKS2) · exchange (exFAT). During the install a
 staging partition holds the downloads; at the end it's wiped and turned into the exchange partition.
@@ -206,7 +209,7 @@ the real Windows and macOS installs.
 | Windows one-liner builds the stick | Anything on real laptop hardware |
 | Partitioning, downloads, click-free Ubuntu install | Full Windows + macOS installs in one run |
 | Donkey Kong cabinet + all-in-one window | Windows activation in the VM |
-| Launcher OS, TPM unlock, boot menu, cleanup | Secure Boot, Wi-Fi in the launcher |
+| Launcher OS, TPM unlock, icon boot picker, cleanup | Secure Boot, Wi-Fi in the launcher |
 
 ## Layout
 - `dist/donkeybox.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/donkeybox.ps1`, so the stick gets the exact kit that version shipped with)
