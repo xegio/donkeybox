@@ -9,6 +9,12 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   launcher's kernel (copied to the EFI partition, so no extra drivers); Ubuntu goes through its own GRUB, which
   now boots straight through (hold Esc for GRUB's old menu, which keeps the Windows/macOS entries as a fallback).
   `BOOT_PICKER=grub` in donkeybox.conf keeps the plain GRUB menu. Runs as its own phase, also on finished installs.
+- Practice run 4 (2026-12-11, recorded, hands-off): fixes from it. Windows/macOS from the picker now boot through
+  shim + a small GRUB (like a plain Ubuntu boot) so the TPM unlock still matches PCR 7; picker background is black
+  again, icons at the screen's own resolution, apple icon picked from what rEFInd ships. The OEM Windows key is no
+  longer printed (only its last 5 characters), since screenshots and videos keep it. Launcher OS meter no longer
+  counts /proc (showed 128 TiB). Test password removed from the installed conf at cleanup. Practice VM: stick lock
+  retries while Windows scans the stick, helper paths quoted ("C:\Program Files"), black firmware logo.
 
 ## 0.4.0-alpha (2026-12-10) – All-in-one window
 - One window you never leave: Donkey Kong is the main view (MAME's own window is pulled in), a real terminal running

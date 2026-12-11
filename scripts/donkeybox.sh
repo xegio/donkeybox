@@ -270,7 +270,8 @@ p_msdm() {
   if [[ ! -r $t ]]; then warn "No MSDM table in firmware: Windows will need a key later."; return; fi
   mkdir -p "$PRIVATE"; cp "$t" "$PRIVATE/msdm.bin"
   ok "Saved firmware MSDM table to the stick (private/, never committed)"
-  secret "OEM Windows key (shown once, not logged): $(tail -c 29 "$t")"
+  local k; k=$(tail -c 29 "$t" | tr -cd "A-Z0-9-")   # never on screen: screenshots and videos would keep it
+  ok "OEM Windows key found in the firmware (…${k: -5})"
 }
 
 p_partition() {
@@ -876,6 +877,8 @@ p_cleanup() {
   mountpoint -q /srv/exchange || mount /srv/exchange
   grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
   rm -f /etc/xdg/autostart/donkeybox.desktop
+  # Test runs: the test password stays nowhere once the install is done.
+  grep -rlZ '^TEST_PASSWORD=' /opt/donkeybox /var/lib/donkeybox /etc/donkeybox 2>/dev/null | xargs -0r sed -i '/^TEST_PASSWORD=/d'
   # Back to Ubuntu's normal Wayland desktop from the next login.
   [[ -f /etc/gdm3/custom.conf ]] && sed -i '/^# DonkeyBox: X11 while installing/{N;d}' /etc/gdm3/custom.conf
   ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
@@ -892,7 +895,7 @@ p_launcher() {
   mkfs.ext4 -q -F -L DBXLAUNCH "$part"; mkdir -p "$r"; mount "$part" "$r"
   local pkgs="linux-image-generic-hwe-24.04,linux-firmware,initramfs-tools,systemd-sysv,systemd-resolved,udev,kmod"
   pkgs+=",cryptsetup,lvm2,qemu-system-x86,qemu-system-gui,ovmf,swtpm,swtpm-tools,cage,dbus,libpam-systemd,tpm2-tools,fonts-dejavu-core"
-  run_metered "Launcher OS (stripped-down Ubuntu)" $((2600 * 1024**2)) "du -sb $r | cut -f1" -- \
+  run_metered "Launcher OS (stripped-down Ubuntu)" $((2600 * 1024**2)) "du -sbx $r | cut -f1" -- \
     mmdebstrap --variant=apt --components=main,restricted,universe --include="$pkgs" \
       --customize-hook='chroot "$1" systemctl enable systemd-networkd systemd-resolved' \
       --customize-hook='cd "$1/boot" && ln -sf "$(ls vmlinuz-* | sort -V | tail -1)" vmlinuz && ln -sf "$(ls initrd.img-* | sort -V | tail -1)" initrd.img' \
@@ -975,51 +978,68 @@ raw = b"".join(b"\0" + b"\0\0\0" * w for _ in range(h))
 open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
                               + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 PY
-  # Ubuntu: through its own shim/GRUB. Windows/macOS: the launcher's kernel, copied to the EFI partition
-  # (FAT, which every firmware and rEFInd read without extra drivers; the launcher partition itself is ext4).
+  # Every entry goes through shim + GRUB, exactly like a plain Ubuntu boot. That matters: the VM volumes unlock
+  # with the TPM sealed to PCR 7, and shim adds its SBAT entry to PCR 7. A path that skips shim (rEFInd straight
+  # to the launcher kernel) changes PCR 7 and the TPM refuses (practice run 4).
+  # Windows/macOS: a copy of Ubuntu's shim next to a small GRUB with a built-in config that boots the launcher.
+  # (Secure Boot is off for now; with it on, that GRUB would have to be signed: see "Secure Boot" in the spec.)
   local ul=/EFI/ubuntu/shimx64.efi; [[ -f /boot/efi$ul ]] || ul=/EFI/ubuntu/grubx64.efi
-  local m kern="" initrd="" cmd extra dl=/boot/efi/EFI/donkeybox
-  m=$(mktemp -d)
-  if mount -o ro "$(bylabel donkeybox-launcher-a)" "$m" 2>>"$LOG_FILE"; then
-    if [[ -f $m/boot/vmlinuz && -f $m/boot/initrd.img ]]; then
-      install -d "$dl"
-      cp -L "$m/boot/vmlinuz" "$dl/launcher-vmlinuz.efi" && cp -L "$m/boot/initrd.img" "$dl/launcher-initrd.img" \
-        && kern=/EFI/donkeybox/launcher-vmlinuz.efi initrd=/EFI/donkeybox/launcher-initrd.img
-    fi
-    umount "$m"
-  fi
-  rmdir "$m"
+  local cmd extra id t cfg loaders=()
   cmd=$(. /etc/default/grub 2>/dev/null; echo "${GRUB_CMDLINE_LINUX:-}")
   extra=$(grep -o 'amd_iommu=on\|iommu=pt' /etc/default/grub.d/donkeybox.cfg 2>/dev/null | tr '\n' ' ' || true)
-  vm_entry() {   # $1 title  $2 icon  $3 vm id
-    [[ -n $kern ]] || return 0
-    printf 'menuentry "%s" {\n    icon /EFI/refind/icons/%s\n    loader %s\n    initrd %s\n    options "root=LABEL=DBXLAUNCH ro quiet %s donkeybox.vm=%s %s"\n    ostype Linux\n    graphics on\n}\n' \
-      "$1" "$2" "$kern" "$initrd" "$cmd" "$3" "$extra"
+  [[ -d /usr/lib/grub/x86_64-efi ]] || run_apt "Install GRUB EFI modules" install -y grub-efi-amd64-bin
+  rm -rf /boot/efi/EFI/donkeybox   # the older ESP kernel copy (0.5.0 first try)
+  for id in windows macos; do
+    t=/boot/efi/EFI/donkeybox-$id; rm -rf "$t"
+    [[ $id == windows && $ENABLE_WINDOWS != yes ]] && continue
+    [[ $id == macos && $ENABLE_MACOS != yes ]] && continue
+    install -d "$t"; cfg=$(mktemp)
+    cat >"$cfg" <<GRUBCFG
+set timeout=0
+search --no-floppy --label --set=root DBXLAUNCH
+linux /boot/vmlinuz root=LABEL=DBXLAUNCH ro quiet $cmd donkeybox.vm=$id $extra
+initrd /boot/initrd.img
+boot
+GRUBCFG
+    grub-mkstandalone -O x86_64-efi -o "$t/grubx64.efi" --modules="part_gpt part_msdos ext2 search search_label linux normal gzio" \
+      "boot/grub/grub.cfg=$cfg" >>"$LOG_FILE" 2>&1 || die "Couldn't build the $id boot loader (grub-mkstandalone, see $LOG_FILE)."
+    rm -f "$cfg"
+    if [[ -f /boot/efi/EFI/ubuntu/shimx64.efi ]]; then
+      cp /boot/efi/EFI/ubuntu/shimx64.efi "$t/shimx64.efi"; loaders+=("$id=/EFI/donkeybox-$id/shimx64.efi")
+    else loaders+=("$id=/EFI/donkeybox-$id/grubx64.efi"); fi
+  done
+  loader_for() { local l; for l in "${loaders[@]}"; do [[ ${l%%=*} == "$1" ]] && { echo "${l#*=}"; return; }; done; }
+  icon() {   # first icon of the list that this rEFInd version ships
+    local i; for i in "$@"; do [[ -f $esp/icons/$i ]] && { echo "/EFI/refind/icons/$i"; return; }; done
+    warn "rEFInd has none of these icons: $*"; echo "/EFI/refind/icons/$1"
   }
+  vm_entry() {   # $1 title  $2 vm id  $3... icons to try
+    local l; l=$(loader_for "$2"); [[ -n $l ]] || return 0
+    printf 'menuentry "%s" {\n    icon %s\n    loader %s\n    graphics on\n}\n' "$1" "$(icon "${@:3}")" "$l"
+  }
+  local linux_icon; [[ ${BOOT_LINUX_ICON:-penguin} == ubuntu ]] && linux_icon=$(icon os_ubuntu.png os_linux.png) || linux_icon=$(icon os_linux.png os_ubuntu.png)
   { cat <<CONF
 # Written by DonkeyBox (p_bootpicker). Icons only: Ubuntu, Windows, macOS.
 timeout 5
 default_selection Ubuntu
-hideui all
+hideui label,hints,arrows,badges,editor,singleuser,safemode,hwtest
 showtools
 banner donkeybox-black.png
 banner_scale fillscreen
 big_icon_size 256
-resolution max
 enable_touch
 scanfor manual
 use_nvram false
 
 menuentry Ubuntu {
-    icon /EFI/refind/icons/$([[ ${BOOT_LINUX_ICON:-penguin} == ubuntu ]] && echo os_ubuntu.png || echo os_linux.png)
+    icon $linux_icon
     loader $ul
     graphics on
 }
 CONF
-    [[ $ENABLE_WINDOWS == yes ]] && vm_entry "Windows 11" os_win.png windows
-    [[ $ENABLE_MACOS == yes ]] && vm_entry macOS os_mac.png macos
+    vm_entry "Windows 11" windows os_win11.png os_win.png os_win8.png
+    vm_entry macOS macos os_mac.png os_macos.png os_apple.png
     true; } >"$esp/refind.conf"
-  [[ -n $kern ]] || warn "No launcher kernel found: the picker shows Ubuntu only. Run donkeybox again after the Launcher OS step."
   printf 'GRUB_TIMEOUT_STYLE=hidden\nGRUB_TIMEOUT=0\n' >/etc/default/grub.d/donkeybox-menu.cfg   # GRUB's menu stays one Esc away
   update-grub >>"$LOG_FILE" 2>&1
   ok "Boot picker: rEFInd, icons only ($(grep -c '^menuentry' "$esp/refind.conf") entries, 5 seconds, Ubuntu by default)"
