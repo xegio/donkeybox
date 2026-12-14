@@ -189,7 +189,7 @@ Grafana; open `http://<box>:3001` for the DonkeyBox dashboard, and run DonkeyBox
    `powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1`).
    A file chooser asks for your `dkong.zip`; no ROM, no DonkeyBox. It downloads Ubuntu 24.04.x (checksum
    verified), builds a blank stick (16 GB+) into the live stick with the kit and ROM on it, and reboots into it.
-2. **In the Ubuntu live session:** DonkeyBox opens by itself (or run `sudo /cdrom/donkeybox/scripts/donkeybox.sh`).
+2. **In the Ubuntu live session:** Ubuntu's installer opens at its language screen: leave it. Press Ctrl+Alt+T and run `sudo /cdrom/donkeybox/scripts/donkeybox.sh` (or `wget -qO- https://raw.githubusercontent.com/xegio/donkeybox/main/live | bash` for the newest version).
    It saves the firmware key, wipes the SSD (asks you to type ERASE), downloads everything to a
    staging partition on the SSD while you play Donkey Kong, builds the unattended Windows ISO and installs Ubuntu.
 3. **After the reboot:** log in and DonkeyBox reopens by itself: it installs Claude, sets up the AI workbench and pulls the models,
