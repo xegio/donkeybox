@@ -472,18 +472,6 @@ p_winiso() {
   done
   umount "$vio"; ok "VirtIO disk + network drivers added to \$WinPEDriver\$"
 
-  if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then   # started at each logon until Claude is installed (see prep_xml.py)
-    mkdir -p "$tree/donkeybox"; cp "$REPO/scripts/claude/install-claude.ps1" "$tree/donkeybox/"
-    local nd=""; [[ ${CLAUDE_DESKTOP:-yes} == yes ]] || nd=" -NoDesktop"
-    printf '@echo off\r\nrem DonkeyBox: installs Claude Code + the Claude desktop app for this user, then does nothing.\r\nif exist "%%LOCALAPPDATA%%\\DonkeyBox\\claude-ok" exit /b 0\r\nstart "DonkeyBox: installing Claude" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\\ProgramData\\DonkeyBox\\install-claude.ps1"%s\r\n' "$nd" \
-      >"$tree/donkeybox/DonkeyBox-Claude.cmd"
-    # Offline: Claude Code + the desktop installer ride on the ISO (install-claude.ps1 uses them first).
-    if [[ $OFFLINE == yes && -f $(pl claude/windows/claude.exe) ]]; then
-      mkdir -p "$tree/donkeybox/claude"; cp "$(pl claude/windows/claude.exe)" "$tree/donkeybox/claude/"
-      [[ -f $(pl claude/windows/Claude-Setup.exe) ]] && cp "$(pl claude/windows/Claude-Setup.exe)" "$tree/donkeybox/claude/"
-      ok "Claude Code + desktop installer on the ISO (installs offline at first logon)"
-    fi
-  fi
   # Your answer file on the stick wins; then the newest XML you downloaded from the generator; otherwise the sample.
   local xml; xml=$(ls -t "$dl"/autounattend*.xml 2>/dev/null | head -1 || true)
   [[ $OFFLINE == yes && -f $(pl windows/autounattend.xml) ]] && xml=$(pl windows/autounattend.xml)
@@ -493,7 +481,7 @@ p_winiso() {
     export DONKEYBOX_WIN_PASSWORD=$pw
   fi
   DONKEYBOX_TEST_SHUTDOWN=$(tm && echo yes || echo no) \
-  DONKEYBOX_CLAUDE=${ENABLE_CLAUDE:-yes} DONKEYBOX_WIN_AUTO_ACTIVATE=${WIN_AUTO_ACTIVATE:-no} python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
+  DONKEYBOX_WIN_AUTO_ACTIVATE=${WIN_AUTO_ACTIVATE:-no} python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
   unset DONKEYBOX_WIN_PASSWORD
 
   local efi=efi/microsoft/boot/efisys_noprompt.bin; [[ -f $tree/$efi ]] || efi=efi/microsoft/boot/efisys.bin
@@ -808,6 +796,26 @@ p_mac_prep() {
     "du -sb '$s' | cut -f1" -- \
     bash -c "cp -a '$STAGING/downloads/OSX-KVM' '$s/' && cp '$STAGING/downloads/BaseSystem.img' '$s/'"
   cp "$s/OSX-KVM/OVMF_VARS-1920x1080.fd" "$s/"
+  local pkg; pkg=$([[ $OFFLINE == yes ]] && pl_glob 'macos/InstallAssistant*.pkg' || true)
+  if [[ -n $pkg ]]; then   # offline: the full installer on an exFAT disk the Recovery can read (no download)
+    local img=$s/dbxmacinst.img m=/mnt/donkeybox-macinst
+    rm -f "$img"; truncate -s $(( $(stat -c %s "$pkg") + 1024**3 )) "$img"
+    mkfs.exfat -L DBXMACINST "$img" >>"$LOG_FILE"; mkdir -p "$m"; mount -o loop "$img" "$m"
+    run_metered "macOS full installer onto its install disk" "$(stat -c %s "$pkg")" "du -sb '$m' | cut -f1" -- cp "$pkg" "$m/InstallAssistant.pkg"
+    cat >"$m/install.sh" <<'MAC'
+#!/bin/bash
+# DonkeyBox, in macOS Recovery: install macOS onto "Macintosh HD" from the full installer next to this script (no network).
+set -e
+T="/Volumes/Macintosh HD"; [[ -d $T ]] || { echo "Erase the big disk as APFS \"Macintosh HD\" in Disk Utility first."; exit 1; }
+echo "Unpacking the installer onto Macintosh HD (several minutes)..."
+installer -pkg "$(dirname "$0")/InstallAssistant.pkg" -target "$T"
+app=$(ls -d "$T/Applications/Install macOS"*.app | head -1)
+echo "Starting $(basename "$app"): the VM restarts by itself when it's ready."
+"$app/Contents/Resources/startosinstall" --agreetolicense --volume "$T"
+MAC
+    sync; umount "$m"
+    ok "macOS full installer ready for the VM ($(basename "$pkg"), no download)"
+  fi
   cat >"$s/vm.conf" <<EOF
 # macOS VM definition (OSX-KVM). CPU line from OSX-KVM for Sequoia/Tahoe. UNTESTED on Zen 5.
 VCPUS=$MAC_VCPUS
@@ -822,6 +830,17 @@ p_mac_install() {
   if fake; then
     fake_guest
     run_metered "macOS stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- "$REPO/scripts/vm/run-macos.sh" --fake
+    return 0
+  fi
+  if [[ -f $VM_DIR/mac/dbxmacinst.img ]]; then   # offline: full installer from the stick, network off
+    info "macOS installs from the stick's full installer (no network) in the window that opens:"
+    info "  1. Pick macOS Base System in the OpenCore menu, then English."
+    info "  2. Disk Utility → the big QEMU HARDDISK → Erase as APFS, name \"Macintosh HD\" → quit Disk Utility."
+    info "  3. Menu Utilities → Terminal, type:  bash /Volumes/DBXMACINST/install.sh   and press Return."
+    info "  4. It restarts several times: pick macOS Installer, then Macintosh HD in OpenCore each time."
+    info "  5. Setup Assistant: create your account. At the macOS desktop, shut macOS down."
+    run_metered "macOS install (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- \
+      "$REPO/scripts/vm/run-macos.sh" --install
     return 0
   fi
   info "macOS installs by hand in the window that opens:"
@@ -876,13 +895,6 @@ p_claude() {
     echo vhost_vsock >/etc/modules-load.d/donkeybox-claude.conf; modprobe vhost_vsock 2>/dev/null || true
   fi
   claude_check
-}
-
-claude_exchange() { # installers for the VMs on the shared disk (macOS needs a human after Setup Assistant anyway)
-  mountpoint -q /srv/exchange || return 0
-  mkdir -p /srv/exchange/DonkeyBox
-  cp "$REPO/scripts/claude/install-claude-macos.command" "$REPO/scripts/claude/install-claude.ps1" /srv/exchange/DonkeyBox/
-  ok "Claude installers for the VMs: EXCHANGE/DonkeyBox (macOS: double-click install-claude-macos.command)"
 }
 
 claude_check() { # the check step: a brand-new login shell of the desktop user must find claude
@@ -1059,7 +1071,6 @@ p_cleanup() {
   grep -q donkeybox-exchange /etc/fstab || echo "PARTLABEL=donkeybox-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=1000,gid=1000,nofail 0 0" >>/etc/fstab
   mountpoint -q /srv/exchange || mount /srv/exchange
   grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
-  [[ ${ENABLE_CLAUDE:-yes} == yes ]] && claude_exchange
   rm -f /etc/xdg/autostart/donkeybox.desktop
   # Test runs: the test password stays nowhere once the install is done.
   grep -rlZ '^TEST_PASSWORD=' /opt/donkeybox /var/lib/donkeybox /etc/donkeybox 2>/dev/null | xargs -0r sed -i '/^TEST_PASSWORD=/d'
@@ -1287,7 +1298,7 @@ installed_main() {
   if [[ -e $(bylabel donkeybox-exchange) ]]; then
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
     # Finished before Claude was part of DonkeyBox: add it now.
-    if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; claude_exchange; fi
+    if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; fi
     # Finished before the boot menu existed: add it now.
     if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
       phase launcher  "Launcher OS"  p_launcher

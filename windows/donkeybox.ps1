@@ -331,6 +331,12 @@ $P1 = if ($p1) { "$($p1.DriveLetter):" } else { $null }
 if (-not $LiveOnly) {
     if (-not $script:Py) { throw 'No Python for the payload builder (see MISSING above).' }
     $cmd = if ($Refresh) { 'refresh' } else { 'build' }
+    $pre = Join-Path $Work 'payload'   # downloaded earlier on this PC (payload.py build %LOCALAPPDATA%\DonkeyBox\payload)
+    if (-not $Refresh -and (Test-Path "$pre\SHA256SUMS")) {
+        Say "Copying the payload already downloaded on this PC ($pre)"
+        robocopy $pre "$P2\" /E /NFL /NDL /NJH /XD private | Out-Host
+        if ($LASTEXITCODE -ge 8) { throw "Copying $pre to the payload partition failed (robocopy $LASTEXITCODE)." }
+    }
     $pa = @($cmd, "$P2/") + $fromArgs
     if ($NoFetch) { $pa += '--no-fetch' }; if ($AI) { $pa += '--ai' }
     Say "Payload: $cmd (local copies first$(if ($NoFetch) { ', no downloads' }))"

@@ -80,7 +80,7 @@ EOF
 # at the reboot), then that copy is checked again against SHA256SUMS.
 payload_stage() {
   [[ $OFFLINE == yes && $PAYLOAD == "$PAYLOAD_MNT" ]] || return 0
-  local dst=$STAGING/payload sel=(apt claude ai windows/autounattend.xml virtio)
+  local dst=$STAGING/payload sel=(apt claude ai windows/autounattend.xml virtio macos)
   [[ -f $dst/.staged ]] && { ok "Payload already on staging"; return 0; }
   mkdir -p "$dst"
   local total=0 p; for p in "${sel[@]}"; do [[ -e $(pl "$p") ]] && total=$(( total + $(du -sb "$(pl "$p")" | cut -f1) )); done

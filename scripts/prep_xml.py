@@ -7,8 +7,6 @@ prep_xml.py IN.xml OUT.xml FRAGMENT.xml
   - fills @@DONKEYBOX_PASSWORD_B64@@ from env DONKEYBOX_WIN_PASSWORD (generator's obscured format)
   - installs the VirtIO drivers from the ISO's $WinPEDriver$ folder into Windows (network card included)
   - hides setup's network and online-account pages (the local account is in the XML)
-  - env DONKEYBOX_CLAUDE=yes: copies donkeybox/install-claude.ps1 from the ISO and starts it at every logon
-    (All Users Startup folder) until Claude Code and the desktop app are installed for that user
   - unless env DONKEYBOX_WIN_AUTO_ACTIVATE=yes: Windows never activates by itself (activate later in Settings)
 """
 import base64, os, re, sys
@@ -61,15 +59,6 @@ if "$WinPEDriver$" not in s.split('<settings pass="specialize">')[-1]:
     s = add_specialize(s, DRV)
     print("VirtIO drivers (network) get installed into Windows")
 
-# Claude Code + desktop app: the script needs the signed-in user (per-user installs), so it starts at logon.
-CLAUDE = (r'cmd.exe /c for %d in (C D E F G H I J) do if exist "%d:\donkeybox\install-claude.ps1" '
-          r'(mkdir C:\ProgramData\DonkeyBox &amp; copy /y "%d:\donkeybox\install-claude.ps1" C:\ProgramData\DonkeyBox\ '
-          r'&amp; copy /y "%d:\donkeybox\DonkeyBox-Claude.cmd" "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\" '
-          r'&amp; if exist "%d:\donkeybox\claude" xcopy /e /i /y /q "%d:\donkeybox\claude" C:\ProgramData\DonkeyBox\claude)')
-if os.environ.get("DONKEYBOX_CLAUDE", "no") == "yes" and "install-claude.ps1" not in s:
-    s = add_specialize(s, CLAUDE)
-    print("Claude Code + Claude desktop app get installed at first logon (retries at each logon until done)")
-
 for tag in ("HideOnlineAccountScreens", "HideWirelessSetupInOOBE", "HideLocalAccountScreen"):
     s = s.replace(f"<{tag}>false</{tag}>", f"<{tag}>true</{tag}>")
 # The account is in the XML: setup must never show its own "who's going to use this PC" page.
@@ -102,13 +91,12 @@ def _flc(order, cmdline, desc):
             f'<Description>{desc}</Description></SynchronousCommand>')
 
 
-# Practice runs only (DonkeyBox test mode): after the first logon, install Claude once (offline, from the ISO)
-# and power off, so DonkeyBox sees the Windows install finish without anyone clicking Shut down.
+# Practice runs only (DonkeyBox test mode): power off after the first logon, so DonkeyBox sees the Windows
+# install finish without anyone clicking Shut down.
 if os.environ.get("DONKEYBOX_TEST_SHUTDOWN", "no") == "yes" and "DonkeyBox test: power off" not in s:
-    s = add_firstlogon(s, r'cmd.exe /c (if exist C:\ProgramData\DonkeyBox\install-claude.ps1 powershell.exe -NoProfile '
-                          r'-ExecutionPolicy Bypass -File C:\ProgramData\DonkeyBox\install-claude.ps1) &amp; shutdown.exe /s /t 30',
+    s = add_firstlogon(s, r'shutdown.exe /s /t 30',
                        "DonkeyBox test: power off")
-    print("test run: Windows installs Claude and powers off after the first logon")
+    print("test run: Windows powers off after the first logon")
 
 if os.environ.get("DONKEYBOX_WIN_AUTO_ACTIVATE", "no") != "yes" and "SkipAutoActivation" not in s:
     spp = ('<component name="Microsoft-Windows-Security-SPP-UX" processorArchitecture="amd64" '

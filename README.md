@@ -137,9 +137,8 @@ One command on the factory Windows, and the machine rebuilds itself into:
 - **macOS** as a VM (OSX-KVM).
 - Each VM on its own encrypted volume, plus a shared exFAT exchange partition.
 - A local AI workbench at `http://localhost:3000` (Open WebUI + Ollama + Lemonade) with models preloaded.
-- **Claude** everywhere: Claude Code (`claude` works in any new terminal) and the Claude desktop app on Ubuntu
-  (Anthropic's apt repos), in the Windows VM (installed at first logon, PATH set, retried until it works) and in the
-  macOS VM (double-click `EXCHANGE/DonkeyBox/install-claude-macos.command`). Each one checks `claude --version` in a fresh shell.
+- **Claude** on the Ubuntu host (the workbench): Claude Code (`claude` works in any new terminal) and the Claude desktop
+  app, from Anthropic's apt repos (from the stick's payload when present). Checked with `claude --version` in a fresh shell.
   `ENABLE_CLAUDE=no` or `CLAUDE_DESKTOP=no` in donkeybox.conf to skip.
 - Live progress everywhere: colored bars, GiB, smoothed ETAs, and a dashboard you can watch from your phone.
 
@@ -226,7 +225,6 @@ the real Windows and macOS installs.
 - `scripts/launcher/` – the launcher OS's start service (unlock, run one VM full-screen, power off)
 - `scripts/subiquity-confirm.py` – presses Ubuntu's "Install" for you, only for the prepared disk
 - `scripts/mame/` – the Donkey Kong cabinet: artwork view (`artwork/dkong/default.lay`) and the progress-panel plugin (`plugins/donkeybox`)
-- `scripts/claude/` – Claude Code + desktop app installers for the Windows VM (`install-claude.ps1`) and macOS VM (`install-claude-macos.command`)
 - `scripts/prep_xml.py` – checks the unattended XML: refuses product keys, adds the VM disk layout, fills the password
 - `scripts/vm/run-windows.sh`, `run-macos.sh` – the VM definitions (also meant for the launcher later)
 - `windows/autounattend.sample.xml` – **VM ONLY: wipes disk 0.** No key, no password; its top comment is the generator link with your options

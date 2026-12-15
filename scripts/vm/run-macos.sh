@@ -47,5 +47,9 @@ else
 fi
 if [[ ${1:-} == --install ]]; then
   args+=(-drive "id=InstallMedia,if=none,file=$STATE/BaseSystem.img,format=raw" -device ide-hd,bus=sata.3,drive=InstallMedia)
+  if [[ -f $STATE/dbxmacinst.img ]]; then   # offline install: full installer disk, and no network (nothing to download)
+    args+=(-drive "id=MacInst,if=none,file=$STATE/dbxmacinst.img,format=raw" -device ide-hd,bus=sata.5,drive=MacInst)
+    for i in "${!args[@]}"; do [[ ${args[$i]} == user,id=net0 ]] && args[$i]="user,id=net0,restrict=on"; done
+  fi
 fi
 exec qemu-system-x86_64 "${args[@]}"
