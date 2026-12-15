@@ -26,7 +26,18 @@
 # Snapshots per milestone:  ... test-vm.ps1 -Snap after-live   /   -Restore after-live   /   -Snaps
 #
 # STATUS: 0.4.0-alpha, drives the hands-off practice runs (window test 3 passed, 2026-12-10).
-param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record)
+# Ready-to-go stick / end-to-end runs (no questions):
+#   -TargetImage F.vhd   boot a stick built into a disk image by donkeybox.ps1 -TargetImage (instead of the USB stick)
+#   -StickDisk N         the USB stick by disk number (no question)
+#   -Offline             the VM's network cable is unplugged: the install must work from the stick's payload alone
+#   -Guests real|fake    real Windows/macOS installers (default) or the tiny stand-ins
+#   -NoMacOS             leave the macOS VM out of this run
+#   -SerialLog F         the VM's first serial port goes to this file (DonkeyBox writes DBX / DBX-PAUSE / DBX-RESULT
+#                        lines there); the second is the pipe \\.\pipe\donkeybox-com2, where the host answers "continue"
+#   -Kick                type the start command into the running VM (if DonkeyBox didn't start by itself)
+param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record,
+      [string]$TargetImage = '', [int]$StickDisk = -1, [switch]$Offline, [ValidateSet('real','fake')][string]$Guests = 'real',
+      [switch]$NoMacOS, [string]$SerialLog = '', [switch]$Kick)
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'
 $Name  = 'donkeybox-test'
@@ -109,6 +120,12 @@ function Stop-StickHold {
         Where-Object { $_.CommandLine -like '*hold-stick.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
+if ($Kick) {   # Ubuntu live desktop: Ctrl+Alt+T opens a terminal, then the start command + Enter
+    VBM controlvm $Name keyboardputscancode 1d 38 14 94 b8 9d | Out-Null; Start-Sleep 4
+    VBM controlvm $Name keyboardputstring 'sudo bash /cdrom/donkeybox/scripts/donkeybox.sh' | Out-Null
+    VBM controlvm $Name keyboardputscancode 1c 9c | Out-Null
+    Say 'Typed the DonkeyBox start command into the VM.' Green; return
+}
 if ($Snaps) { VBM snapshot $Name list; return }
 if ($Snap) { VBM snapshot $Name take $Snap --live | Out-Null; Say "Snapshot '$Snap' taken." Green; return }
 if ($Restore) {
@@ -188,11 +205,20 @@ if ((Get-Process VBoxSVC -ErrorAction SilentlyContinue) -and -not (& $VBox list 
     Say 'Restarted VirtualBox''s background helper with admin rights.' Green
 }
 
-# ---- 3. The stick ----
-$usb = @(Get-Disk | Where-Object BusType -eq 'USB')
-if (-not $usb) { throw 'No USB stick found. Build it with donkeybox.ps1 first (answer N at reboot).' }
-$usb | Format-Table Number, FriendlyName, @{n='GB';e={[int]($_.Size/1GB)}} | Out-Host
-$num = Read-Host "Disk number of the DonkeyBox stick [$($usb[0].Number)]"; if (-not $num) { $num = $usb[0].Number }
+# ---- 3. The stick (or the disk image standing in for it) ----
+if ($TargetImage) {
+    $TargetImage = [IO.Path]::GetFullPath($TargetImage)
+    if (-not (Test-Path $TargetImage)) { throw "No ${TargetImage}: build it with donkeybox.ps1 -TargetImage first." }
+    $ErrorActionPreference = 'Continue'; & $VBox closemedium disk $TargetImage 2>$null | Out-Null; $ErrorActionPreference = 'Stop'   # a VM from an earlier run may still hold it
+    $di = Get-DiskImage -ImagePath $TargetImage
+    if (-not $di.Attached) { $di = Mount-DiskImage -ImagePath $TargetImage -NoDriveLetter -PassThru }
+    $num = ($di | Get-Disk).Number
+} elseif ($StickDisk -ge 0) { $num = $StickDisk } else {
+    $usb = @(Get-Disk | Where-Object BusType -eq 'USB')
+    if (-not $usb) { throw 'No USB stick found. Build it with donkeybox.ps1 first (answer N at reboot).' }
+    $usb | Format-Table Number, FriendlyName, @{n='GB';e={[int]($_.Size/1GB)}} | Out-Host
+    $num = Read-Host "Disk number of the DonkeyBox stick [$($usb[0].Number)]"; if (-not $num) { $num = $usb[0].Number }
+}
 $stick = Get-Disk -Number $num
 if ($stick.IsOffline) { $stick | Set-Disk -IsOffline $false }
 $vol = Get-Partition -DiskNumber $num | Get-Volume | Where-Object FileSystemLabel -eq 'DONKEYBOX'
@@ -236,9 +262,10 @@ OLLAMA_MODELS="llama3.2:3b"
 # Hands-off: DonkeyBox answers its own questions (refused outside a VM)
 TEST_MODE=yes
 TEST_USER=beast
-TEST_GUESTS=fake   # tiny stand-ins for Windows/macOS (minutes, not hours); real = the actual installers
 '@
-$conf = ($conf -replace "`r", '') + "`nTEST_PASSWORD=$testPw`n"
+$conf = ($conf -replace "`r", '') + "`nTEST_GUESTS=$Guests   # real = the actual installers; fake = tiny stand-ins (minutes)`nMACOS_VERSION=tahoe`n"
+if ($NoMacOS) { $conf += "ENABLE_MACOS=no`n" }
+$conf += "TEST_PASSWORD=$testPw`n"
 [IO.File]::WriteAllText("$($vol.DriveLetter):\donkeybox.conf", $conf, (New-Object Text.ASCIIEncoding))
 # VirtualBox's EFI ignores a custom logo and Ubuntu's boot splash repeats the firmware logo (BGRT):
 # tell the stick's Linux not to (bgrt_disable). The installed system gets the same through test mode.
@@ -253,14 +280,17 @@ foreach ($cfg in @("$($vol.DriveLetter):\boot\grub\grub.cfg", "$($vol.DriveLette
 }
 if (Test-Path "$sshKey.pub") { Copy-Item "$sshKey.pub" "$($vol.DriveLetter):\donkeybox-test.pub" -Force }
 Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green
-Say "Test password (Ubuntu user, LUKS, Windows, SSH): $testPw   (kept in $pwFile)" Yellow
+Say "Test password (Ubuntu user, LUKS, macOS test user): kept in $pwFile (not shown)." Yellow
 
 # Windows must let go of the stick before the VM can own it, without blocking the VM's writes to it.
 # Fixed disks can go offline. Removable sticks can't, and "mountvol /p" makes Windows refuse the VM's raw writes
 # (VERR_WRITE_ERROR, VM paused at the first write to /cdrom). So a small helper locks and dismounts each stick
 # volume, keeps it online, and holds those handles until the VM powers off.
 $stickLetters = @(Get-Partition -DiskNumber $num | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne [char]0 } | ForEach-Object { [string]$_.DriveLetter })
-if (($stick.IsRemovable -or $stick.BusType -eq 'USB') -and $stickLetters.Count -gt 0) {
+if ($TargetImage) {
+    Dismount-DiskImage -ImagePath $TargetImage | Out-Null   # VirtualBox opens the image file itself
+    Say "Disk image $TargetImage written and detached for the VM." Green
+} elseif (($stick.IsRemovable -or $stick.BusType -eq 'USB') -and $stickLetters.Count -gt 0) {
     Stop-StickHold
     $ready = Join-Path $Dir 'hold-stick.ready'; Remove-Item $ready -Force -ErrorAction SilentlyContinue
     [IO.File]::WriteAllText($HoldScript, $HoldCode, (New-Object Text.ASCIIEncoding))
@@ -277,7 +307,8 @@ if (($stick.IsRemovable -or $stick.BusType -eq 'USB') -and $stickLetters.Count -
 }
 $rawVmdk = Join-Path $Dir 'stick.vmdk'
 Drop-Medium $rawVmdk
-VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null
+if ($TargetImage) { $rawVmdk = $TargetImage }
+else { VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null }
 
 # ---- 4. The fake laptop ----
 if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; Detach-Cache; VBM unregistervm $Name --delete | Out-Null }
@@ -288,6 +319,13 @@ VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --
     --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller hda `
     --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
+if ($Offline) { VBM modifyvm $Name --cable-connected1 off; Say 'Network cable unplugged: the install runs from the stick alone.' Green }
+if ($SerialLog) {   # COM1 -> log file (every DonkeyBox line, through every reboot); COM2 <- the host's "continue"
+    $SerialLog = [IO.Path]::GetFullPath($SerialLog); New-Item -ItemType Directory -Force -Path (Split-Path $SerialLog) | Out-Null
+    VBM modifyvm $Name --uart1 0x3F8 4 --uart-mode1 file $SerialLog
+    VBM modifyvm $Name --uart2 0x2F8 3 --uart-mode2 server '\\.\pipe\donkeybox-com2'
+    Say "Serial log: $SerialLog   (host answers on \\.\pipe\donkeybox-com2)" Green
+}
 # No VirtualBox splash: nothing of VirtualBox shows in screenshots or the recording.
 VBM modifyvm $Name --bios-logo-fade-in off --bios-logo-fade-out off --bios-logo-display-time 0
 # Ubuntu's boot splash still shows the firmware's logo (BGRT): make that logo plain black.
@@ -336,6 +374,6 @@ Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse NVMe, 64 GB download cache, n
 VBM startvm $Name | Out-Null
 Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow
 Say 'Live dashboard (with the full log): http://localhost:8080 on this PC, or http://<this-PC-IP>:8080 from your phone.' Green
-Say 'In the live session open a terminal:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Yellow
+Say 'DonkeyBox starts by itself in the live session (if not: test-vm.ps1 -Kick, or a terminal: sudo /cdrom/donkeybox/scripts/donkeybox.sh).' Yellow
 Say "SSH once DonkeyBox has started:  ssh -i `"$sshKey`" -p 2222 ubuntu@127.0.0.1   (installed system: beast@127.0.0.1)" Yellow
 Say "When you're done testing, remove it with the -Remove command in the README (and undo the hypervisor change)." Yellow

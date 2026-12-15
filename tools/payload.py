@@ -1,0 +1,680 @@
+#!/usr/bin/env python3
+"""DonkeyBox payload builder: everything the install needs, on the stick's big exFAT partition (DBXPAYLOAD),
+so the laptop install runs with no network at all.
+
+  payload.py build   ROOT [--from DIR ...] [--no-fetch] [--ai]   fill ROOT; reuse local copies first
+  payload.py refresh ROOT [--from DIR ...] [--ai]                fetch only what changed or is missing
+  payload.py verify  ROOT                                         sha256 of every file against SHA256SUMS
+  payload.py status  ROOT [--from DIR ...]                        what is there, what is missing (no network)
+
+Layout of ROOT (the DBXPAYLOAD partition):
+  ubuntu/   ubuntu-24.04.x-desktop-amd64.iso     (the live partition is rebuilt from this: no redownload)
+  windows/  Win11*.iso [+ autounattend.xml]
+  virtio/   virtio-win.iso
+  macos/    InstallAssistant-<ver>-<build>.pkg (FULL installer)  OSX-KVM.tar.gz
+  mame/     Windows MAME (Stage 0 plays Donkey Kong offline); Linux MAME is in apt/
+  claude/   windows/claude.exe  windows/Claude-Setup.exe  macos/claude  macos/Claude.dmg  (Linux: apt/)
+  apt/      flat apt repo (pool/*.deb, Packages, Packages.gz) + upstream/ (signed InRelease + indexes) + keys/
+  roms/     dkong.zip
+  ai/       optional: ollama-linux-amd64.tgz, ollama-models/, open-webui.tar
+  private/  msdm.bin copy (NOT in SHA256SUMS, never touched by refresh)
+  SHA256SUMS   payload.json
+
+Output: one line per event; progress lines look like  "PROGRESS <pct> <done> <total> <label>"  so the PowerShell
+and bash wrappers can draw their own bars. Exit 0 = OK; 2 = something required is missing (listed as MISSING lines).
+Stdlib only (runs on factory Windows through an embedded Python, or on any Linux).
+"""
+import argparse, bz2, gzip, hashlib, io, json, lzma, os, re, shutil, sys, tarfile, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+UA = "DonkeyBox-payload/1"
+UBUNTU = "https://releases.ubuntu.com/24.04"
+ARCHIVE = "http://archive.ubuntu.com/ubuntu"
+SECURITY = "http://security.ubuntu.com/ubuntu"
+VIRTIO_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+OSXKVM_TAR = "https://github.com/kholia/OSX-KVM/archive/refs/heads/master.tar.gz"
+CLAUDE_INSTALL_SH = "https://claude.ai/install.sh"
+CLAUDE_DESKTOP = {"windows/Claude-Setup.exe": "https://claude.ai/api/desktop/win32/x64/exe/latest/redirect",
+                  "macos/Claude.dmg": "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect"}
+OLLAMA_TGZ = "https://ollama.com/download/ollama-linux-amd64.tgz"
+OLLAMA_REG = "https://registry.ollama.ai"
+
+# apt sources: (id, base url, suite, components, keyring kind for the live-session check)
+APT_SOURCES = [
+    ("noble", ARCHIVE, "noble", ["main", "restricted", "universe", "multiverse"], "ubuntu"),
+    ("noble-updates", ARCHIVE, "noble-updates", ["main", "restricted", "universe", "multiverse"], "ubuntu"),
+    ("noble-security", SECURITY, "noble-security", ["main", "restricted", "universe", "multiverse"], "ubuntu"),
+    ("claude-code", "https://downloads.claude.ai/claude-code/apt/stable", "stable", ["main"], "claude"),
+    ("claude-desktop", "https://downloads.claude.ai/claude-desktop/apt/stable", "stable", ["main"], "claude"),
+]
+CLAUDE_KEYS = {"claude-code.asc": "https://downloads.claude.ai/keys/claude-code.asc",
+               "claude-desktop.asc": "https://downloads.claude.ai/claude-desktop/key.asc"}
+
+# What DonkeyBox installs, by stage (kept in step with scripts/donkeybox.sh).
+PKG_LIVE = ("wimtools xorriso curl git python3 mame qemu-utils parted openssh-server python3-gi gir1.2-gtk-3.0 "
+            "gir1.2-vte-2.91 gir1.2-webkit2-4.1 gir1.2-keybinder-3.0 xdotool 7zip exfatprogs gnupg dmg2img").split()
+PKG_HOST = ("mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode "
+            "git curl python3 openssh-server busybox-static mmdebstrap refind grub-efi-amd64-bin tpm2-tools jq 7zip "
+            "dmg2img wimtools xorriso").split()
+PKG_CLAUDE = "claude-code claude-desktop virtiofsd".split()
+PKG_AI = "mesa-vulkan-drivers vulkan-tools docker.io".split()
+PKG_LAUNCHER = ("linux-image-generic-hwe-24.04 linux-firmware initramfs-tools systemd-sysv systemd-resolved udev kmod "
+                "cryptsetup lvm2 qemu-system-x86 qemu-system-gui ovmf swtpm swtpm-tools cage dbus libpam-systemd "
+                "tpm2-tools fonts-dejavu-core iwd wireless-regdb apt").split()
+AI_MODELS = os.environ.get("DONKEYBOX_PAYLOAD_MODELS", "llama3.2:3b").split()
+
+STOP = False
+
+
+def say(*a):
+    print(*a, flush=True)
+
+
+def progress(label, done, total):
+    pct = int(100 * done / total) if total else 0
+    say(f"PROGRESS {pct} {done} {total} {label}")
+
+
+def human(n):
+    for u in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or u == "TiB":
+            return f"{n:.2f} {u}" if u != "B" else f"{n} B"
+        n /= 1024
+
+
+# ---------------------------------------------------------------- http
+def http(url, data=None, headers=None, timeout=60):
+    h = {"User-Agent": UA}
+    h.update(headers or {})
+    return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=h), timeout=timeout)
+
+
+def get_bytes(url, headers=None):
+    with http(url, headers=headers) as r:
+        return r.read()
+
+
+def fetch(url, dest, label=None, size=None, sha256=None, headers=None, quiet=False):
+    """Resumable download to dest (via dest.part). Checks size and sha256 when given. Returns sha256 hex."""
+    label = label or os.path.basename(dest)
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    part = dest + ".part"
+    for attempt in range(1, 9):
+        have = os.path.getsize(part) if os.path.exists(part) else 0
+        if size and have > size:
+            os.remove(part); have = 0
+        h = dict(headers or {})
+        if have:
+            h["Range"] = f"bytes={have}-"
+        try:
+            with http(url, headers=h, timeout=120) as r:
+                if have and r.status != 206:
+                    have = 0
+                total = size or (have + int(r.headers.get("Content-Length") or 0))
+                last = 0
+                with open(part, "ab" if have else "wb") as f:
+                    while True:
+                        b = r.read(1 << 20)
+                        if not b:
+                            break
+                        f.write(b); have += len(b)
+                        if not quiet and time.time() - last > 1:
+                            progress(label, have, total); last = time.time()
+            if size and have != size:
+                raise IOError(f"short read {have}/{size}")
+            break
+        except Exception as e:  # noqa: BLE001 - retry anything network-ish
+            if attempt == 8:
+                raise
+            say(f"WARN {label}: {e} (retry {attempt})")
+            time.sleep(min(60, 5 * attempt))
+    digest = sha256_file(part, label if not quiet else None)
+    if sha256 and digest != sha256.lower():
+        os.remove(part)
+        raise IOError(f"{label}: SHA256 MISMATCH (deleted, rerun)")
+    os.replace(part, dest)
+    return digest
+
+
+def sha256_file(path, label=None):
+    h = hashlib.sha256(); total = os.path.getsize(path); done = 0; last = 0
+    with open(path, "rb") as f:
+        while True:
+            b = f.read(8 << 20)
+            if not b:
+                break
+            h.update(b); done += len(b)
+            if label and time.time() - last > 1:
+                progress(f"SHA256 {label}", done, total); last = time.time()
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- state: SHA256SUMS + payload.json
+class Payload:
+    def __init__(self, root):
+        self.root = os.path.abspath(root)
+        self.meta_path = os.path.join(self.root, "payload.json")
+        self.meta = {"version": 1, "items": {}, "hashes": {}}
+        if os.path.exists(self.meta_path):
+            with open(self.meta_path, encoding="utf-8") as f:
+                self.meta = json.load(f)
+        self.meta.setdefault("hashes", {})
+        self.meta.setdefault("items", {})
+        self.missing = []
+
+    def p(self, rel):
+        return os.path.join(self.root, *rel.split("/"))
+
+    def have(self, rel):
+        return os.path.isfile(self.p(rel))
+
+    def record(self, rel, sha, source, note=""):
+        st = os.stat(self.p(rel))
+        self.meta["hashes"][rel] = {"sha256": sha, "size": st.st_size, "mtime": int(st.st_mtime)}
+        self.meta["items"][rel] = {"source": source, "note": note, "added": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+    def known_hash(self, rel):
+        """Cached hash if size+mtime unchanged (rehashing 40 GB on every refresh would take ages)."""
+        e = self.meta["hashes"].get(rel)
+        if not e or not self.have(rel):
+            return None
+        st = os.stat(self.p(rel))
+        return e["sha256"] if (e["size"] == st.st_size and e["mtime"] == int(st.st_mtime)) else None
+
+    def ensure_hash(self, rel, source="local"):
+        sha = self.known_hash(rel)
+        if not sha:
+            sha = sha256_file(self.p(rel), rel)
+            self.record(rel, sha, self.meta["items"].get(rel, {}).get("source", source))
+        return sha
+
+    def drop(self, rel):
+        self.meta["hashes"].pop(rel, None); self.meta["items"].pop(rel, None)
+
+    def write(self):
+        # every file except private/ and the two index files; hashes come from the cache or are computed now
+        rels = []
+        for d, _, files in os.walk(self.root):
+            for fn in files:
+                rel = os.path.relpath(os.path.join(d, fn), self.root).replace(os.sep, "/")
+                if rel.startswith(("private/", "System Volume Information/")) or rel in ("SHA256SUMS", "payload.json") \
+                        or rel.endswith(".part"):
+                    continue
+                rels.append(rel)
+        for rel in list(self.meta["hashes"]):
+            if rel not in rels:
+                self.drop(rel)
+        lines = [f"{self.ensure_hash(rel)}  {rel}" for rel in sorted(rels)]
+        with open(self.p("SHA256SUMS.tmp"), "w", encoding="ascii", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(self.p("SHA256SUMS.tmp"), self.p("SHA256SUMS"))
+        self.meta["written"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        with open(self.meta_path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(self.meta, f, indent=1, sort_keys=True)
+        os.replace(self.meta_path + ".tmp", self.meta_path)
+        say(f"OK SHA256SUMS: {len(lines)} files")
+
+
+# ---------------------------------------------------------------- local copies
+def find_local(dirs, pattern, min_size=0):
+    rx = re.compile(pattern, re.I)
+    hits = []
+    for base in dirs:
+        if not os.path.isdir(base):
+            continue
+        for d, sub, files in os.walk(base):
+            depth = os.path.relpath(d, base).count(os.sep)
+            if depth >= 3:
+                sub[:] = []
+            sub[:] = [s for s in sub if s.lower() not in ("vector", "qdrant_storage", "venv", ".git", "node_modules")]
+            for fn in files:
+                fp = os.path.join(d, fn)
+                if rx.fullmatch(fn) and os.path.getsize(fp) >= min_size:
+                    hits.append(fp)
+    return sorted(hits, key=lambda p: os.path.getmtime(p), reverse=True)
+
+
+def place(pl, src, rel, sha_expected=None, source="local"):
+    """Copy a verified local file into the payload (skips if the payload already holds the same bytes)."""
+    if pl.have(rel) and os.path.getsize(pl.p(rel)) == os.path.getsize(src):
+        sha = pl.ensure_hash(rel)
+        if not sha_expected or sha == sha_expected.lower():
+            say(f"OK {rel} already in the payload")
+            return sha
+    sha = sha256_file(src, os.path.basename(src))
+    if sha_expected and sha != sha_expected.lower():
+        say(f"WARN {src}: SHA256 MISMATCH with the published hash - not used")
+        return None
+    os.makedirs(os.path.dirname(pl.p(rel)), exist_ok=True)
+    total = os.path.getsize(src); done = 0; last = 0
+    with open(src, "rb") as i, open(pl.p(rel) + ".part", "wb") as o:
+        while True:
+            b = i.read(8 << 20)
+            if not b:
+                break
+            o.write(b); done += len(b)
+            if time.time() - last > 1:
+                progress(f"copy {rel}", done, total); last = time.time()
+    os.replace(pl.p(rel) + ".part", pl.p(rel))
+    pl.record(rel, sha, source)
+    say(f"OK {rel} from {src} ({human(total)})")
+    return sha
+
+
+# ---------------------------------------------------------------- items
+def item_ubuntu(pl, a):
+    sums = None
+    if not a.no_fetch:
+        try:
+            sums = get_bytes(f"{UBUNTU}/SHA256SUMS").decode()
+        except Exception as e:  # noqa: BLE001
+            say(f"WARN Canonical SHA256SUMS not reachable: {e}")
+    want = None
+    if sums:
+        m = [l for l in sums.splitlines() if re.search(r"ubuntu-24\.04[.\d]*-desktop-amd64\.iso", l)]
+        if m:
+            sha, name = m[-1].split()[0], m[-1].split()[-1].lstrip("*")
+            want = (name, sha)
+    for f in find_local(a.dirs, r"ubuntu-24\.04[.\d]*-desktop-amd64\.iso", 1 << 30):
+        name = os.path.basename(f)
+        if want and name != want[0]:
+            say(f"INFO {name} is not the newest point release ({want[0]}): kept only if nothing newer")
+        if not want or name == want[0]:
+            if place(pl, f, f"ubuntu/{name}", want[1] if want else None, "local (Canonical SHA256SUMS)" if want else "local"):
+                prune(pl, "ubuntu", name); return
+    if want and not a.no_fetch:
+        rel = f"ubuntu/{want[0]}"
+        if pl.have(rel) and pl.ensure_hash(rel) == want[1]:
+            say(f"OK {rel} up to date"); return
+        sha = fetch(f"{UBUNTU}/{want[0]}", pl.p(rel), sha256=want[1])
+        pl.record(rel, sha, f"{UBUNTU}/{want[0]}"); prune(pl, "ubuntu", want[0]); return
+    if not any(n.endswith(".iso") for n in os.listdir(pl.p("ubuntu")) if os.path.isdir(pl.p("ubuntu"))):
+        pl.missing.append(("Ubuntu 24.04 desktop ISO", UBUNTU, "~6.3 GB"))
+
+
+def prune(pl, folder, keep):
+    d = pl.p(folder)
+    for fn in os.listdir(d):
+        if fn != keep and fn.endswith(".iso"):
+            os.remove(os.path.join(d, fn)); pl.drop(f"{folder}/{fn}"); say(f"OK removed older {folder}/{fn}")
+
+
+def item_windows(pl, a):
+    # Your answer file (no key, no password: activation comes from the firmware MSDM table). Newest wins.
+    xmls = find_local(a.dirs, r"autounattend(\.e2e)?\.xml")
+    xmls = [x for x in xmls if x.endswith(".e2e.xml")] or xmls
+    if xmls:
+        place(pl, xmls[0], "windows/autounattend.xml", None, "local (your answer file)")
+    # Microsoft's links expire: the ISO always comes from a local copy (the download page, guided by Stage 0).
+    if any(fn.lower().endswith(".iso") for fn in (os.listdir(pl.p("windows")) if os.path.isdir(pl.p("windows")) else [])):
+        for fn in os.listdir(pl.p("windows")):
+            if fn.lower().endswith(".iso"):
+                pl.ensure_hash(f"windows/{fn}"); say(f"OK windows/{fn} in the payload")
+        return
+    hits = find_local(a.dirs, r"Win11.*\.iso", 4 << 30)
+    if hits:
+        place(pl, hits[0], f"windows/{os.path.basename(hits[0])}", None, "local (compare with Microsoft's published hash)")
+    else:
+        pl.missing.append(("Windows 11 ISO (x64, English)", "https://www.microsoft.com/software-download/windows11", "~7.9 GB"))
+
+
+def item_virtio(pl, a):
+    rel = "virtio/virtio-win.iso"
+    hits = find_local(a.dirs, r"virtio-win.*\.iso", 100 << 20)
+    if hits and not pl.have(rel):
+        place(pl, hits[0], rel); return
+    if a.no_fetch:
+        if not pl.have(rel):
+            pl.missing.append(("virtio-win.iso", VIRTIO_URL, "~0.7 GB"))
+        return
+    size = int(http(VIRTIO_URL).headers.get("Content-Length") or 0)
+    if pl.have(rel) and os.path.getsize(pl.p(rel)) == size:
+        say(f"OK {rel} up to date"); return
+    pl.record(rel, fetch(VIRTIO_URL, pl.p(rel), size=size or None), VIRTIO_URL)
+
+
+def item_macos(pl, a):
+    d = pl.p("macos")
+    have = [fn for fn in (os.listdir(d) if os.path.isdir(d) else []) if re.fullmatch(r"InstallAssistant.*\.pkg", fn)]
+    if not have:
+        for f in find_local(a.dirs, r"InstallAssistant.*\.pkg", 8 << 30):
+            side = f + ".sha256"   # written by fetch-macos-tahoe.ps1 after the catalog size check
+            want = open(side).read().split()[0] if os.path.exists(side) else None
+            if place(pl, f, f"macos/{os.path.basename(f)}", want, "local (Apple catalog, size-checked)"):
+                if os.path.exists(f + ".integrityDataV1"):
+                    place(pl, f + ".integrityDataV1", f"macos/{os.path.basename(f)}.integrityDataV1")
+                have = [os.path.basename(f)]; break
+    if not have:
+        pl.missing.append(("macOS FULL installer (InstallAssistant.pkg)", "Apple software catalog (fetch-macos-tahoe.ps1)", "~17 GB"))
+    rel = "macos/OSX-KVM.tar.gz"
+    if not pl.have(rel):
+        hits = find_local(a.dirs, r"OSX-KVM.*\.tar\.gz", 1 << 20)
+        if hits:
+            place(pl, hits[0], rel)
+        elif a.no_fetch:
+            pl.missing.append(("OSX-KVM (OpenCore image, OVMF)", OSXKVM_TAR, "~0.1 GB"))
+        else:
+            pl.record(rel, fetch(OSXKVM_TAR, pl.p(rel)), OSXKVM_TAR)
+
+
+def item_mame_rom(pl, a):
+    hits = find_local(a.dirs, r"mame\d+b?_x64\.exe", 10 << 20)
+    if hits:
+        place(pl, hits[0], f"mame/{os.path.basename(hits[0])}")
+    roms = find_local(a.dirs, r"dkong\.zip")
+    if roms:
+        place(pl, roms[0], "roms/dkong.zip")
+    elif not pl.have("roms/dkong.zip"):
+        pl.missing.append(("dkong.zip (your own ROM dump)", "you", "22 KB"))
+
+
+def item_claude(pl, a):
+    if a.no_fetch:
+        for rel in ("claude/windows/claude.exe", "claude/macos/claude"):
+            if not pl.have(rel):
+                pl.missing.append((f"Claude Code binary ({rel})", CLAUDE_INSTALL_SH, "~0.2 GB"))
+        return
+    try:
+        sh = get_bytes(CLAUDE_INSTALL_SH).decode()
+        bucket = re.search(r'GCS_BUCKET="([^"]+)"', sh).group(1)
+        ver = get_bytes(f"{bucket}/stable").decode().strip()
+        man = json.loads(get_bytes(f"{bucket}/{ver}/manifest.json"))
+        for plat, rel, name in (("win32-x64", "claude/windows/claude.exe", "claude.exe"),
+                                ("darwin-x64", "claude/macos/claude", "claude"),
+                                ("linux-x64", "claude/linux/claude", "claude")):
+            sha = man["platforms"][plat]["checksum"]
+            if pl.have(rel) and pl.ensure_hash(rel) == sha:
+                say(f"OK {rel} {ver} up to date"); continue
+            pl.record(rel, fetch(f"{bucket}/{ver}/{plat}/{name}", pl.p(rel), sha256=sha), f"Claude Code {ver} ({plat})")
+        with open(pl.p("claude/VERSION"), "w") as f:
+            f.write(ver + "\n")
+    except Exception as e:  # noqa: BLE001
+        say(f"WARN Claude Code binaries: {e}")
+        pl.missing.append(("Claude Code binaries (Windows/macOS)", CLAUDE_INSTALL_SH, "~0.2 GB each"))
+    for rel, url in CLAUDE_DESKTOP.items():
+        rel = "claude/" + rel
+        try:
+            with http(url) as r:
+                size = int(r.headers.get("Content-Length") or 0); final = r.geturl()
+            if pl.have(rel) and os.path.getsize(pl.p(rel)) == size and pl.meta["items"].get(rel, {}).get("note") == final:
+                say(f"OK {rel} up to date"); continue
+            pl.record(rel, fetch(final, pl.p(rel), size=size or None), url, note=final)
+        except Exception as e:  # noqa: BLE001
+            say(f"WARN {rel}: {e}")
+            if not pl.have(rel):
+                pl.missing.append((f"Claude desktop ({rel})", url, "~0.2 GB"))
+
+
+def item_ai(pl, a):
+    if not a.ai:
+        return
+    if a.no_fetch:
+        if not pl.have("ai/ollama-linux-amd64.tgz"):
+            pl.missing.append(("Ollama + models + Open WebUI (optional AI stack)", "ollama.com / ghcr.io", "~8 GB"))
+        return
+    rel = "ai/ollama-linux-amd64.tgz"
+    size = int(http(OLLAMA_TGZ).headers.get("Content-Length") or 0)
+    if not (pl.have(rel) and os.path.getsize(pl.p(rel)) == size):
+        pl.record(rel, fetch(OLLAMA_TGZ, pl.p(rel), size=size or None), OLLAMA_TGZ)
+    for model in AI_MODELS:  # ollama's own layout: manifests/... + blobs/sha256-...
+        name, tag = (model.split(":") + ["latest"])[:2]
+        mrel = f"ai/ollama-models/manifests/registry.ollama.ai/library/{name}/{tag}"
+        man = get_bytes(f"{OLLAMA_REG}/v2/library/{name}/manifests/{tag}",
+                        headers={"Accept": "application/vnd.docker.distribution.manifest.v2+json"})
+        for layer in json.loads(man)["layers"] + [json.loads(man)["config"]]:
+            dg = layer["digest"].split(":")[1]
+            brel = f"ai/ollama-models/blobs/sha256-{dg}"
+            if pl.have(brel) and pl.ensure_hash(brel) == dg:
+                continue
+            pl.record(brel, fetch(f"{OLLAMA_REG}/v2/library/{name}/blobs/sha256:{dg}", pl.p(brel), sha256=dg,
+                                  label=f"{model} {dg[:12]}"), f"ollama {model}")
+        os.makedirs(os.path.dirname(pl.p(mrel)), exist_ok=True)
+        with open(pl.p(mrel), "wb") as f:
+            f.write(man)
+        say(f"OK model {model}")
+    say("INFO Open WebUI image: pulled by docker on first online boot (docker save tar not built here)")
+
+
+# ---------------------------------------------------------------- apt: indexes, resolver, flat repo
+def vercmp(a, b):
+    """Debian version comparison (dpkg's algorithm)."""
+    def split(v):
+        e, _, rest = v.rpartition(":") if ":" in v else ("0", "", v)
+        u, _, r = rest.rpartition("-") if "-" in rest else (rest, "", "0")
+        return int(e or 0), u, r
+
+    def order(c):
+        if c == "~": return -1
+        if c.isdigit(): return 0
+        if c.isalpha(): return ord(c)
+        return ord(c) + 256
+
+    def cmp(x, y):
+        while x or y:
+            nx = re.match(r"\D*", x).group(); ny = re.match(r"\D*", y).group()
+            for i in range(max(len(nx), len(ny))):
+                cx = order(nx[i]) if i < len(nx) else 0; cy = order(ny[i]) if i < len(ny) else 0
+                if cx != cy: return -1 if cx < cy else 1
+            x = x[len(nx):]; y = y[len(ny):]
+            dx = re.match(r"\d*", x).group(); dy = re.match(r"\d*", y).group()
+            ix = int(dx or 0); iy = int(dy or 0)
+            if ix != iy: return -1 if ix < iy else 1
+            x = x[len(dx):]; y = y[len(dy):]
+        return 0
+    ea, ua, ra = split(a); eb, ub, rb = split(b)
+    if ea != eb: return -1 if ea < eb else 1
+    return cmp(ua, ub) or cmp(ra, rb)
+
+
+def parse_stanzas(text):
+    for block in re.split(r"\n\s*\n", text):
+        if block.strip():
+            d = {}; key = None
+            for line in block.splitlines():
+                if line[:1] in (" ", "\t") and key:
+                    d[key] += "\n" + line
+                elif ":" in line:
+                    key, _, v = line.partition(":"); d[key] = v.strip()
+            d["_raw"] = block.strip("\n")
+            yield d
+
+
+def load_sources(pl, a):
+    """Fetch InRelease + binary-amd64 Packages per source into apt/upstream/<id>/; returns list of stanzas."""
+    all_st = []
+    for sid, base, suite, comps, kind in APT_SOURCES:
+        up = f"apt/upstream/{sid}"
+        os.makedirs(pl.p(up), exist_ok=True)
+        if not a.no_fetch:
+            inrel = get_bytes(f"{base}/dists/{suite}/InRelease")
+            with open(pl.p(f"{up}/InRelease"), "wb") as f:
+                f.write(inrel)
+        if not pl.have(f"{up}/InRelease"):
+            raise IOError(f"no apt index for {sid} (offline and none cached)")
+        text = open(pl.p(f"{up}/InRelease"), encoding="utf-8", errors="replace").read()
+        sha = {}
+        insha = False
+        for line in text.splitlines():
+            if line.startswith("SHA256:"): insha = True; continue
+            if insha:
+                if not line.startswith(" "): insha = False; continue
+                h, sz, name = line.split(); sha[name] = (h, int(sz))
+        for comp in comps:
+            for ext, dec in ((".xz", lzma.decompress), (".gz", gzip.decompress), (".bz2", bz2.decompress), ("", lambda b: b)):
+                name = f"{comp}/binary-amd64/Packages{ext}"
+                if name not in sha:
+                    continue
+                rel = f"{up}/{comp}-binary-amd64-Packages{ext}"
+                if not (pl.have(rel) and hashlib.sha256(open(pl.p(rel), "rb").read()).hexdigest() == sha[name][0]):
+                    if a.no_fetch:
+                        raise IOError(f"{sid} {name}: not cached")
+                    fetch(f"{base}/dists/{suite}/{name}", pl.p(rel), sha256=sha[name][0], quiet=True)
+                for st in parse_stanzas(dec(open(pl.p(rel), "rb").read()).decode("utf-8", "replace")):
+                    st["_base"] = base; st["_src"] = sid
+                    all_st.append(st)
+                break
+        say(f"OK apt index {sid} ({kind} key)")
+    for name, url in CLAUDE_KEYS.items():
+        rel = f"apt/keys/{name}"
+        if not a.no_fetch:
+            os.makedirs(pl.p("apt/keys"), exist_ok=True)
+            with open(pl.p(rel), "wb") as f:
+                f.write(get_bytes(url))
+    return all_st
+
+
+def resolve(stanzas, wanted, with_required=True):
+    best, provides = {}, {}
+    for st in stanzas:
+        if st.get("Architecture") not in ("amd64", "all"):
+            continue
+        n = st["Package"]
+        if n not in best or vercmp(st["Version"], best[n]["Version"]) > 0:
+            best[n] = st
+    for n, st in best.items():
+        for p in re.split(r"\s*,\s*", st.get("Provides", "")):
+            if p:
+                provides.setdefault(re.sub(r"\s*\(.*", "", p).split(":")[0], []).append(n)
+    todo = list(wanted)
+    if with_required:  # mmdebstrap (launcher OS) needs the essential + required base too
+        todo += [n for n, st in best.items() if st.get("Essential") == "yes" or st.get("Priority") == "required"]
+    chosen, unresolved = {}, []
+    while todo:
+        n = todo.pop()
+        if n in chosen:
+            continue
+        if n not in best:
+            if n in provides:
+                n = sorted(provides[n])[0]
+                if n in chosen:
+                    continue
+            else:
+                unresolved.append(n); continue
+        st = best[n]; chosen[n] = st
+        for field in ("Pre-Depends", "Depends"):
+            for clause in filter(None, re.split(r"\s*,\s*", st.get(field, "").replace("\n", " "))):
+                alts = [re.sub(r"\s*\(.*?\)|\s*\[.*?\]|:\w+", "", x).strip() for x in clause.split("|")]
+                if any(x in chosen for x in alts):
+                    continue
+                pick = next((x for x in alts if x in best), None) or next((x for x in alts if x in provides), None)
+                if pick:
+                    todo.append(pick)
+                else:
+                    unresolved.append(f"{n} -> {clause}")
+    return chosen, unresolved
+
+
+def item_apt(pl, a):
+    try:
+        stanzas = load_sources(pl, a)
+    except Exception as e:  # noqa: BLE001
+        say(f"WARN apt: {e}")
+        if not pl.have("apt/Packages"):
+            pl.missing.append(("apt packages (MAME, QEMU, OVMF, swtpm, LUKS/LVM/TPM tools, rEFInd, Claude ...)", ARCHIVE, "~3-4 GB"))
+        return
+    wanted = PKG_LIVE + PKG_HOST + PKG_CLAUDE + PKG_LAUNCHER + (PKG_AI if a.ai else [])
+    chosen, unresolved = resolve(stanzas, wanted)
+    hard = [u for u in unresolved if "->" not in u]
+    for u in unresolved:
+        say(f"WARN apt unresolved: {u}")
+    if hard:
+        pl.missing.append(("apt packages not found in any source: " + " ".join(sorted(set(hard))), ARCHIVE, "?"))
+    os.makedirs(pl.p("apt/pool"), exist_ok=True)
+    total = sum(int(st["Size"]) for st in chosen.values())
+    say(f"INFO apt: {len(chosen)} packages, {human(total)}")
+    jobs, done = [], [0]
+    have_pool = set(os.listdir(pl.p("apt/pool")))
+
+    def get(st):
+        fn = os.path.basename(st["Filename"])
+        rel = f"apt/pool/{fn}"
+        if fn in have_pool and os.path.getsize(pl.p(rel)) == int(st["Size"]) and pl.known_hash(rel) == st["SHA256"]:
+            pass
+        elif a.no_fetch:
+            raise IOError(f"{fn} not in the pool (offline)")
+        else:
+            fetch(f"{st['_base']}/{st['Filename']}", pl.p(rel), size=int(st["Size"]), sha256=st["SHA256"], quiet=True)
+            pl.record(rel, st["SHA256"], st["_src"])
+        done[0] += int(st["Size"])
+        progress("apt packages", done[0], total)
+        return fn
+
+    with ThreadPoolExecutor(4) as ex:
+        keep = set(ex.map(get, chosen.values()))
+    for fn in have_pool - keep:  # refresh: superseded versions go
+        if fn.endswith(".deb"):
+            os.remove(pl.p(f"apt/pool/{fn}")); pl.drop(f"apt/pool/{fn}")
+    out = []
+    for n in sorted(chosen):
+        raw = chosen[n]["_raw"]
+        raw = re.sub(r"(?m)^Filename: .*$", f"Filename: pool/{os.path.basename(chosen[n]['Filename'])}", raw)
+        out.append(raw)
+    data = ("\n\n".join(out) + "\n").encode()
+    with open(pl.p("apt/Packages"), "wb") as f:
+        f.write(data)
+    with gzip.open(pl.p("apt/Packages.gz"), "wb", 9) as f:
+        f.write(data)
+    with open(pl.p("apt/sources.json"), "w", encoding="utf-8") as f:
+        json.dump([{"id": s[0], "url": s[1], "suite": s[2], "components": s[3], "keyring": s[4]} for s in APT_SOURCES], f, indent=1)
+    say(f"OK apt repo: {len(chosen)} packages, {human(total)}")
+
+
+# ---------------------------------------------------------------- commands
+def cmd_verify(pl):
+    sums = pl.p("SHA256SUMS")
+    if not os.path.exists(sums):
+        say("FAIL no SHA256SUMS"); return 1
+    lines = [l.split(None, 1) for l in open(sums, encoding="ascii").read().splitlines() if l.strip()]
+    total = sum(os.path.getsize(pl.p(r.strip())) for _, r in lines if pl.have(r.strip()))
+    done, bad = 0, 0
+    for sha, rel in lines:
+        rel = rel.strip()
+        if not pl.have(rel):
+            say(f"FAIL missing {rel}"); bad += 1; continue
+        h = hashlib.sha256()
+        with open(pl.p(rel), "rb") as f:
+            while True:
+                b = f.read(8 << 20)
+                if not b: break
+                h.update(b); done += len(b)
+                progress("verify payload", done, total)
+        if h.hexdigest() != sha:
+            say(f"FAIL MISMATCH {rel}"); bad += 1
+    say(f"{'OK' if not bad else 'FAIL'} verify: {len(lines) - bad}/{len(lines)} files")
+    return 0 if not bad else 1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd", choices=["build", "refresh", "verify", "status"])
+    ap.add_argument("root")
+    ap.add_argument("--from", dest="dirs", action="append", default=[], help="folders with local copies to reuse")
+    ap.add_argument("--no-fetch", action="store_true", help="never touch the network")
+    ap.add_argument("--ai", action="store_true", help="include the optional AI stack (Ollama, models)")
+    ap.add_argument("--only", default="", help="comma list of items (ubuntu,windows,virtio,macos,mame,claude,apt,ai)")
+    a = ap.parse_args()
+    pl = Payload(a.root)
+    os.makedirs(pl.root, exist_ok=True)
+    if a.cmd == "verify":
+        sys.exit(cmd_verify(pl))
+    if a.cmd == "status":
+        a.no_fetch = True
+    items = {"ubuntu": item_ubuntu, "windows": item_windows, "virtio": item_virtio, "macos": item_macos,
+             "mame": item_mame_rom, "claude": item_claude, "apt": item_apt, "ai": item_ai}
+    only = [x for x in a.only.split(",") if x] or list(items)
+    for name in only:
+        say(f"STEP {name}")
+        try:
+            items[name](pl, a)
+        except Exception as e:  # noqa: BLE001
+            say(f"FAIL {name}: {e}")
+            pl.missing.append((name, "see log", "?"))
+    if a.cmd != "status":
+        pl.write()
+    for what, src, size in pl.missing:
+        say(f"MISSING {what} | {src} | {size}")
+    sys.exit(2 if pl.missing else 0)
+
+
+if __name__ == "__main__":
+    main()

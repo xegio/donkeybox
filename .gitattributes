@@ -1,0 +1,9 @@
+# Line endings are fixed here, whatever core.autocrlf says: the kit goes onto a Linux stick from any checkout.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.bmp binary
+*.zip binary
+*.pyc binary
+dist/* -text

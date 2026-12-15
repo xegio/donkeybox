@@ -4,8 +4,18 @@
 set -uo pipefail
 echo "DonkeyBox: installing Claude Code and the Claude desktop app"
 
-# 1. Claude Code, official native installer (lands in ~/.local/bin, updates itself).
-curl -fsSL https://claude.ai/install.sh | bash || echo "! Claude Code installer failed"
+# Offline (DonkeyBox stick / installer disk): the files sit next to this script (the payload's claude/macos/).
+here=$(cd "$(dirname "$0")" && pwd)
+local_bin=""; for c in "$here/claude/macos/claude" "$here/claude" "$here/../claude/macos/claude"; do [[ -f $c ]] && { local_bin=$c; break; }; done
+local_dmg=""; for c in "$here/claude/macos/Claude.dmg" "$here/Claude.dmg" "$here/../claude/macos/Claude.dmg"; do [[ -f $c ]] && { local_dmg=$c; break; }; done
+
+# 1. Claude Code: the copy from the stick (no network), else the official native installer (lands in ~/.local/bin).
+if [[ -n $local_bin ]]; then
+  mkdir -p "$HOME/.local/bin" && cp "$local_bin" "$HOME/.local/bin/claude" && chmod 755 "$HOME/.local/bin/claude"
+  xattr -d com.apple.quarantine "$HOME/.local/bin/claude" 2>/dev/null; echo "Claude Code copied from the stick (offline)"
+else
+  curl -fsSL https://claude.ai/install.sh | bash || echo "! Claude Code installer failed"
+fi
 
 # 2. PATH for every new Terminal window (zsh is the macOS default; bash too if it's in use).
 line='export PATH="$HOME/.local/bin:$PATH"'
@@ -17,7 +27,7 @@ done
 # 3. Claude desktop app from Anthropic's download (skip with CLAUDE_DESKTOP=no).
 if [[ ${CLAUDE_DESKTOP:-yes} == yes && ! -d /Applications/Claude.app ]]; then
   dmg=$(mktemp -d)/Claude.dmg
-  if curl -fL --progress-bar -o "$dmg" 'https://claude.ai/claude-code/desktop-download?platform=mac'; then
+  if { [[ -n $local_dmg ]] && cp "$local_dmg" "$dmg"; } || curl -fL --progress-bar -o "$dmg" 'https://claude.ai/claude-code/desktop-download?platform=mac'; then
     mnt=$(hdiutil attach -nobrowse -readonly "$dmg" | awk -F'\t' '/\/Volumes\//{print $NF; exit}')
     if [[ -n $mnt && -d $mnt/Claude.app ]]; then
       ditto "$mnt/Claude.app" /Applications/Claude.app && echo "Claude.app copied to /Applications"
@@ -36,4 +46,5 @@ if [[ ${CLAUDE_DESKTOP:-yes} == yes ]]; then
   else echo "✗ Claude desktop app missing"; ok=0; fi
 fi
 (( ok )) && echo "All done. Open Claude from Applications and sign in." || echo "Something's missing: run this again."
-read -r -p "Press Return to close."
+[[ -t 0 ]] && read -r -p "Press Return to close."
+(( ok ))

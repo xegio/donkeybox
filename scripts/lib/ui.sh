@@ -13,7 +13,10 @@ LOG_FILE=${LOG_FILE:-/tmp/donkeybox.log}
 DASH_DIR=${DASH_DIR:-}
 
 _ts() { date '+%H:%M:%S'; }
-_logfile() { printf '%s %s\n' "$(_ts)" "$*" >>"$LOG_FILE"; local m=${*#* }; _ship "${1%% *}" "${m#"${m%%[! ]*}"}"; }
+_logfile() { printf '%s %s\n' "$(_ts)" "$*" >>"$LOG_FILE"
+  # Practice runs: the same line on the VM's serial port, so the host keeps a log across every reboot.
+  [[ -n ${DBX_SERIAL:-} ]] && printf 'DBX %s %s\n' "$(_ts)" "$*" >"$DBX_SERIAL" 2>/dev/null || true
+local m=${*#* }; _ship "${1%% *}" "${m#"${m%%[! ]*}"}"; }
 
 # ---- Structured logs, ready for an aggregator ----
 # Every log line also goes, as one JSON object, to:
@@ -143,8 +146,11 @@ run_metered() {
   rc=0; wait "$pid" || rc=$?
   printf '\r\e[K'
   if ((rc == 0)); then ok "$label done in $(fmt_t $(( $(date +%s) - start )))"; dash_progress "" 0 ""
+  elif [[ -n ${METER_NODIE:-} ]]; then warn "$label failed (exit $rc)"; dash_progress "" 0 ""; return "$rc"
   else die "$label failed (exit $rc). See $LOG_FILE"; fi
 }
+# Same meter, but a failure returns its exit code instead of stopping DonkeyBox (the caller decides).
+run_metered_ok() { METER_NODIE=1 run_metered "$@"; }
 
 # ---------- sound: your own WAVs from the stick's donkeybox/sounds/ win, else our original chiptunes ----------
 SOUND_DIR=""

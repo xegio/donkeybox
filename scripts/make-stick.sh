@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
 # DonkeyBox stick maker for Linux: the same job as windows/donkeybox.ps1, from any Ubuntu/Debian machine,
-# including a finished DonkeyBox laptop (to make your next one) or the DonkeyBox live session itself
-# (a Tails-style clone).
+# including a finished DonkeyBox laptop (to make your next one) or the DonkeyBox live session itself.
 #
 #   One-liner:   curl -fsSL https://raw.githubusercontent.com/xegio/donkeybox/main/install.sh | bash
-#   From a kit:  sudo ./scripts/make-stick.sh [path/to/dkong.zip]
+#   From a kit:  sudo ./scripts/make-stick.sh [options] [path/to/dkong.zip]
 #
-# Builds a 16 GB FAT32 stick with the Ubuntu 24.04.x live system, the DonkeyBox kit and your ROM.
-# STATUS: 0.1.0-alpha, UNTESTED on real sticks.
+# Ready-to-go stick, two partitions:
+#   1  DONKEYBOX   FAT32 8 GB: Ubuntu live + kit + cloud-init seed (DonkeyBox starts by itself), no persistence
+#   2  DBXPAYLOAD  exFAT, the rest: every download the install needs + SHA256SUMS (tools/payload.py)
+# Options:
+#   --live-only      rebuild only partition 1, from the payload's Ubuntu ISO (no download, partition 2 untouched)
+#   --refresh        partition 2: fetch only what changed or is missing, rewrite SHA256SUMS
+#   --no-fetch       never download; list what is missing
+#   --from DIR       folder with local copies to reuse (repeatable)
+#   --disk DEV       the stick (no question)      --yes   no questions      --ai   include the AI stack
+# msdm.bin (private/) survives every rebuild and is checked by SHA256 (MATCH / MISMATCH only).
+# STATUS: 0.4.0-alpha, UNTESTED on real sticks.
 set -Eeuo pipefail
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 REPO=$(dirname "$(dirname "$SELF")")
@@ -18,74 +26,140 @@ trap 'die "line $LINENO: $BASH_COMMAND"' ERR
 [[ $EUID -eq 0 ]] || exec sudo -E "$SELF" "$@"
 touch "$LOG_FILE"
 
-RELEASE=https://releases.ubuntu.com/24.04
 WORK=${DONKEYBOX_WORK:-/var/cache/donkeybox}      # internal disk, never the stick
-STICK_GIB=16
+LIVE_GIB=8
+MODE=build FETCH=yes YES=no AI=no dev="" ROM=""; FROM=("$WORK")
+while (($#)); do
+  case $1 in
+    --live-only) MODE=live ;; --refresh) MODE=refresh ;; --no-fetch) FETCH=no ;; --yes) YES=yes ;; --ai) AI=yes ;;
+    --from) FROM+=("$2"); shift ;; --disk) dev=$2; shift ;;
+    -*) die "Unknown option $1" ;; *) ROM=$1 ;;
+  esac; shift
+done
 mkdir -p "$WORK"
-banner "DonkeyBox $(cat "$REPO/VERSION") - build a DonkeyBox stick (Linux)"
+banner "DonkeyBox $(cat "$REPO/VERSION") - ready-to-go stick (Linux): $MODE"
 
 # ---- Donkey Kong is mandatory ----
-ROM=${1:-}
 if [[ -z $ROM && -f $REPO/roms/dkong.zip ]]; then ROM=$REPO/roms/dkong.zip; info "Using the ROM from this kit"; fi
-if [[ -z $ROM ]] && command -v zenity >/dev/null && [[ -n ${SUDO_USER:-} ]]; then
+if [[ -z $ROM && -f $WORK/dkong.zip ]]; then ROM=$WORK/dkong.zip; fi
+if [[ -z $ROM && $YES != yes ]] && command -v zenity >/dev/null && [[ -n ${SUDO_USER:-} ]]; then
   ROM=$(sudo -u "$SUDO_USER" env DISPLAY="${DISPLAY:-:0}" zenity --file-selection \
         --title='DonkeyBox: pick your Donkey Kong ROM (dkong.zip). Mandatory.' --file-filter='*.zip' 2>/dev/null || true)
 fi
-[[ -z $ROM ]] && read -r -p "Path to your dkong.zip: " ROM
+[[ -z $ROM && $YES != yes ]] && read -r -p "Path to your dkong.zip: " ROM
 [[ -f $ROM ]] || die "No ROM, no DonkeyBox. How to get one: https://github.com/xegio/donkeybox#getting-a-rom"
 (( $(python3 -I -c 'import sys,zipfile;print(len(zipfile.ZipFile(sys.argv[1]).namelist()))' "$ROM" 2>/dev/null || echo 0) >= 5 )) \
   || die "$ROM doesn't look like a Donkey Kong ROM set. No ROM, no DonkeyBox."
 ROMDIR=$(dirname "$(readlink -f "$ROM")")
+cp -f "$ROM" "$WORK/dkong.zip" 2>/dev/null || true
 ok "ROM: $ROM"
-
-# ---- Ubuntu ISO, verified ----
-line=$(curl -fsSL "$RELEASE/SHA256SUMS" | grep -E 'ubuntu-24\.04[.0-9]*-desktop-amd64\.iso' | tail -1)
-sha=${line%% *}; name=${line##*[ *]}
-iso=$WORK/$name
-info "Ubuntu: $name"
-download "$RELEASE/$name" "$iso" "Download Ubuntu"
-run_metered "Verify SHA256" 0 "echo 0" -- bash -c "echo '$sha  $iso' | sha256sum -c --quiet"
 
 # ---- pick the stick ----
 bootdisk=$(lsblk -no PKNAME "$(findmnt -no SOURCE /cdrom 2>/dev/null || findmnt -no SOURCE /)" 2>/dev/null | head -1 || true)
-info "USB disks:"
-lsblk -dpno NAME,SIZE,MODEL,TRAN | awk '$NF=="usb"' | sed 's/^/    /'
-guess=$(lsblk -dpno NAME,TRAN | awk '$2=="usb"{print $1}' | grep -v "/$bootdisk\$" | head -1 || true)
-read -r -p "Stick to ERASE [${guess:-none found}]: " dev; dev=${dev:-$guess}
+if [[ -z $dev ]]; then
+  info "USB disks:"; lsblk -dpno NAME,SIZE,MODEL,TRAN | awk '$NF=="usb"' | sed 's/^/    /'
+  guess=$(lsblk -dpno NAME,TRAN | awk '$2=="usb"{print $1}' | grep -v "/$bootdisk\$" | head -1 || true)
+  read -r -p "Stick [${guess:-none found}]: " dev; dev=${dev:-$guess}
+fi
 [[ -b $dev ]] || die "$dev is not a disk"
-[[ $(lsblk -dno TRAN "$dev") == usb ]] || die "$dev is not a USB disk. Refusing."
+[[ $(lsblk -dno TRAN "$dev") == usb || $(lsblk -dno TYPE "$dev") == loop ]] || die "$dev is not a USB disk. Refusing."
 [[ $(basename "$dev") != "$bootdisk" ]] || die "$dev is the disk this system is running from. Plug in a second stick."
-(( $(lsblk -bdno SIZE "$dev") >= STICK_GIB * 1024**3 )) || die "$dev is smaller than $STICK_GIB GB"
-ask_exact "This ERASES $dev ($(lsblk -dno MODEL "$dev"), $(lsblk -dno SIZE "$dev"))." ERASE || die "Stopped. Nothing changed."
-
-# ---- FAT32 stick with the ISO's files ----
+partof() { lsblk -lnpo NAME,LABEL "$dev" | awk -v l="$1" '$2==l{print $1}' | head -1; }
+case $MODE in
+  build)   ask_what="This ERASES $dev ($(lsblk -dno MODEL "$dev"), $(lsblk -dno SIZE "$dev"))." ;;
+  live)    ask_what="This rebuilds ONLY the live partition on $dev (the payload partition is not touched)." ;;
+  refresh) ask_what="" ;;
+esac
+[[ -z $ask_what || $YES == yes ]] || ask_exact "$ask_what" ERASE || die "Stopped. Nothing changed."
 for p in $(lsblk -lnpo NAME "$dev" | tail -n +2); do umount "$p" 2>/dev/null || true; done
-wipefs -a "$dev" >>"$LOG_FILE"
-printf 'label: gpt\nsize=%dGiB, type=U, name=DONKEYBOX\n' "$STICK_GIB" | sfdisk --wipe always "$dev" >>"$LOG_FILE"
-partprobe "$dev"; udevadm settle
-part=$(lsblk -lnpo NAME "$dev" | sed -n 2p)
-mkfs.vfat -F 32 -n DONKEYBOX "$part" >>"$LOG_FILE"
-mnt=$(mktemp -d); src=$(mktemp -d)
-mount "$part" "$mnt"; mount -o loop,ro "$iso" "$src"
-big=$(find "$src" -type f -size +4095M | head -1)
-[[ -z $big ]] || die "File over 4 GB in the ISO ($big); FAT32 can't hold it."
-run_metered "Copy Ubuntu to the stick" "$(du -sb "$src" | cut -f1)" "du -sb '$mnt' | cut -f1" -- \
-  cp -rT "$src" "$mnt"
-umount "$src"; rmdir "$src"
 
-# ---- the kit, the ROM, your extras ----
-mkdir -p "$mnt/donkeybox/roms"
-tar -C "$REPO" --exclude=.git --exclude=private --exclude=roms --exclude=art --exclude=sounds --exclude=dist -cf - . |
-  tar -C "$mnt/donkeybox" --no-same-owner -xf -
-cp "$ROM" "$mnt/donkeybox/roms/dkong.zip"
-# Cloning from a DonkeyBox stick or laptop: bring its own art/sounds along.
-for d in art sounds; do [[ -d $REPO/$d ]] && cp -r "$REPO/$d" "$mnt/donkeybox/"; done
-if [[ -f $ROMDIR/ape.txt ]]; then mkdir -p "$mnt/donkeybox/art"; cp "$ROMDIR/ape.txt" "$mnt/donkeybox/art/"; ok "Your banner art is on board"; fi
-for w in phase "done" fail; do
-  [[ -f $ROMDIR/$w.wav ]] && { mkdir -p "$mnt/donkeybox/sounds"; cp "$ROMDIR/$w.wav" "$mnt/donkeybox/sounds/"; ok "Your $w.wav is on board"; }
-done
-[[ -f $REPO/../donkeybox.conf ]] && cp "$REPO/../donkeybox.conf" "$mnt/donkeybox.conf"   # a clone keeps your settings
+# ---- msdm.bin + the stick's settings survive the rebuild ----
+KEEP=$(mktemp -d); chmod 700 "$KEEP"; M1=$(mktemp -d); M2=$(mktemp -d)
+cleanup() { umount "$M1" "$M2" 2>/dev/null || true; rm -rf "$KEEP"; rmdir "$M1" "$M2" 2>/dev/null || true; }
+trap cleanup EXIT
+keep() {
+  local p; for p in "$(partof DONKEYBOX)" "$(partof DBXPAYLOAD)"; do
+    [[ -n $p ]] || continue; mount -o ro "$p" "$M1" 2>/dev/null || continue
+    for d in "$M1/donkeybox/private" "$M1/private"; do [[ -f $d/msdm.bin && ! -f $KEEP/private/msdm.bin ]] && { mkdir -p "$KEEP/private"; cp -r "$d/." "$KEEP/private/"; }; done
+    for f in donkeybox.conf donkeybox-test.pub; do [[ -f $M1/$f ]] && cp "$M1/$f" "$KEEP/"; done
+    umount "$M1"
+  done
+  [[ -n $(ls -A "$KEEP") ]] && ok "Kept msdm.bin / settings from the stick for after the rebuild"; return 0
+}
+
+# ---- partitions ----
+if [[ $MODE == build ]]; then
+  keep
+  wipefs -a "$dev" >>"$LOG_FILE"
+  printf 'label: gpt\nsize=%dGiB, type=U, name=DONKEYBOX\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=DBXPAYLOAD\n' "$LIVE_GIB" |
+    sfdisk --wipe always "$dev" >>"$LOG_FILE"
+  partprobe "$dev"; udevadm settle
+  P1=$(lsblk -lnpo NAME "$dev" | sed -n 2p); P2=$(lsblk -lnpo NAME "$dev" | sed -n 3p)
+  mkfs.vfat -F 32 -n DONKEYBOX "$P1" >>"$LOG_FILE"; mkfs.exfat -L DBXPAYLOAD "$P2" >>"$LOG_FILE"
+  udevadm settle
+else
+  P1=$(partof DONKEYBOX); P2=$(partof DBXPAYLOAD)
+  [[ -n $P2 ]] || die "No DBXPAYLOAD partition on $dev: build the stick first."
+  if [[ $MODE == live ]]; then [[ -n $P1 ]] || die "No DONKEYBOX partition on $dev."; keep; mkfs.vfat -F 32 -n DONKEYBOX "$P1" >>"$LOG_FILE"; fi
+fi
+mount "$P2" "$M2"
+
+# ---- payload ----
+if [[ $MODE != live ]]; then
+  args=("$([[ $MODE == refresh ]] && echo refresh || echo build)" "$M2"); for d in "${FROM[@]}"; do [[ -d $d ]] && args+=(--from "$d"); done
+  [[ $FETCH == no ]] && args+=(--no-fetch); [[ $AI == yes ]] && args+=(--ai)
+  rc=0; python3 -I -u "$REPO/tools/payload.py" "${args[@]}" | while IFS= read -r l; do
+    case $l in PROGRESS*) set -- $l; printf '\r  %s %3s%%  %s / %s   ' "${*:5}" "$2" "$(human "$3")" "$(human "$4")" ;;
+               *) printf '\n'; info "$l" ;; esac; done || rc=$?
+  echo
+  (( rc == 0 || rc == 2 )) || die "payload.py failed (exit $rc)"
+  (( rc == 2 )) && warn "Payload incomplete (MISSING lines above): the install refuses to start until they're there (--refresh)."
+fi
+
+# ---- live partition ----
+restore_msdm() {
+  local ref=""; [[ -f $KEEP/private/msdm.bin ]] && ref=$KEEP/private/msdm.bin
+  [[ -z $ref && -f $M1/donkeybox/private/msdm.bin ]] && ref=$M1/donkeybox/private/msdm.bin
+  [[ -n $ref ]] || { warn "No msdm.bin to keep (the live session saves the firmware's copy on first boot)."; return 0; }
+  mkdir -p "$M1/donkeybox/private"; [[ $ref == "$M1"/* ]] || cp -r "$KEEP/private/." "$M1/donkeybox/private/"
+  if [[ $MODE != live ]]; then mkdir -p "$M2/private"; cp "$M1/donkeybox/private/msdm.bin" "$M2/private/msdm.bin"; fi
+  local a b; a=$(sha256sum <"$M1/donkeybox/private/msdm.bin"); b=$(sha256sum <"$ref")
+  [[ $a == "$b" ]] && ok "msdm.bin on the stick vs the kept copy: SHA256 MATCH" || die "msdm.bin: SHA256 MISMATCH after the rebuild"
+}
+mount "$P1" "$M1"
+if [[ $MODE != refresh ]]; then
+  iso=$(ls "$M2"/ubuntu/ubuntu-24.04*-desktop-amd64.iso 2>/dev/null | sort -V | tail -1 || true)
+  [[ -n $iso ]] || die "No Ubuntu ISO on the payload ($M2/ubuntu): run without --live-only first."
+  sum=$(grep -F "ubuntu/$(basename "$iso")" "$M2/SHA256SUMS" | cut -d' ' -f1 || true)
+  if [[ -n $sum ]]; then
+    run_metered "Check the Ubuntu ISO (SHA256)" "$(stat -c %s "$iso")" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
+      bash -c "echo '$sum  $iso' | sha256sum -c --quiet"
+    ok "Ubuntu ISO: SHA256 MATCH"
+  fi
+  src=$(mktemp -d); mount -o loop,ro "$iso" "$src"
+  big=$(find "$src" -type f -size +4095M | head -1)
+  [[ -z $big ]] || die "File over 4 GB in the ISO ($big); FAT32 can't hold it."
+  run_metered "Live partition (Ubuntu)" "$(du -sb "$src" | cut -f1)" "du -sb '$M1' | cut -f1" -- cp -rT "$src" "$M1"
+  umount "$src"; rmdir "$src"
+  for c in "$M1/boot/grub/grub.cfg" "$M1/boot/grub/loopback.cfg"; do
+    [[ -f $c ]] && ! grep -q ds=nocloud "$c" &&
+      sed -i -E "s|^(\s*linux\s+/casper/\S+)(.*)(\s---)|\1\2 nopersistent 'ds=nocloud;s=file:///cdrom/nocloud/'\3|" "$c"
+  done
+  ok "Boot menu: DonkeyBox starts by itself (cloud-init seed), no persistence partition"
+  mkdir -p "$M1/donkeybox/roms"
+  tar -C "$REPO" --exclude=.git --exclude=private --exclude=roms --exclude=art --exclude=sounds --exclude=dist -cf - . |
+    tar -C "$M1/donkeybox" --no-same-owner -xf -
+  cp -r "$REPO/stick/nocloud" "$M1/nocloud"
+  cp "$ROM" "$M1/donkeybox/roms/dkong.zip"
+  for d in art sounds; do [[ -d $REPO/$d ]] && cp -r "$REPO/$d" "$M1/donkeybox/"; done
+  if [[ -f $ROMDIR/ape.txt ]]; then mkdir -p "$M1/donkeybox/art"; cp "$ROMDIR/ape.txt" "$M1/donkeybox/art/"; ok "Your banner art is on board"; fi
+  for w in phase "done" fail; do
+    [[ -f $ROMDIR/$w.wav ]] && { mkdir -p "$M1/donkeybox/sounds"; cp "$ROMDIR/$w.wav" "$M1/donkeybox/sounds/"; ok "Your $w.wav is on board"; }
+  done
+  for f in donkeybox.conf donkeybox-test.pub; do [[ -f $KEEP/$f ]] && cp "$KEEP/$f" "$M1/$f"; done
+  [[ -f $REPO/../donkeybox.conf && ! -f $M1/donkeybox.conf ]] && cp "$REPO/../donkeybox.conf" "$M1/donkeybox.conf"   # a clone keeps your settings
+fi
+restore_msdm
 run_metered "Flush to the stick" 0 "echo 0" -- sync
-umount "$mnt"; rmdir "$mnt"
 play "done"
-ok "Stick ready. Boot the target laptop from it (F12 on a ThinkPad), then:  sudo /cdrom/donkeybox/scripts/donkeybox.sh"
+ok "Stick ready. Boot the target laptop from it (F12 on a ThinkPad): DonkeyBox starts by itself."

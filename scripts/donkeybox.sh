@@ -17,7 +17,8 @@ export LOG_FILE=/var/log/donkeybox.log
 source "$REPO/scripts/lib/ui.sh"
 # shellcheck source=lib/menu.sh
 source "$REPO/scripts/lib/menu.sh"
-MENU_CONF=/tmp/donkeybox-menu.conf   # the setup menu's choices; moved onto the SSD once it's partitioned
+# shellcheck source=lib/payload.sh
+source "$REPO/scripts/lib/payload.sh"   # ready-to-go stick: offline install from the DBXPAYLOAD partitionMENU_CONF=/tmp/donkeybox-menu.conf   # the setup menu's choices; moved onto the SSD once it's partitioned
 export DONKEYBOX_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (donkeybox/art/ape.txt)
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
 sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in donkeybox/sounds/ on the stick
@@ -74,7 +75,12 @@ if tm; then
     CLI_CONF+="TEST_PASSWORD=$TEST_PASSWORD"$'\n'
   fi
   TEST_USER=${TEST_USER:-beast}
+  # The VM's first serial port goes to a log file on the host (test-vm.ps1): every log line, through every reboot.
+  [[ -c /dev/ttyS0 ]] && { stty -F /dev/ttyS0 115200 -onlcr 2>/dev/null || true; export DBX_SERIAL=/dev/ttyS0; }
 fi
+# Practice runs: a failure also says which guest it hit (linux / windows / macos) for the host's pass/fail table.
+eval "_die_plain() $(declare -f die | tail -n +2)"
+die() { [[ ${TEST_MODE:-no} == yes ]] && e2e_result "${E2E_GUEST:-linux}" FAIL "$*"; _die_plain "$@"; }
 
 # ---- This machine: nothing is tied to one laptop model; "auto" settings follow the hardware ----
 RAM_GIB=$(( $(awk '/MemTotal/{print $2}' /proc/meminfo) / 1024 / 1024 ))
@@ -147,7 +153,7 @@ WIN_URL=https://www.microsoft.com/software-download/windows11
 OSXKVM_URL=https://github.com/kholia/OSX-KVM
 
 # The Windows ISO you download in Firefox: any finished *.iso over 4 GB in Downloads, whatever Microsoft names it.
-win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in "$d"/*.[iI][sS][oO] ${CACHE_DIR:+"$CACHE_DIR"/*.[iI][sS][oO]}; do
+win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in ${PAYLOAD:+"$PAYLOAD"/windows/*.[iI][sS][oO]} "$d"/*.[iI][sS][oO] ${CACHE_DIR:+"$CACHE_DIR"/*.[iI][sS][oO]}; do
     [[ -f $f && ! -e $f.part && $(stat -c %s "$f") -gt 4000000000 ]] && { echo "$f"; return 0; }
   done; return 1; }
 # dkong.zip: next to the kit (stick or /opt/donkeybox), or on a plugged-in DonkeyBox stick.
@@ -252,6 +258,7 @@ p_preflight() {
   (( RAM_GIB >= 15 )) || warn "Only $RAM_GIB GiB RAM: Windows + macOS VMs want 16 GiB or more."
   (( THREADS >= 4 )) || warn "Only $THREADS CPU threads: the VMs will be slow."
   [[ -e /dev/kvm ]] || warn "/dev/kvm missing: turn on SVM/virtualization in the BIOS before the VM phases."
+  if [[ $OFFLINE == yes ]]; then ok "Preflight passed (offline: everything comes from the stick's payload)"; return 0; fi
   local u net=no   # any one answering is enough (some sites refuse wget's quick checks)
   for u in https://github.com https://releases.ubuntu.com https://www.google.com; do
     wget -q --timeout=10 -O /dev/null "$u" && { net=yes; break; }
@@ -268,10 +275,28 @@ p_msdm() {
   local t=/sys/firmware/acpi/tables/MSDM
   [[ -w $REPO ]] || mount -o remount,rw "$(findmnt -no TARGET -T "$REPO")" || warn "Stick is read-only; MSDM copy not saved." 
   if [[ ! -r $t ]]; then warn "No MSDM table in firmware: Windows will need a key later."; return; fi
-  mkdir -p "$PRIVATE"; cp "$t" "$PRIVATE/msdm.bin"
-  ok "Saved firmware MSDM table to the stick (private/, never committed)"
-  local k; k=$(tail -c 29 "$t" | tr -cd "A-Z0-9-")   # never on screen: screenshots and videos would keep it
-  ok "OEM Windows key found in the firmware (…${k: -5})"
+  mkdir -p "$PRIVATE"
+  if [[ -f $PRIVATE/msdm.bin ]]; then   # the stick's copy survives every rebuild: never overwritten, only compared
+    if cmp -s "$t" "$PRIVATE/msdm.bin"; then ok "Stick's msdm.bin vs firmware MSDM: SHA256 MATCH"
+    else warn "Stick's msdm.bin vs firmware MSDM: SHA256 MISMATCH (kept the stick's copy; the Windows step will stop)"; fi
+  else
+    cp "$t" "$PRIVATE/msdm.bin"; ok "Saved firmware MSDM table to the stick (private/, never committed)"
+  fi
+  ok "OEM Windows key found in the firmware (never shown: screenshots and logs would keep it)"
+}
+# The stick's MSDM copy is remembered by its hash only (on staging), so the Windows steps can check that the
+# firmware they hand to the VM is still the one saved at the start. Contents are never printed or logged.
+msdm_record() {
+  [[ -f $PRIVATE/msdm.bin && -d $STATE_DIR ]] || return 0
+  sha256sum "$PRIVATE/msdm.bin" | cut -d' ' -f1 >"$STATE_DIR/msdm.sha256"; chmod 600 "$STATE_DIR/msdm.sha256"
+}
+msdm_verify() {
+  local t=/sys/firmware/acpi/tables/MSDM rec=$STATE_DIR/msdm.sha256
+  [[ -f $rec ]] || rec=/var/lib/donkeybox/msdm.sha256
+  if [[ ! -r $t ]]; then warn "No MSDM table in this firmware: Windows will need a key later."; return 0; fi
+  if [[ ! -f $rec ]]; then warn "No saved MSDM hash from the live session: can't compare (carrying on)."; return 0; fi
+  if [[ $(sha256sum "$t" | cut -d' ' -f1) == "$(cat "$rec")" ]]; then ok "msdm.bin vs firmware MSDM: SHA256 MATCH"
+  else die "msdm.bin vs firmware MSDM: SHA256 MISMATCH. The stick's key table is not this machine's. Stopped before the Windows step."; fi
 }
 
 p_partition() {
@@ -308,9 +333,11 @@ mount_staging() {
 }
 
 p_deps_live() {
-  run_metered "Enable universe" 0 "echo 0" -- add-apt-repository -y -n universe
-  run_apt "Package lists" update
-  run_apt "Install build tools + MAME" install -y wimtools xorriso curl git python3 mame qemu-utils parted
+  if [[ $OFFLINE != yes ]]; then
+    run_metered "Enable universe" 0 "echo 0" -- add-apt-repository -y -n universe
+    run_apt "Package lists" update
+  fi
+  run_apt "Install build tools + MAME" install -y wimtools xorriso curl git python3 mame qemu-utils parted 7zip exfatprogs dmg2img
 }
 
 p_donkey_kong() {
@@ -354,6 +381,15 @@ p_downloads() {
     ok "No Windows downloads needed ($(fake && echo 'stand-in guests' || echo 'Windows VM off'))."
     return 0
   fi
+  if [[ $OFFLINE == yes ]]; then   # ready-to-go stick: checked against SHA256SUMS before anything was wiped
+    local v; v=$(pl virtio/virtio-win.iso); [[ -f $STAGING/payload/virtio/virtio-win.iso ]] && v=$STAGING/payload/virtio/virtio-win.iso
+    run_metered "virtio-win.iso (from the stick)" "$(stat -c %s "$v")" "stat -c %s '$STAGING/downloads/virtio-win.iso' 2>/dev/null || echo 0" -- \
+      cp "$v" "$STAGING/downloads/virtio-win.iso"
+    WIN_ISO=$(pl_glob 'windows/*.[iI][sS][oO]') || die "No Windows ISO in the payload."
+    ok "Windows ISO from the stick: $(basename "$WIN_ISO") $(human "$(stat -c %s "$WIN_ISO")") (SHA256 checked with the payload)"
+    [[ -f $(pl windows/autounattend.xml) ]] && ok "Unattended XML from the stick: your answer file (no key, no password)"
+    return 0
+  fi
   download "$VIRTIO_URL" "$STAGING/downloads/virtio-win.iso" "virtio-win.iso"
   # Windows ISO: Microsoft's links expire, so you click through it in Firefox.
   # Downloads goes straight to the SSD (bind mount), never to RAM or the stick.
@@ -385,6 +421,14 @@ p_downloads() {
 
 p_macos_fetch() {
   local k=$STAGING/downloads/OSX-KVM
+  if [[ $OFFLINE == yes && -f $(pl macos/OSX-KVM.tar.gz) && -f $(pl macos/BaseSystem.dmg) ]]; then   # from the stick
+    mkdir -p "$k"; tar -xzf "$(pl macos/OSX-KVM.tar.gz)" -C "$k" --strip-components=1
+    run_metered "Convert macOS recovery image (from the stick)" "$(stat -c %s "$(pl macos/BaseSystem.dmg)")" \
+      "stat -c %s '$STAGING/downloads/BaseSystem.img' 2>/dev/null || echo 0" -- \
+      qemu-img convert "$(pl macos/BaseSystem.dmg)" -O raw "$STAGING/downloads/BaseSystem.img"
+    return 0
+  fi
+  [[ $OFFLINE == yes ]] && warn "No macOS recovery image on the stick: fetching it (needs network)."
   command -v git >/dev/null || run_apt "Install git" install -y git   # not in the live session by default
   [[ -d $k/.git ]] || rm -rf "$k"   # a half-finished clone from an earlier try
   [[ -d $k/.git ]] || run_metered "Clone OSX-KVM" 0 "du -sb '$k' 2>/dev/null | cut -f1" -- git clone --depth 1 "$OSXKVM_URL" "$k"
@@ -407,6 +451,7 @@ p_macos_fetch() {
 p_winiso() {
   local dl tree=$STAGING/build/win src=/mnt/donkeybox-winsrc vio=/mnt/donkeybox-virtio out=$STAGING/downloads/Win11_donkeybox_autounattend.iso
   dl=$(eval echo "~$LIVE_USER")/Downloads
+  msdm_verify   # the Windows step: the key table must still be this machine's
   WIN_ISO=$(win_iso) || die "No Windows ISO (over 4 GB) in $dl. Download it again and rerun."
   rm -rf "$tree"; mkdir -p "$tree" "$src" "$vio"
   mount -o loop,ro "$WIN_ISO" "$src"
@@ -432,14 +477,22 @@ p_winiso() {
     local nd=""; [[ ${CLAUDE_DESKTOP:-yes} == yes ]] || nd=" -NoDesktop"
     printf '@echo off\r\nrem DonkeyBox: installs Claude Code + the Claude desktop app for this user, then does nothing.\r\nif exist "%%LOCALAPPDATA%%\\DonkeyBox\\claude-ok" exit /b 0\r\nstart "DonkeyBox: installing Claude" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\\ProgramData\\DonkeyBox\\install-claude.ps1"%s\r\n' "$nd" \
       >"$tree/donkeybox/DonkeyBox-Claude.cmd"
+    # Offline: Claude Code + the desktop installer ride on the ISO (install-claude.ps1 uses them first).
+    if [[ $OFFLINE == yes && -f $(pl claude/windows/claude.exe) ]]; then
+      mkdir -p "$tree/donkeybox/claude"; cp "$(pl claude/windows/claude.exe)" "$tree/donkeybox/claude/"
+      [[ -f $(pl claude/windows/Claude-Setup.exe) ]] && cp "$(pl claude/windows/Claude-Setup.exe)" "$tree/donkeybox/claude/"
+      ok "Claude Code + desktop installer on the ISO (installs offline at first logon)"
+    fi
   fi
-  # Newest XML you downloaded from the generator wins; otherwise the sample.
+  # Your answer file on the stick wins; then the newest XML you downloaded from the generator; otherwise the sample.
   local xml; xml=$(ls -t "$dl"/autounattend*.xml 2>/dev/null | head -1 || true)
+  [[ $OFFLINE == yes && -f $(pl windows/autounattend.xml) ]] && xml=$(pl windows/autounattend.xml)
   if [[ -n $xml ]]; then info "Using your XML: $(basename "$xml")"; else xml=$REPO/windows/autounattend.sample.xml; info "Using the sample XML"; fi
   if grep -q '@@DONKEYBOX_PASSWORD_B64@@' "$xml"; then
     local pw; if tm; then pw=$TEST_PASSWORD; else ask_secret pw "Windows account password"; fi
     export DONKEYBOX_WIN_PASSWORD=$pw
   fi
+  DONKEYBOX_TEST_SHUTDOWN=$(tm && echo yes || echo no) \
   DONKEYBOX_CLAUDE=${ENABLE_CLAUDE:-yes} DONKEYBOX_WIN_AUTO_ACTIVATE=${WIN_AUTO_ACTIVATE:-no} python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
   unset DONKEYBOX_WIN_PASSWORD
 
@@ -495,6 +548,18 @@ p_ubuntu_install() {
 "
   fi
   local q=${pass//\'/\'\'}
+  # Offline (ready-to-go stick): the installer has only the ISO, so no extra packages and no SSH server here;
+  # installed_main installs them from the payload after the reboot. Test runs get the SSH key now.
+  local PKG_YAML="  packages: [${SSH_PKG}mame, qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]"
+  if [[ $OFFLINE == yes ]]; then
+    PKG_YAML="  apt: {geoip: false, fallback: offline-install}"
+    TEST_YAML=""
+    local pub; pub=$(test_pubkey)
+    if tm && [[ -n $pub ]]; then
+      TEST_LATE+="    - install -d -m 700 /target/home/$user/.ssh && echo '$pub' >/target/home/$user/.ssh/authorized_keys && chmod 600 /target/home/$user/.ssh/authorized_keys && curtin in-target -- chown -R $user: /home/$user/.ssh
+"
+    fi
+  fi
   cat >"$ai/autoinstall.yaml" <<EOF
 autoinstall:
   version: 1
@@ -522,7 +587,7 @@ autoinstall:
     - {type: mount, id: m2, device: f2, path: /boot}
     - {type: mount, id: m1, device: f1, path: /boot/efi}
 ${TEST_YAML}
-  packages: [${SSH_PKG}mame, qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
+${PKG_YAML}
   late-commands:
     - cp -a $STATE_DIR/repo /target/opt/donkeybox
     - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
@@ -568,18 +633,25 @@ live_main() {
   warn "ALPHA: none of this has run on the real laptop yet."
   tm && warn "TEST MODE$(fake && echo ' (stand-in guests)'): every question answers itself. VM only."
   if [[ $FRESH == yes ]]; then warn "--fresh: starting over. The SSD gets wiped again (you'll type ERASE)."; fi
+  payload_find    # ready-to-go stick (DBXPAYLOAD partition): offline install
   if [[ $FRESH != yes && -e $(bylabel donkeybox-staging) ]]; then mount_staging; info "Resuming from $STATE (start over with --fresh)"
     # shellcheck source=/dev/null
     [[ -f $STATE_DIR/menu.conf ]] && source "$STATE_DIR/menu.conf"
   else
     rm -f "$MENU_CONF"; setup_menu "$MENU_CONF"
     [[ -n $CLI_CONF ]] && printf '# from the command line\n%s' "$CLI_CONF" >>"$MENU_CONF"
-    p_preflight; p_msdm; banner "Partition the SSD"; p_partition; mount_staging
+    p_preflight
+    payload_check   # ready-to-go stick: every file checked against SHA256SUMS; stops here, BEFORE any wipe
+    p_msdm; banner "Partition the SSD"; p_partition; mount_staging
     [[ -f $MENU_CONF ]] && mv -f "$MENU_CONF" "$STATE_DIR/menu.conf"
     mark preflight; mark msdm; mark partition
   fi
+  msdm_record     # hash only: the Windows steps compare it with the firmware table
   dash_start "$STAGING/dash" 8080
+  payload_apt     # apt reads only the stick's checked repo from here on
+  payload_stage   # what the installed Ubuntu needs (the stick may be gone after the reboot)
   test_ssh; cache_setup
+  E2E_GUEST=linux
   FLOORS=("Live-session tools" "Downloads")
   fake && info "Test run with stand-in guests: no Windows or macOS downloads."
   [[ $ENABLE_MACOS == yes ]] && ! fake && FLOORS+=("macOS recovery image")
@@ -657,6 +729,7 @@ INIT
   ok "Stand-in guest ready (host kernel + busybox, $(human "$(stat -c %s "$d/initrd.gz")"))"
 }
 p_win_prep() {
+  msdm_verify   # before the Windows step: the firmware key table must be the one saved on the stick
   make_volume win 2
   local s=$VM_DIR/win
   if [[ -r /sys/firmware/acpi/tables/MSDM ]]; then
@@ -711,8 +784,14 @@ p_win_install() {
     run_metered "Windows stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- "$REPO/scripts/vm/run-windows.sh" --fake
     return 0
   fi
+  local w0; w0=$(dev_written /dev/vg_win/disk)
   run_metered "Windows install (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- \
     "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_donkeybox_autounattend.iso" "$STAGING/downloads/virtio-win.iso"
+  if tm; then   # practice run: the answer file powers Windows off after its first logon (Claude installed by then)
+    local w=$(( $(dev_written /dev/vg_win/disk) - w0 ))
+    (( w > 10 * 1024**3 )) || die "Windows VM stopped after writing only $(human "$w") (an install writes over 10 GiB)."
+    e2e_result windows PASS "installed, first logon ran, powered off ($(human "$w") written)"
+  fi
 }
 
 p_mac_prep() {
@@ -769,6 +848,14 @@ claude_key() { # URL FILE: fetch a signing key, refuse it unless the fingerprint
 p_claude() {
   # Claude Code (claude on PATH for everyone: /usr/bin/claude) and the Claude desktop app, from Anthropic's apt repos.
   local u=$LIVE_USER
+  if [[ $OFFLINE == yes ]]; then   # from the payload's apt repo (traced to Anthropic's signature in payload_check)
+    local cpk=(claude-code); [[ ${CLAUDE_DESKTOP:-yes} == yes ]] && cpk+=(claude-desktop qemu-system-x86 ovmf virtiofsd)
+    run_apt "Claude Code + desktop app (from the stick)" install -y "${cpk[@]}"
+    if [[ ${CLAUDE_DESKTOP:-yes} == yes ]]; then
+      usermod -aG kvm "$u"; echo vhost_vsock >/etc/modules-load.d/donkeybox-claude.conf; modprobe vhost_vsock 2>/dev/null || true
+    fi
+    claude_check; return 0
+  fi
   claude_key https://downloads.claude.ai/keys/claude-code.asc /etc/apt/keyrings/claude-code.asc \
     || die "Couldn't get Anthropic's Claude Code signing key. Check the network and rerun: it picks up here."
   echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main" \
@@ -812,8 +899,41 @@ claude_check() { # the check step: a brand-new login shell of the desktop user m
   fi
 }
 
+p_ai_offline() {   # ready-to-go stick: Ollama + models from the payload; the rest needs the network later
+  run_apt "Vulkan + Docker packages (from the stick)" install -y mesa-vulkan-drivers vulkan-tools docker.io
+  local a; a=$(pl ai)
+  if [[ ! -f $a/ollama-linux-amd64.tgz ]]; then
+    warn "No AI stack on the stick (payload built without --ai): Ollama and models come later, online (sudo donkeybox)."; return 0
+  fi
+  run_metered "Ollama (from the stick)" "$(stat -c %s "$a/ollama-linux-amd64.tgz")" "du -sb /usr/local/lib/ollama 2>/dev/null | cut -f1" -- \
+    tar -C /usr/local -xzf "$a/ollama-linux-amd64.tgz"
+  id ollama >/dev/null 2>&1 || useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama
+  cat >/etc/systemd/system/ollama.service <<'UNIT'
+[Unit]
+Description=Ollama (DonkeyBox)
+After=network-online.target
+[Service]
+ExecStart=/usr/local/bin/ollama serve
+User=ollama
+Group=ollama
+Restart=always
+Environment=OLLAMA_HOST=127.0.0.1:11434
+[Install]
+WantedBy=multi-user.target
+UNIT
+  local mdir=/usr/share/ollama/.ollama/models
+  if [[ -d $a/ollama-models ]]; then
+    mkdir -p "$mdir"
+    run_metered "Models (from the stick)" "$(du -sb "$a/ollama-models" | cut -f1)" "du -sb $mdir | cut -f1" -- cp -r "$a/ollama-models/." "$mdir/"
+    chown -R ollama:ollama /usr/share/ollama
+  fi
+  systemctl daemon-reload; systemctl enable --now ollama >>"$LOG_FILE" 2>&1 || warn "Ollama didn't start (see $LOG_FILE)"
+  ok "Ollama on http://localhost:11434 with the stick's models. Open WebUI and Lemonade need the network: run sudo donkeybox online later."
+}
+
 p_ai() {
   info "AI stack for this machine's GPU: $GPU_VENDOR"
+  [[ $OFFLINE == yes ]] && { p_ai_offline; return 0; }
   mkdir -p /etc/default/grub.d
   if [[ $GPU_VENDOR == amd ]]; then
     # iGPU memory: let the Radeon map up to AI_GTT_GIB of system RAM for models (active after a reboot).
@@ -960,13 +1080,15 @@ p_launcher() {
   local pkgs="linux-image-generic-hwe-24.04,linux-firmware,initramfs-tools,systemd-sysv,systemd-resolved,udev,kmod"
   pkgs+=",cryptsetup,lvm2,qemu-system-x86,qemu-system-gui,ovmf,swtpm,swtpm-tools,cage,dbus,libpam-systemd,tpm2-tools,fonts-dejavu-core"
   pkgs+=",iwd,wireless-regdb"   # Wi-Fi (the laptop has no Ethernet port); networks come from the unlocked VM volume
+  local mirrors=("deb http://archive.ubuntu.com/ubuntu noble main restricted universe"
+                 "deb http://archive.ubuntu.com/ubuntu noble-updates main restricted universe"
+                 "deb http://security.ubuntu.com/ubuntu noble-security main restricted universe")
+  [[ $OFFLINE == yes ]] && mirrors=("deb [trusted=yes] file:$(pl apt) ./")   # the stick's repo (checked in payload_check)
   run_metered "Launcher OS (stripped-down Ubuntu)" $((2600 * 1024**2)) "du -sbx $r | cut -f1" -- \
     mmdebstrap --variant=apt --components=main,restricted,universe --include="$pkgs" \
       --customize-hook='chroot "$1" systemctl enable systemd-networkd systemd-resolved' \
       --customize-hook='cd "$1/boot" && ln -sf "$(ls vmlinuz-* | sort -V | tail -1)" vmlinuz && ln -sf "$(ls initrd.img-* | sort -V | tail -1)" initrd.img' \
-      noble "$r" "deb http://archive.ubuntu.com/ubuntu noble main restricted universe" \
-      "deb http://archive.ubuntu.com/ubuntu noble-updates main restricted universe" \
-      "deb http://security.ubuntu.com/ubuntu noble-security main restricted universe"
+      noble "$r" "${mirrors[@]}"
   cat >"$r/etc/fstab" <<'FSTAB'
 LABEL=DBXLAUNCH / ext4 ro,noatime 0 1
 tmpfs /tmp tmpfs nosuid,nodev 0 0
@@ -1181,6 +1303,9 @@ installed_main() {
   fi
   mount_staging
   scrub_secrets
+  payload_find; payload_apt   # the payload copy on staging (checked at the copy): still offline
+  [[ -f $STATE_DIR/msdm.sha256 ]] && install -D -m 600 "$STATE_DIR/msdm.sha256" /var/lib/donkeybox/msdm.sha256
+  if tm && ! done_phase e2e_linux; then e2e_result linux PASS "Ubuntu installed and booted; DonkeyBox resumed"; mark e2e_linux; fi
   dash_start "$STAGING/dash" 8080
   FLOORS=("VM packages")
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && FLOORS+=("Claude Code + desktop app")
@@ -1194,13 +1319,16 @@ installed_main() {
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && phase claude "Claude Code + desktop app" p_claude
   [[ $ENABLE_AI == yes ]] && phase ai          "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
   if [[ $ENABLE_WINDOWS == yes ]]; then
+    E2E_GUEST=windows
     phase win_prep     "Windows VM volume + config"   p_win_prep
     phase win_install  "Install Windows (unattended)" p_win_install
   fi
   if [[ $ENABLE_MACOS == yes ]]; then
+    E2E_GUEST=macos
     phase mac_prep     "macOS VM volume + config"   p_mac_prep
     phase mac_install  "Install macOS"              p_mac_install
   fi
+  E2E_GUEST=linux
   if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
     phase launcher  "Launcher OS"  p_launcher
     phase bootmenu2 "Boot menu"    p_bootmenu
@@ -1218,6 +1346,9 @@ if [[ -z ${DONKEYBOX_INHIBITED:-} ]] && command -v systemd-inhibit >/dev/null; t
   DONKEYBOX_INHIBITED=1 exec systemd-inhibit --what=sleep:idle:handle-lid-switch --who=DonkeyBox \
     --why="Installing" bash "$SELF" "$@"   # bash: a fresh download may not be executable
 fi
+# One DonkeyBox at a time (the autostart entry and a hand-started copy must not race on the same disk).
+exec 8>/run/donkeybox.lock
+flock -n 8 || { echo "DonkeyBox is already running (another window). This one stops; nothing was changed." >&2; exit 1; }
 touch "$LOG_FILE"
 if [[ ${DEBUG:-no} == yes ]]; then   # every command, timestamped, in its own file (the normal log stays readable)
   exec 9>>/var/log/donkeybox.trace; BASH_XTRACEFD=9

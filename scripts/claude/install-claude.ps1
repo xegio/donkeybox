@@ -12,6 +12,34 @@ if (Test-Path $done) { exit 0 }
 Start-Transcript -Path $log -Append | Out-Null
 Write-Host "DonkeyBox: installing Claude Code and the Claude desktop app (log: $log)"
 
+# Offline first: the DonkeyBox stick put Claude Code and the desktop installer on the Windows ISO
+# (copied to C:\ProgramData\DonkeyBox\claude during setup). No network needed then.
+$local = Join-Path $env:ProgramData 'DonkeyBox\claude'
+$bin = Join-Path $env:USERPROFILE '.local\bin'
+if (Test-Path (Join-Path $local 'claude.exe')) {
+  New-Item -ItemType Directory -Force -Path $bin | Out-Null
+  Copy-Item (Join-Path $local 'claude.exe') (Join-Path $bin 'claude.exe') -Force
+  Write-Host "Claude Code copied from the stick (offline)"
+  $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+  if (-not (($userPath -split ';') -contains $bin)) {
+    [Environment]::SetEnvironmentVariable('Path', $(if ([string]::IsNullOrEmpty($userPath)) { $bin } else { $userPath.TrimEnd(';') + ';' + $bin }), 'User')
+  }
+  $desktopOk = $NoDesktop
+  $setupLocal = Join-Path $local 'Claude-Setup.exe'
+  if (-not $NoDesktop -and (Test-Path $setupLocal)) {
+    $p = Start-Process -FilePath $setupLocal -ArgumentList '--silent' -PassThru -Wait
+    $desktopOk = ($p.ExitCode -eq 0) -or (Test-Path (Join-Path $env:LOCALAPPDATA 'AnthropicClaude'))
+  }
+  $fresh = '$env:Path = [Environment]::GetEnvironmentVariable(''Path'',''Machine'') + '';'' + [Environment]::GetEnvironmentVariable(''Path'',''User''); claude --version'
+  $version = (& powershell.exe -NoProfile -Command $fresh 2>$null | Select-Object -First 1)
+  if ($version -and $desktopOk) {
+    Write-Host "OK (offline): claude --version -> $version; desktop app: $(if ($NoDesktop) {'skipped'} else {'installed'})"
+    Set-Content -Path $done -Value "$(Get-Date -Format s) $version offline"
+    Stop-Transcript | Out-Null; exit 0
+  }
+  Write-Warning "Offline install incomplete (claude: '$version', desktop: $desktopOk): trying online."
+}
+
 # Wait for the network (up to 5 minutes).
 $online = $false
 foreach ($i in 1..60) {

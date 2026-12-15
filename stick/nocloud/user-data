@@ -1,0 +1,20 @@
+#cloud-config
+# DonkeyBox live-session autostart. The stick's GRUB boots with  ds=nocloud;s=file:///cdrom/nocloud/  so cloud-init
+# (part of Ubuntu's live image) reads this file once at boot. It only drops an autostart entry for the desktop;
+# it never creates users, sets passwords, or starts Ubuntu's own automated install (no "autoinstall:" key here).
+users: []
+disable_root: false
+preserve_hostname: true
+ssh_deletekeys: false
+write_files:
+  - path: /etc/xdg/autostart/donkeybox-live.desktop
+    permissions: '0644'
+    content: |
+      [Desktop Entry]
+      Type=Application
+      Name=DonkeyBox
+      Comment=Starts DonkeyBox in the live session (from the stick)
+      Exec=gnome-terminal --title=DonkeyBox -- bash /cdrom/donkeybox/scripts/donkeybox-live-start.sh
+      X-GNOME-Autostart-enabled=true
+      X-GNOME-Autostart-Delay=10
+      NoDisplay=true

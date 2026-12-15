@@ -1,0 +1,126 @@
+# shellcheck shell=bash
+# Ready-to-go stick: every download lives on the stick's big exFAT partition (label DBXPAYLOAD, built by
+# tools/payload.py from Windows or Linux), so the install needs no network at all.
+#   live session:     payload_find -> payload_check (before ANY wipe) -> payload_apt -> ... -> payload_stage (onto staging)
+#   installed Ubuntu: payload_find finds the verified copy on staging (the stick may be gone after the reboot)
+PAYLOAD=""            # where the payload is (read-only mount of the stick, or the copy on staging)
+OFFLINE=no            # yes: everything comes from the payload, nothing is downloaded
+PAYLOAD_MNT=/mnt/donkeybox-payload
+
+payload_find() {
+  [[ ${PAYLOAD_MODE:-auto} == off ]] && return 0
+  local dev; dev=$(blkid -L DBXPAYLOAD 2>/dev/null || true)
+  if [[ -n $dev ]]; then
+    mkdir -p "$PAYLOAD_MNT"
+    mountpoint -q "$PAYLOAD_MNT" || mount -o ro "$dev" "$PAYLOAD_MNT" 2>>"$LOG_FILE" || { warn "Couldn't mount the payload partition ($dev)."; return 0; }
+    PAYLOAD=$PAYLOAD_MNT
+  elif [[ -f ${STAGING:-/nonexistent}/payload/SHA256SUMS ]]; then
+    PAYLOAD=$STAGING/payload
+  fi
+  if [[ -n $PAYLOAD ]]; then OFFLINE=yes; ok "Payload found ($PAYLOAD): installing offline, nothing gets downloaded"; fi
+  return 0
+}
+pl() { echo "$PAYLOAD/$1"; }   # path inside the payload
+pl_glob() { local f; for f in "$PAYLOAD"/$1; do [[ -f $f ]] && { echo "$f"; return 0; }; done; return 1; }
+
+# Everything checked BEFORE the target disk is touched: a missing or damaged file stops here, nothing is wiped.
+payload_check() {
+  [[ $OFFLINE == yes ]] || return 0
+  [[ -f $(pl SHA256SUMS) ]] || die "The payload has no SHA256SUMS. Rebuild it (donkeybox.ps1 -Refresh). Nothing was changed."
+  local total; total=$(awk '{print $2}' "$(pl SHA256SUMS)" | (cd "$PAYLOAD" && xargs -d '\n' stat -c %s 2>/dev/null) | awk '{s+=$1} END{print s+0}')
+  info "Checking every payload file against SHA256SUMS ($(human "$total")) before anything is wiped"
+  : >/tmp/donkeybox-payload-check.txt
+  run_metered_ok "Payload checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
+    bash -c "cd '$PAYLOAD' && sha256sum --quiet --strict -c SHA256SUMS >/tmp/donkeybox-payload-check.txt 2>&1" \
+    || { sed 's/^/    /' /tmp/donkeybox-payload-check.txt | head -20
+         die "Payload checksum FAILED (list above). Nothing was wiped. Rebuild or refresh the payload (donkeybox.ps1 -Refresh)."; }
+  ok "Payload checksums: all $(wc -l <"$(pl SHA256SUMS)") files MATCH"
+  # The offline apt repo must trace back to Ubuntu's and Anthropic's signatures.
+  if ! python3 -I "$REPO/scripts/payload-verify.py" "$PAYLOAD" "$CLAUDE_FPR" >/tmp/donkeybox-apt-check.txt 2>&1; then
+    grep FAIL /tmp/donkeybox-apt-check.txt | head -10 | sed 's/^/    /'
+    die "The payload's apt repo doesn't trace back to Ubuntu's/Anthropic's signatures (above). Nothing was wiped."
+  fi
+  cat /tmp/donkeybox-apt-check.txt >>"$LOG_FILE"; ok "$(tail -n 1 /tmp/donkeybox-apt-check.txt | cut -d' ' -f2-)"
+  # Required pieces for what this run will build.
+  local miss=()
+  [[ -f $(pl apt/Packages) ]] || miss+=("apt/ (offline packages)")
+  [[ -f $(pl roms/dkong.zip) || -f $ROMS/dkong.zip ]] || miss+=("roms/dkong.zip")
+  if [[ $ENABLE_WINDOWS == yes ]] && ! fake; then
+    pl_glob 'windows/*.[iI][sS][oO]' >/dev/null || miss+=("windows/Win11*.iso")
+    [[ -f $(pl virtio/virtio-win.iso) ]] || miss+=("virtio/virtio-win.iso")
+  fi
+  if [[ $ENABLE_MACOS == yes ]] && ! fake && [[ ! -f $(pl macos/BaseSystem.dmg) ]]; then
+    warn "No macOS recovery image on the stick: the macOS step fetches it and Apple's installer downloads macOS (network)."
+  fi
+  if ((${#miss[@]})); then
+    printf '    missing: %s\n' "${miss[@]}"
+    die "The payload is missing what this run needs (above). Nothing was wiped. Refresh it: donkeybox.ps1 -Refresh"
+  fi
+  ok "Payload complete for this run (offline install)"
+}
+
+# apt reads only the payload's repo (checked above): no network, no other sources.
+payload_apt() {
+  [[ $OFFLINE == yes ]] || return 0
+  local repo; repo=$(pl apt)
+  mkdir -p /etc/donkeybox
+  printf 'deb [trusted=yes] file:%s ./\n' "$repo" >/etc/donkeybox/payload.list
+  cat >/etc/donkeybox/apt-offline.conf <<EOF
+Dir::Etc::sourcelist "/etc/donkeybox/payload.list";
+Dir::Etc::sourceparts "-";
+APT::Get::List-Cleanup "0";
+APT::Install-Recommends "false";
+Acquire::Languages "none";
+EOF
+  export APT_CONFIG=/etc/donkeybox/apt-offline.conf
+  run_apt "Package lists (payload)" update
+}
+
+# Live session, after partitioning: what the installed Ubuntu needs goes onto staging (the stick may be removed
+# at the reboot), then that copy is checked again against SHA256SUMS.
+payload_stage() {
+  [[ $OFFLINE == yes && $PAYLOAD == "$PAYLOAD_MNT" ]] || return 0
+  local dst=$STAGING/payload sel=(apt claude ai windows/autounattend.xml virtio)
+  [[ -f $dst/.staged ]] && { ok "Payload already on staging"; return 0; }
+  mkdir -p "$dst"
+  local total=0 p; for p in "${sel[@]}"; do [[ -e $(pl "$p") ]] && total=$(( total + $(du -sb "$(pl "$p")" | cut -f1) )); done
+  run_metered "Copy the payload onto staging" "$total" "du -sb '$dst' | cut -f1" -- \
+    bash -c "cd '$PAYLOAD' && for p in ${sel[*]}; do [[ -e \$p ]] && cp -r --parents \"\$p\" '$dst/'; done; cp SHA256SUMS '$dst/'"
+  run_metered_ok "Check the staged copy" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
+    bash -c "cd '$dst' && sha256sum --quiet --strict --ignore-missing -c SHA256SUMS" \
+    || die "The copy on staging doesn't match SHA256SUMS. Run DonkeyBox again (it copies again)."
+  touch "$dst/.staged"
+  ok "Payload copied to staging and checked ($(human "$total"))"
+}
+
+# ---------- a step that needs a person: PAUSE, never skip ----------
+# Prints a banner (terminal, log, dashboard). Practice runs also say it on the VM's serial port, where the host
+# (test-vm.ps1 / run-e2e-c) shows it and answers "continue" on the second serial port when the owner is done.
+pause_for_owner() { # pause_for_owner "what to do (one line per step, | separated)"
+  local what=$1 l
+  printf '\n%s======================================================================%s\n' "$C_BOLD$C_Y" "$C_0"
+  printf '%s  WAITING FOR YOU%s\n' "$C_BOLD$C_Y" "$C_0"
+  IFS='|' read -ra _steps <<<"$what"; for l in "${_steps[@]}"; do printf '   %s\n' "$l"; done
+  printf '%s  Then press Enter here%s.%s\n' "$C_BOLD$C_Y" "$(tm && echo ' (or the host answers "continue")')" "$C_0"
+  printf '%s======================================================================%s\n' "$C_BOLD$C_Y" "$C_0"
+  _logfile "PAUSE $what"; play phase
+  [[ -n ${DBX_SERIAL:-} ]] && printf 'DBX-PAUSE %s\n' "$what" >"$DBX_SERIAL" 2>/dev/null || true
+  _waiting
+  rm -f /tmp/donkeybox-continue
+  local sp=""
+  if [[ -c /dev/ttyS1 ]] && tm; then   # host side answers on COM2
+    ( stty -F /dev/ttyS1 -echo icrnl 2>/dev/null; while read -r l </dev/ttyS1; do [[ $l == continue* ]] && { touch /tmp/donkeybox-continue; break; }; done ) & sp=$!
+  fi
+  local rp=""   # a background job's stdin is /dev/null unless given explicitly: hand it the terminal on fd 3
+  if [[ -t 0 ]]; then exec 3<&0; ( read -r _ <&3 && touch /tmp/donkeybox-continue ) & rp=$!; fi
+  until [[ -f /tmp/donkeybox-continue ]]; do sleep 2; done
+  [[ -n $rp ]] && kill "$rp" 2>/dev/null; [[ -n $sp ]] && kill "$sp" 2>/dev/null; rm -f /tmp/donkeybox-continue
+  _resumed; _logfile "RESUMED after: ${_steps[0]}"
+  [[ -n ${DBX_SERIAL:-} ]] && printf 'DBX-RESUMED\n' >"$DBX_SERIAL" 2>/dev/null || true; return 0
+}
+
+# Practice runs: one line per finished guest, read by run-e2e-c on the host (serial log).
+e2e_result() { # e2e_result linux|windows|macos PASS|FAIL "first error line"
+  _logfile "RESULT $1 $2 ${3:-}"
+  [[ -n ${DBX_SERIAL:-} ]] && printf 'DBX-RESULT %s %s %s\n' "$1" "$2" "${3:-}" >"$DBX_SERIAL" 2>/dev/null || true; return 0
+}

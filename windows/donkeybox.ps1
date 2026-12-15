@@ -1,29 +1,58 @@
-# DonkeyBox Stage 0: run on the factory Windows of a new laptop. Needs: internet, a blank USB stick (16 GB+), your dkong.zip.
-# This one file carries the whole DonkeyBox kit inside it.
+# DonkeyBox Stage 0: run on the factory Windows of a new laptop. Needs: a USB stick (64 GB+), your dkong.zip,
+# and internet for whatever isn't on this PC yet. This one file carries the whole DonkeyBox kit inside it.
 #
 # One-liner (Administrator PowerShell):
 # irm https://raw.githubusercontent.com/xegio/donkeybox/main/dist/donkeybox.ps1 | iex
-# Or from a file:   powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1
+# Or from a file:   powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1 [options]
 #
-# Dumb on purpose: asks for the ROM, starts Donkey Kong (downloads MAME for Windows), builds the Ubuntu live stick with the kit and ROM on it, reboots into it.
-# Nothing on the laptop's SSD is touched. Firmware key, SSD wipe and installs happen in the live session.
+# The stick ("ready to go"): two partitions.
+#   1. DONKEYBOX   FAT32, 8 GB: Ubuntu live + the DonkeyBox kit + a cloud-init seed that starts DonkeyBox by itself
+#   2. DBXPAYLOAD  exFAT, the rest: every download the install needs (Ubuntu, Windows, macOS full installer, VirtIO,
+#                  apt packages for Ubuntu/QEMU/OVMF/swtpm/Claude, Claude for Windows/macOS, MAME, ROM) + SHA256SUMS.
+#                  The laptop install then runs with no network at all, and checks every file before it wipes anything.
+# Options:
+#   -LiveOnly        rebuild only partition 1 from the payload's Ubuntu ISO + the kit. Partition 2 is not touched, and
+#                    nothing is downloaded.
+#   -Refresh         partition 2: fetch only what changed upstream or is missing, then rewrite SHA256SUMS.
+#   -NoFetch         never download: build from local copies only, and list what is missing (name, source, size)
+#   -From DIR        extra folders with local copies (ISOs, installers); %LOCALAPPDATA%\DonkeyBox and Downloads are
+#                    always searched
+#   -TargetDisk N    the stick by disk number (no question)
+#   -TargetImage F   build onto a virtual disk file instead (.vhd, made if missing, -ImageSizeGB): practice runs
+#   -Yes             no questions (still refuses a non-USB disk unless it is -TargetImage)
+#   -NoReboot -NoGame -AI -KitDir DIR -Rom FILE -Log FILE
+# msdm.bin (the firmware's Windows key table) survives every rebuild: kept from the stick, else restored from
+# %LOCALAPPDATA%\DonkeyBox\test\msdm.bin, then checked by SHA256 (only MATCH / MISMATCH is shown, never its contents).
 #
-# STATUS: 0.1.0-alpha, UNTESTED. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
+# STATUS: 0.4.0-alpha, UNTESTED on the real laptop. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
+param(
+    [switch]$LiveOnly, [switch]$Refresh, [switch]$NoFetch, [string[]]$From = @(),
+    [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8,
+    [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI,
+    [string]$KitDir = '', [string]$Rom = '', [string]$Log = ''
+)
 $ErrorActionPreference = 'Stop'
 trap {   # say exactly where it broke, so a photo of the error is enough to fix it
     Write-Host ("DonkeyBox stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red
     Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+    if ($script:Attached) { try { Dismount-DiskImage -ImagePath $script:Attached | Out-Null } catch { } }
+    if ($Log) { try { Stop-Transcript | Out-Null } catch { } }
     break
 }
 $Seed     = $PSScriptRoot                          # empty when run through irm | iex
 $Work     = Join-Path $env:LOCALAPPDATA 'DonkeyBox'   # laptop SSD: downloads + a safe copy of the ROM
 $Release  = 'https://releases.ubuntu.com/24.04'
 $Kit      = '@@DONKEYBOX_KIT@@'                       # base64 zip of the repo, filled in by tools/bundle.sh
+$PyEmbed  = 'https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip'
+$TestMsdm = Join-Path $Work 'test\msdm.bin'
+$script:Attached = $null; $script:Missing = New-Object System.Collections.Generic.List[string]
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this from PowerShell opened as Administrator.'
 }
-if ($Kit.StartsWith('@@')) { throw 'This is the unbundled template. Use dist/donkeybox.ps1 (built by tools/bundle.sh).' }
+if ($LiveOnly -and $Refresh) { throw '-LiveOnly and -Refresh are separate jobs: run one, then the other.' }
+if ($Log) { Start-Transcript -Path $Log -Append | Out-Null }
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
 # ---------- helpers: messages, live meters, and the Donkey Kong cabinet panel ----------
 $StatusFile = Join-Path $Work 'status.txt'          # read by the DonkeyBox MAME plugin (side panel)
@@ -62,6 +91,7 @@ function Show-Meter($Label, [long]$Done, [long]$Total, [ref]$Ema, [ref]$Last, [s
 }
 # Resumable download with a live meter.
 function Get-Download($Url, $Out) {
+    if ($NoFetch) { throw "Would download $Url but -NoFetch is set." }
     Add-Type -AssemblyName System.Net.Http
     $h = New-Object System.Net.Http.HttpClient; $h.Timeout = [TimeSpan]::FromHours(6)
     try {
@@ -97,10 +127,23 @@ function Copy-Metered($Label, $From, $To, [long]$Total, [ref]$Done, [ref]$Ema, [
         while (($n = $i.Read($buf, 0, $buf.Length)) -gt 0) { $o.Write($buf, 0, $n); $Done.Value += $n; Show-Meter $Label $Done.Value $Total $Ema $Last }
     } finally { $o.Dispose(); $i.Dispose() }
 }
+function Sha([string]$f) { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash }
+
+# ---- The kit: -KitDir, a repo checkout this script sits in, or the copy bundled inside this file ----
+if (-not $KitDir -and $Seed -and (Test-Path (Join-Path $Seed '..\scripts\donkeybox.sh'))) { $KitDir = (Resolve-Path (Join-Path $Seed '..')).Path }
+if (-not $KitDir) {
+    if ($Kit.StartsWith('@@')) { throw 'This is the unbundled template. Use dist/donkeybox.ps1 (built by tools/bundle.sh), or pass -KitDir.' }
+    $KitDir = Join-Path $Work 'kit'
+    if (Test-Path $KitDir) { Remove-Item $KitDir -Recurse -Force }
+    [IO.File]::WriteAllBytes("$Work\kit.zip", [Convert]::FromBase64String($Kit))
+    Expand-Archive "$Work\kit.zip" $KitDir -Force
+}
+$Version = (Get-Content "$KitDir\VERSION" -ErrorAction SilentlyContinue) -join ''
 
 # ---- Donkey Kong is a mandatory install step. No ROM, no DonkeyBox. ----
-$Rom = if ($Seed -and (Test-Path (Join-Path $Seed 'dkong.zip'))) { Join-Path $Seed 'dkong.zip' } else { $null }
+if (-not $Rom) { $Rom = if ($Seed -and (Test-Path (Join-Path $Seed 'dkong.zip'))) { Join-Path $Seed 'dkong.zip' } elseif (Test-Path "$Work\dkong.zip") { "$Work\dkong.zip" } else { '' } }
 if (-not $Rom) {
+    if ($Yes) { throw 'No dkong.zip (-Rom FILE). No ROM, no DonkeyBox.' }
     Add-Type -AssemblyName System.Windows.Forms
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
     $dlg.Title = 'DonkeyBox: pick your Donkey Kong ROM (dkong.zip). This step is mandatory.'
@@ -116,82 +159,203 @@ if (-not $Rom) {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 try { $z = [IO.Compression.ZipFile]::OpenRead($Rom); $n = $z.Entries.Count; $z.Dispose() } catch { $n = 0 }
 if ($n -lt 5) { throw "$Rom doesn't look like a Donkey Kong ROM set. No ROM, no DonkeyBox." }
-
-New-Item -ItemType Directory -Force -Path $Work | Out-Null
 Set-Location $Work                                   # never sit on the stick we are about to erase
-Copy-Item $Rom (Join-Path $Work 'dkong.zip') -Force
-$KitDir = Join-Path $Work 'kit'
-if (Test-Path $KitDir) { Remove-Item $KitDir -Recurse -Force }
-[IO.File]::WriteAllBytes("$Work\kit.zip", [Convert]::FromBase64String($Kit))
-Expand-Archive "$Work\kit.zip" $KitDir -Force
-$Version  = (Get-Content "$KitDir\VERSION" -ErrorAction SilentlyContinue) -join ''
+if ((Resolve-Path $Rom).Path -ne (Join-Path $Work 'dkong.zip')) { Copy-Item $Rom (Join-Path $Work 'dkong.zip') -Force }
 
-Say "DonkeyBox $Version - Stage 0 (Windows): build the stick, then reboot into it" Yellow
+$job = if ($LiveOnly) { 'rebuild the live partition' } elseif ($Refresh) { 'refresh the payload' } else { 'build the ready-to-go stick' }
+Say "DonkeyBox $Version - Stage 0 (Windows): $job" Yellow
 
-# ---- 0. Donkey Kong first: MAME for Windows, straight into the cabinet, before the big downloads ----
-$MameDir = Join-Path $Work 'mame'
-if (-not (Test-Path "$MameDir\mame.exe")) {
-    Say 'Fetching MAME for Windows (mamedev.org, via its GitHub releases)'
-    $rel = Invoke-RestMethod 'https://api.github.com/repos/mamedev/mame/releases/latest' -Headers @{ 'User-Agent' = 'DonkeyBox' }
-    $asset = $rel.assets | Where-Object { $_.name -match '(_x64|_64bit)\.exe$' } | Select-Object -First 1
-    if (-not $asset) { throw "No 64-bit Windows MAME in release $($rel.tag_name). No MAME, no DonkeyBox." }
-    Get-Download $asset.browser_download_url "$Work\$($asset.name)"
-    Say "Unpacking $($asset.name)"
-    $p = Start-Process "$Work\$($asset.name)" -ArgumentList "-o`"$MameDir`"", '-y' -Wait -PassThru -WindowStyle Hidden
-    if ($p.ExitCode -or -not (Test-Path "$MameDir\mame.exe")) { throw 'MAME did not unpack. No MAME, no DonkeyBox.' }
+# ---- 0. Donkey Kong first: MAME for Windows, straight into the cabinet ----
+if (-not $NoGame) {
+    $MameDir = Join-Path $Work 'mame'
+    if (-not (Test-Path "$MameDir\mame.exe")) {
+        Say 'Fetching MAME for Windows (mamedev.org, via its GitHub releases)'
+        $rel = Invoke-RestMethod 'https://api.github.com/repos/mamedev/mame/releases/latest' -Headers @{ 'User-Agent' = 'DonkeyBox' }
+        $asset = $rel.assets | Where-Object { $_.name -match '(_x64|_64bit)\.exe$' } | Select-Object -First 1
+        if (-not $asset) { throw "No 64-bit Windows MAME in release $($rel.tag_name). No MAME, no DonkeyBox." }
+        Get-Download $asset.browser_download_url "$Work\$($asset.name)"
+        Say "Unpacking $($asset.name)"
+        $p = Start-Process "$Work\$($asset.name)" -ArgumentList "-o`"$MameDir`"", '-y' -Wait -PassThru -WindowStyle Hidden
+        if ($p.ExitCode -or -not (Test-Path "$MameDir\mame.exe")) { throw 'MAME did not unpack. No MAME, no DonkeyBox.' }
+    }
+    Push-Location $MameDir; $ErrorActionPreference = 'Continue'    # PS 5.1 turns native stderr into errors
+    $verify = & .\mame.exe -verifyroms dkong -rompath "$Work" 2>&1 | Out-String
+    $ErrorActionPreference = 'Stop'; Pop-Location
+    if ($verify -notmatch 'romset dkong .*is good') { Write-Host $verify; throw "$Rom doesn't match this MAME. No working Donkey Kong, no DonkeyBox." }
+    $env:DONKEYBOX_STATUS = $StatusFile; $env:DONKEYBOX_PANEL = 'yes'
+    $mameArgs = @('dkong', '-rompath', "`"$Work`"", '-artpath', "`"$KitDir\scripts\mame\artwork`"",
+                  '-pluginspath', "`"$MameDir\plugins;$KitDir\scripts\mame\plugins`"", '-plugin', 'donkeybox',
+                  '-view', '"DonkeyBox Cabinet"', '-uifont', 'Consolas', '-window', '-skip_gameinfo')
+    Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir | Out-Null
+    $script:PanelStatus = "Stage 0 (Windows): $job"; Say 'Donkey Kong is up. Play while the stick gets built.' Green
 }
-Push-Location $MameDir; $ErrorActionPreference = 'Continue'    # PS 5.1 turns native stderr into errors
-$verify = & .\mame.exe -verifyroms dkong -rompath "$Work" 2>&1 | Out-String
-$ErrorActionPreference = 'Stop'; Pop-Location
-if ($verify -notmatch 'romset dkong .*is good') { Write-Host $verify; throw "$Rom doesn't match this MAME. No working Donkey Kong, no DonkeyBox." }
-$env:DONKEYBOX_STATUS = $StatusFile; $env:DONKEYBOX_PANEL = 'yes'
-$mameArgs = @('dkong', '-rompath', "`"$Work`"", '-artpath', "`"$KitDir\scripts\mame\artwork`"",
-              '-pluginspath', "`"$MameDir\plugins;$KitDir\scripts\mame\plugins`"", '-plugin', 'donkeybox',
-              '-view', '"DonkeyBox Cabinet"', '-uifont', 'Consolas', '-window', '-skip_gameinfo')
-Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir | Out-Null
-$script:PanelStatus = 'Stage 0 (Windows): building the stick'; Say 'Donkey Kong is up. Play while the stick gets built.' Green
 
-# ---- 1. Latest Ubuntu 24.04.x desktop ISO, checked against Canonical's SHA256SUMS ----
-$script:PanelStatus = 'Stage 0 (Windows): downloading Ubuntu'; Set-Panel
-$sumsText = (New-Object Net.WebClient).DownloadString("$Release/SHA256SUMS")
-$sums = $sumsText -split "`n" | Where-Object { $_ -match 'ubuntu-24\.04[.\d]*-desktop-amd64\.iso' } | Select-Object -Last 1
-if (-not $sums) { throw "Couldn't find the Ubuntu 24.04 desktop ISO in $Release/SHA256SUMS." }
-$sha, $name = ($sums.Trim() -replace '\*', '') -split '\s+', 2
-$iso = Join-Path $Work $name.Trim()
-Say "Ubuntu: $name"
-if ((Test-Path $iso) -and ((Get-Item $iso).Length -gt 1GB)) { Say 'Checking the Ubuntu ISO you already have...' }
-if (-not ((Test-Path $iso) -and ((Get-Item $iso).Length -gt 1GB) -and (Get-FileHash $iso -Algorithm SHA256).Hash -eq $sha.ToUpper())) {
-    Get-Download "$Release/$($name.Trim())" $iso
+# ---- Python for the payload builder: one already here, else the official embeddable zip ----
+function Find-Python {
+    foreach ($c in 'python', 'py', 'python3') {
+        foreach ($g in @(Get-Command $c -All -ErrorAction SilentlyContinue)) {
+            if ($g.Source -like '*\WindowsApps\*') { continue }   # Store stubs, not Python
+            try { $v = & $g.Source -c 'import sys,ssl,lzma,bz2;print(sys.version_info[0]*100+sys.version_info[1])' 2>$null; if ([int]$v -ge 308) { return $g.Source } } catch { }
+        }
+    }
+    $emb = Join-Path $Work 'python\python.exe'
+    if (Test-Path $emb) { return $emb }
+    if ($NoFetch) { $script:Missing.Add("MISSING python (payload builder) | $PyEmbed | ~11 MB"); return $null }
+    Get-Download $PyEmbed "$Work\python-embed.zip"; Expand-Archive "$Work\python-embed.zip" (Join-Path $Work 'python') -Force
+    return $emb
 }
-Say 'Verifying SHA256...'
-if ((Get-FileHash $iso -Algorithm SHA256).Hash -ne $sha.ToUpper()) { Remove-Item $iso; throw 'Checksum mismatch: deleted the ISO, run again.' }
-Say 'Checksum OK' Green
+function Invoke-Payload([string[]]$PArgs) {   # payload.py with its PROGRESS lines turned into the girder meter
+    $psi = New-Object Diagnostics.ProcessStartInfo $script:Py
+    $psi.Arguments = (@('-I', '-u', "`"$KitDir\tools\payload.py`"") + ($PArgs | ForEach-Object { "`"$_`"" })) -join ' '
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
+    $p = [Diagnostics.Process]::Start($psi); $err = $p.StandardError.ReadToEndAsync()
+    $lbl = ''; $ema = 0.0; $last = @{ t = Get-Date; b = 0 }
+    while ($null -ne ($l = $p.StandardOutput.ReadLine())) {
+        if ($l -match '^PROGRESS (\d+) (\d+) (\d+) (.*)$') {
+            if ($Matches[4] -ne $lbl) { if ($lbl) { Write-Host '' }; $lbl = $Matches[4]; $ema = 0.0; $last = @{ t = Get-Date; b = [long]$Matches[2] } }
+            Show-Meter $lbl ([long]$Matches[2]) ([long]$Matches[3]) ([ref]$ema) ([ref]$last)
+        } else {
+            if ($lbl) { Write-Host ''; $lbl = '' }
+            $c = switch -regex ($l) { '^OK' { 'Green' } '^(WARN|MISSING)' { 'Yellow' } '^FAIL' { 'Red' } default { 'Cyan' } }
+            Say $l $c; if ($l -match '^MISSING') { $script:Missing.Add($l) }
+        }
+    }
+    if ($lbl) { Write-Host '' }
+    $p.WaitForExit(); $e = $err.Result
+    if ($e.Trim()) { $e.Trim() -split "`n" | Select-Object -Last 12 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkYellow } }
+    return $p.ExitCode
+}
 
-# ---- 2. Pick the USB stick ----
-$usb = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' })
-if (-not $usb) { throw 'No USB stick found. Plug one in (16 GB or larger) and run again.' }
-$usb | Format-Table Number, FriendlyName, @{n='Size';e={Human $_.Size}} | Out-Host
-$default = $usb[0].Number
-$num = Ask "Disk number of the stick [$default]"
-if (-not $num) { $num = $default }
+# ---- The target: a USB stick, or a virtual disk file for practice runs ----
+if ($TargetImage) {
+    if ($TargetImage -notmatch '\.vhdx?$') { throw '-TargetImage must end in .vhd (VirtualBox writes VHD; it only reads VHDX).' }
+    $TargetImage = [IO.Path]::GetFullPath($TargetImage)
+    if (-not (Test-Path $TargetImage)) {
+        if ($LiveOnly -or $Refresh) { throw "$TargetImage doesn't exist: build it first (no -LiveOnly / -Refresh)." }
+        New-Item -ItemType Directory -Force -Path (Split-Path $TargetImage) | Out-Null
+        Say "Creating $TargetImage ($ImageSizeGB GB, grows as it fills)"
+        "create vdisk file=`"$TargetImage`" maximum=$($ImageSizeGB * 1024) type=expandable" | diskpart | Out-Null
+        if (-not (Test-Path $TargetImage)) { throw "diskpart couldn't create $TargetImage" }
+    }
+    $di = Get-DiskImage -ImagePath $TargetImage
+    if (-not $di.Attached) { $di = Mount-DiskImage -ImagePath $TargetImage -NoDriveLetter -PassThru }
+    $script:Attached = $TargetImage
+    $num = ($di | Get-Disk).Number
+} else {
+    if ($TargetDisk -ge 0) { $num = $TargetDisk } else {
+        $usb = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' })
+        if (-not $usb) { throw 'No USB stick found. Plug one in (64 GB or larger) and run again.' }
+        $usb | Format-Table Number, FriendlyName, @{n='Size';e={Human $_.Size}} | Out-Host
+        $default = $usb[0].Number
+        $num = Ask "Disk number of the stick [$default]"
+        if (-not $num) { $num = $default }
+    }
+    if ((Get-Disk -Number $num).BusType -ne 'USB') { throw "Disk $num is not a USB disk. Refusing." }
+}
 $disk = Get-Disk -Number $num
-if ($disk.BusType -ne 'USB') { throw "Disk $num is not a USB disk. Refusing." }
-Write-Host "This ERASES disk $num ($($disk.FriendlyName), $(Human $disk.Size))." -ForegroundColor Red
-if ((Ask 'Type ERASE to continue') -cne 'ERASE') { throw 'Stopped. Nothing changed.' }
-
-$script:PanelStatus = 'Stage 0 (Windows): writing the stick'; Set-Panel
-# ---- 3. FAT32 stick with the ISO's files (UEFI boots it directly; the stick stays writable) ----
 if ($disk.IsOffline) { Set-Disk -Number $num -IsOffline $false }   # test-vm.ps1 leaves the stick offline
 if ($disk.IsReadOnly) { Set-Disk -Number $num -IsReadOnly $false }
-Clear-Disk -Number $num -RemoveData -RemoveOEM -Confirm:$false
-$style = (Get-Disk -Number $num).PartitionStyle   # Clear-Disk leaves some sticks RAW, others still initialized
-if ($style -eq 'RAW') { Initialize-Disk -Number $num -PartitionStyle GPT }
-elseif ($style -ne 'GPT') { Set-Disk -Number $num -PartitionStyle GPT }
-$part = New-Partition -DiskNumber $num -Size 16GB -AssignDriveLetter
-Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel 'DONKEYBOX' -Confirm:$false | Out-Null
-$dst = "$($part.DriveLetter):\"
+function Find-Part($label) {
+    foreach ($p in @(Get-Partition -DiskNumber $num -ErrorAction SilentlyContinue)) {
+        $v = $p | Get-Volume -ErrorAction SilentlyContinue
+        if ($v -and $v.FileSystemLabel -eq $label) {
+            if (-not $p.DriveLetter -or $p.DriveLetter -eq [char]0) { $p | Add-PartitionAccessPath -AssignDriveLetter; $p = Get-Partition -DiskNumber $num -PartitionNumber $p.PartitionNumber }
+            return $p
+        }
+    }
+    return $null
+}
 
-$img = Mount-DiskImage -ImagePath $iso -PassThru
+# ---- msdm.bin + the stick's own settings survive every rebuild ----
+$Keep = Join-Path $Work 'stick-keep'
+function Save-Keepers {
+    if (Test-Path $Keep) { Remove-Item $Keep -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $Keep | Out-Null
+    foreach ($lab in 'DONKEYBOX', 'DBXPAYLOAD') {
+        $p = Find-Part $lab; if (-not $p) { continue }
+        $r = "$($p.DriveLetter):\"
+        foreach ($rel in 'donkeybox\private', 'private') { if (Test-Path "$r$rel\msdm.bin") { New-Item -ItemType Directory -Force "$Keep\private" | Out-Null; if (-not (Test-Path "$Keep\private\msdm.bin")) { Copy-Item "$r$rel\*" "$Keep\private\" -Recurse -Force } } }
+        foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { if ((Test-Path "$r$f") -and $lab -eq 'DONKEYBOX') { Copy-Item "$r$f" "$Keep\$f" -Force } }
+    }
+    $k = @(Get-ChildItem $Keep -Recurse -File).Count
+    if ($k) { Say "Kept $k file(s) from the stick (msdm.bin, settings) for after the rebuild" Green }
+}
+function Restore-Msdm($P1, $P2) {
+    $src = if (Test-Path "$Keep\private\msdm.bin") { "$Keep\private\msdm.bin" } elseif (Test-Path $TestMsdm) { $TestMsdm } else { $null }
+    if (-not $src) { Say 'No msdm.bin to put back (the live session saves the firmware''s copy on first boot).' Yellow; return }
+    New-Item -ItemType Directory -Force "$P1\donkeybox\private" | Out-Null
+    Copy-Item "$Keep\private\*" "$P1\donkeybox\private\" -Recurse -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path "$P1\donkeybox\private\msdm.bin")) { Copy-Item $src "$P1\donkeybox\private\msdm.bin" -Force }
+    if ($P2) { New-Item -ItemType Directory -Force "$P2\private" | Out-Null; Copy-Item "$P1\donkeybox\private\msdm.bin" "$P2\private\msdm.bin" -Force }
+    $ref = if (Test-Path $TestMsdm) { $TestMsdm } else { $src }
+    $res = if ((Sha "$P1\donkeybox\private\msdm.bin") -eq (Sha $ref)) { 'MATCH' } else { 'MISMATCH' }
+    if ($P2 -and (Sha "$P2\private\msdm.bin") -ne (Sha $ref)) { $res = 'MISMATCH' }
+    Say "msdm.bin on the stick vs $(if ($ref -eq $TestMsdm) { '%LOCALAPPDATA%\DonkeyBox\test' } else { 'the kept copy' }): SHA256 $res" $(if ($res -eq 'MATCH') { 'Green' } else { 'Red' })
+    if ($res -ne 'MATCH') { throw 'msdm.bin MISMATCH after the rebuild. Stopped.' }
+}
+
+# ---- What is about to happen ----
+$what = if ($LiveOnly) { "rebuilds ONLY the live partition (DONKEYBOX) on disk $num; the payload partition is not touched" }
+        elseif ($Refresh) { "refreshes the payload partition (DBXPAYLOAD) on disk $num; the live partition is not touched" }
+        else { "ERASES disk $num and makes the two partitions" }
+Write-Host "This $what ($($disk.FriendlyName), $(Human $disk.Size))." -ForegroundColor Red
+if (-not $Yes -and -not $Refresh) { if ((Ask 'Type ERASE to continue') -cne 'ERASE') { throw 'Stopped. Nothing changed.' } }
+$script:Py = Find-Python
+$fromArgs = @(); foreach ($d in @($Work, (Join-Path $Work 'macos'), (Join-Path $env:USERPROFILE 'Downloads')) + $From) { if ($d -and (Test-Path $d)) { $fromArgs += '--from', $d } }
+
+# ---- 1. The partitions ----
+$script:PanelStatus = "Stage 0 (Windows): $job"; Set-Panel
+if ($LiveOnly -or $Refresh) {
+    $p1 = Find-Part 'DONKEYBOX'; $p2 = Find-Part 'DBXPAYLOAD'
+    if (-not $p2) { throw "No DBXPAYLOAD partition on disk ${num}: build the stick first (no -LiveOnly / -Refresh)." }
+    if ($LiveOnly -and -not $p1) { throw "No DONKEYBOX partition on disk ${num}." }
+    $P2 = "$($p2.DriveLetter):"
+    if ($LiveOnly) { Save-Keepers; Format-Volume -Partition $p1 -FileSystem FAT32 -NewFileSystemLabel 'DONKEYBOX' -Confirm:$false | Out-Null; $p1 = Find-Part 'DONKEYBOX' }
+} else {
+    if ($disk.Size -lt 60GB) { Say "This disk is $(Human $disk.Size): the payload wants about 45 GB plus the 8 GB live partition." Yellow }
+    Save-Keepers
+    Clear-Disk -Number $num -RemoveData -RemoveOEM -Confirm:$false
+    $style = (Get-Disk -Number $num).PartitionStyle   # Clear-Disk leaves some sticks RAW, others still initialized
+    if ($style -eq 'RAW') { Initialize-Disk -Number $num -PartitionStyle GPT }
+    elseif ($style -ne 'GPT') { Set-Disk -Number $num -PartitionStyle GPT }
+    $p1 = New-Partition -DiskNumber $num -Size ([long]$LiveSizeGB * 1GB) -AssignDriveLetter
+    Format-Volume -Partition $p1 -FileSystem FAT32 -NewFileSystemLabel 'DONKEYBOX' -Confirm:$false | Out-Null
+    $p2 = New-Partition -DiskNumber $num -UseMaximumSize -AssignDriveLetter
+    Format-Volume -Partition $p2 -FileSystem exFAT -NewFileSystemLabel 'DBXPAYLOAD' -Confirm:$false | Out-Null
+    $p1 = Find-Part 'DONKEYBOX'; $p2 = Find-Part 'DBXPAYLOAD'; $P2 = "$($p2.DriveLetter):"
+    Say "Partitions: DONKEYBOX $(Human ([long]$LiveSizeGB * 1GB)) FAT32 + DBXPAYLOAD $(Human $p2.Size) exFAT" Green
+}
+$P1 = if ($p1) { "$($p1.DriveLetter):" } else { $null }
+
+# ---- 2. The payload (not for -LiveOnly: that never touches partition 2) ----
+if (-not $LiveOnly) {
+    if (-not $script:Py) { throw 'No Python for the payload builder (see MISSING above).' }
+    $cmd = if ($Refresh) { 'refresh' } else { 'build' }
+    $pa = @($cmd, "$P2/") + $fromArgs
+    if ($NoFetch) { $pa += '--no-fetch' }; if ($AI) { $pa += '--ai' }
+    Say "Payload: $cmd (local copies first$(if ($NoFetch) { ', no downloads' }))"
+    $rc = Invoke-Payload $pa
+    if ($rc -eq 2) { Say "Payload incomplete: $($script:Missing.Count) item(s) missing (listed above). The stick still gets its live partition." Yellow }
+    elseif ($rc -ne 0) { throw "payload.py $cmd failed (exit $rc)." }
+    if ($Refresh) {
+        if ($P1 -and (Test-Path "$P1\donkeybox")) { Restore-Msdm $P1 $P2 }
+        Say "Payload refreshed. Live partition untouched." Green
+        if ($script:Attached) { Dismount-DiskImage -ImagePath $script:Attached | Out-Null }
+        if ($Log) { Stop-Transcript | Out-Null }; return
+    }
+}
+
+# ---- 3. Live partition: Ubuntu from the payload's ISO (no download), the kit, the ROM, the autostart seed ----
+$iso = Get-ChildItem "$P2\ubuntu" -Filter 'ubuntu-24.04*-desktop-amd64.iso' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+if (-not $iso) { throw "No Ubuntu ISO in $P2\ubuntu: the live partition is built from it. Run without -LiveOnly (or -Refresh) first." }
+$sumLine = Get-Content "$P2\SHA256SUMS" -ErrorAction SilentlyContinue | Where-Object { $_ -match [regex]::Escape("ubuntu/$($iso.Name)") } | Select-Object -First 1
+if ($sumLine) {
+    Say "Checking $($iso.Name) against the payload's SHA256SUMS"
+    if ((Sha $iso.FullName) -ne ($sumLine -split '\s+')[0].ToUpper()) { throw "$($iso.Name) on the payload doesn't match SHA256SUMS. Refresh the payload." }
+    Say 'Ubuntu ISO: SHA256 MATCH' Green
+}
+$dst = "$P1\"
+$img = Mount-DiskImage -ImagePath $iso.FullName -PassThru
 try {
     $src = "$(($img | Get-Volume).DriveLetter):\"
     $files = Get-ChildItem $src -Recurse -File -Force
@@ -202,14 +366,26 @@ try {
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($src.Length); $to = Join-Path $dst $rel
         $dir = Split-Path $to; if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-        Copy-Metered 'Stick' $f.FullName $to $total ([ref]$done) ([ref]$ema) ([ref]$last)
+        Copy-Metered 'Live partition' $f.FullName $to $total ([ref]$done) ([ref]$ema) ([ref]$last)
     }
-    Write-Host ''
-} finally { Dismount-DiskImage -ImagePath $iso | Out-Null }
+    Show-Meter 'Live partition' $done $total ([ref]$ema) ([ref]$last) -Force; Write-Host ''
+} finally { Dismount-DiskImage -ImagePath $iso.FullName | Out-Null }
 
-# ---- 4. The DonkeyBox kit, the ROM, and the two seed files back in the root ----
+# DonkeyBox starts by itself in the live session: cloud-init NoCloud seed (from the stick) + no casper persistence
+# (casper would otherwise take the stick's free space for a "writable" partition).
+foreach ($c in 'boot\grub\grub.cfg', 'boot\grub\loopback.cfg') {
+    $f = Join-Path $dst $c; if (-not (Test-Path $f)) { continue }
+    $t = [IO.File]::ReadAllText($f)
+    if ($t -notmatch 'ds=nocloud') {
+        $t = [regex]::Replace($t, '(?m)^(\s*linux\s+/casper/\S+)([^\r\n]*?)(\s---)', '$1$2 nopersistent ''ds=nocloud;s=file:///cdrom/nocloud/''$3')
+        [IO.File]::WriteAllText($f, $t, (New-Object Text.UTF8Encoding $false))
+    }
+}
+Say 'Boot menu: DonkeyBox starts by itself (cloud-init seed), no persistence partition' Green
+
 Say 'Copying the DonkeyBox kit and Donkey Kong to the stick'
-robocopy $KitDir "${dst}donkeybox" /E /NFL /NDL /NJH /NJS | Out-Null
+robocopy $KitDir "${dst}donkeybox" /E /NFL /NDL /NJH /NJS /XD .git dist __pycache__ | Out-Null
+if (Test-Path "$KitDir\stick\nocloud") { robocopy "$KitDir\stick\nocloud" "${dst}nocloud" /E /NFL /NDL /NJH /NJS | Out-Null }
 New-Item -ItemType Directory -Force -Path "${dst}donkeybox\roms" | Out-Null
 Copy-Item "$Work\dkong.zip" "${dst}donkeybox\roms\dkong.zip"
 # Extras that sit next to your ROM ride along too (they're yours, never in the repo):
@@ -219,10 +395,18 @@ if (Test-Path "$RomDir\ape.txt") { New-Item -ItemType Directory -Force -Path "${
 foreach ($w in 'phase','done','fail') {
     if (Test-Path "$RomDir\$w.wav") { New-Item -ItemType Directory -Force -Path "${dst}donkeybox\sounds" | Out-Null; Copy-Item "$RomDir\$w.wav" "${dst}donkeybox\sounds\$w.wav"; Say "Your $w.wav is on board" Green }
 }
+foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { if (Test-Path "$Keep\$f") { Copy-Item "$Keep\$f" "$dst$f" -Force; Say "Kept the stick's $f" Green } }
+Restore-Msdm $P1 $(if ($LiveOnly) { $null } else { $P2 })
+if (Test-Path $Keep) { Remove-Item $Keep -Recurse -Force }
 
-$script:PanelStatus = 'Stick ready'; Say 'Stick ready. In the live session run:  sudo /cdrom/donkeybox/scripts/donkeybox.sh' Green
+$script:PanelStatus = 'Stick ready'
+Say "Stick ready: DONKEYBOX ($P1) + DBXPAYLOAD ($P2). DonkeyBox starts by itself in the live session." Green
+if ($script:Missing.Count) { Say "Missing from the payload ($($script:Missing.Count)): the install refuses to start until they're there (-Refresh)." Yellow; $script:Missing | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow } }
+if ($script:Attached) { Dismount-DiskImage -ImagePath $script:Attached | Out-Null; $script:Attached = $null; Say "Disk image detached: $TargetImage" Green }
+if ($Log) { Stop-Transcript | Out-Null }
 
-# ---- 5. One-time boot into the stick (only if you reboot now; answer N for a VirtualBox practice run) ----
+# ---- 4. One-time boot into the stick (only if you reboot now; answer N for a VirtualBox practice run) ----
+if ($NoReboot -or $TargetImage -or $Yes) { Say 'Not rebooting.' Green; return }
 if ((Ask 'Reboot into the stick now? [Y/n]  (N = keep Windows running, e.g. for test-vm.ps1)') -match '^[Nn]') {
     Say 'Not rebooting. Stick is ready.' Green
     return

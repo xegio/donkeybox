@@ -64,13 +64,51 @@ if "$WinPEDriver$" not in s.split('<settings pass="specialize">')[-1]:
 # Claude Code + desktop app: the script needs the signed-in user (per-user installs), so it starts at logon.
 CLAUDE = (r'cmd.exe /c for %d in (C D E F G H I J) do if exist "%d:\donkeybox\install-claude.ps1" '
           r'(mkdir C:\ProgramData\DonkeyBox &amp; copy /y "%d:\donkeybox\install-claude.ps1" C:\ProgramData\DonkeyBox\ '
-          r'&amp; copy /y "%d:\donkeybox\DonkeyBox-Claude.cmd" "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\")')
+          r'&amp; copy /y "%d:\donkeybox\DonkeyBox-Claude.cmd" "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\" '
+          r'&amp; if exist "%d:\donkeybox\claude" xcopy /e /i /y /q "%d:\donkeybox\claude" C:\ProgramData\DonkeyBox\claude)')
 if os.environ.get("DONKEYBOX_CLAUDE", "no") == "yes" and "install-claude.ps1" not in s:
     s = add_specialize(s, CLAUDE)
     print("Claude Code + Claude desktop app get installed at first logon (retries at each logon until done)")
 
-for tag in ("HideOnlineAccountScreens", "HideWirelessSetupInOOBE"):
+for tag in ("HideOnlineAccountScreens", "HideWirelessSetupInOOBE", "HideLocalAccountScreen"):
     s = s.replace(f"<{tag}>false</{tag}>", f"<{tag}>true</{tag}>")
+# The account is in the XML: setup must never show its own "who's going to use this PC" page.
+if "<LocalAccount" in s and "<HideLocalAccountScreen>" not in s and "<OOBE>" in s:
+    s = s.replace("<OOBE>", "<OOBE><HideLocalAccountScreen>true</HideLocalAccountScreen>", 1)
+    print("local account page hidden (the account is in the XML)")
+
+def add_firstlogon(s, cmdline, desc):
+    """Append a FirstLogonCommands SynchronousCommand (oobeSystem, Microsoft-Windows-Shell-Setup)."""
+    m = re.search(r'<settings pass="oobeSystem">.*?</settings>', s, flags=re.S)
+    if not m:
+        return s.replace("</unattend>", '<settings pass="oobeSystem"><component name="Microsoft-Windows-Shell-Setup" '
+                         'processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" '
+                         'versionScope="nonSxS"><FirstLogonCommands>' + _flc(1, cmdline, desc) +
+                         '</FirstLogonCommands></component></settings></unattend>')
+    block = m.group(0)
+    orders = [int(o) for o in re.findall(r"<Order>(\d+)</Order>", re.search(r"<FirstLogonCommands>.*?</FirstLogonCommands>",
+              block, flags=re.S).group(0))] if "<FirstLogonCommands>" in block else []
+    cmd = _flc(max(orders, default=0) + 1, cmdline, desc)
+    if "</FirstLogonCommands>" in block:
+        new = block.replace("</FirstLogonCommands>", cmd + "</FirstLogonCommands>", 1)
+    else:
+        new = re.sub(r'(<component name="Microsoft-Windows-Shell-Setup"[^>]*>)',
+                     lambda x: x.group(1) + "<FirstLogonCommands>" + cmd + "</FirstLogonCommands>", block, count=1)
+    return s.replace(block, new)
+
+
+def _flc(order, cmdline, desc):
+    return (f'<SynchronousCommand wcm:action="add"><Order>{order}</Order><CommandLine>{cmdline}</CommandLine>'
+            f'<Description>{desc}</Description></SynchronousCommand>')
+
+
+# Practice runs only (DonkeyBox test mode): after the first logon, install Claude once (offline, from the ISO)
+# and power off, so DonkeyBox sees the Windows install finish without anyone clicking Shut down.
+if os.environ.get("DONKEYBOX_TEST_SHUTDOWN", "no") == "yes" and "DonkeyBox test: power off" not in s:
+    s = add_firstlogon(s, r'cmd.exe /c (if exist C:\ProgramData\DonkeyBox\install-claude.ps1 powershell.exe -NoProfile '
+                          r'-ExecutionPolicy Bypass -File C:\ProgramData\DonkeyBox\install-claude.ps1) &amp; shutdown.exe /s /t 30',
+                       "DonkeyBox test: power off")
+    print("test run: Windows installs Claude and powers off after the first logon")
 
 if os.environ.get("DONKEYBOX_WIN_AUTO_ACTIVATE", "no") != "yes" and "SkipAutoActivation" not in s:
     spp = ('<component name="Microsoft-Windows-Security-SPP-UX" processorArchitecture="amd64" '
