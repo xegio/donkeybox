@@ -24,7 +24,7 @@ Output: one line per event; progress lines look like  "PROGRESS <pct> <done> <to
 and bash wrappers can draw their own bars. Exit 0 = OK; 2 = something required is missing (listed as MISSING lines).
 Stdlib only (runs on factory Windows through an embedded Python, or on any Linux).
 """
-import argparse, bz2, gzip, hashlib, io, json, lzma, os, re, shutil, sys, tarfile, time, urllib.request
+import argparse, bz2, gzip, hashlib, io, json, lzma, os, re, shutil, sys, tarfile, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 UA = "DonkeyBox-payload/1"
@@ -34,8 +34,7 @@ SECURITY = "http://security.ubuntu.com/ubuntu"
 VIRTIO_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
 OSXKVM_TAR = "https://github.com/kholia/OSX-KVM/archive/refs/heads/master.tar.gz"
 CLAUDE_INSTALL_SH = "https://claude.ai/install.sh"
-CLAUDE_DESKTOP = {"windows/Claude-Setup.exe": "https://claude.ai/api/desktop/win32/x64/exe/latest/redirect",
-                  "macos/Claude.dmg": "https://claude.ai/api/desktop/darwin/universal/dmg/latest/redirect"}
+CLAUDE_DESKTOP = {}   # Claude lives on the Ubuntu host only (desktop app: Anthropic's apt repo, see APT_SOURCES)
 OLLAMA_TGZ = "https://ollama.com/download/ollama-linux-amd64.tgz"
 OLLAMA_REG = "https://registry.ollama.ai"
 
@@ -375,18 +374,16 @@ def item_mame_rom(pl, a):
 
 def item_claude(pl, a):
     if a.no_fetch:
-        for rel in ("claude/windows/claude.exe", "claude/macos/claude"):
+        for rel in ("claude/linux/claude",):
             if not pl.have(rel):
                 pl.missing.append((f"Claude Code binary ({rel})", CLAUDE_INSTALL_SH, "~0.2 GB"))
         return
     try:
         sh = get_bytes(CLAUDE_INSTALL_SH).decode()
-        bucket = re.search(r'GCS_BUCKET="([^"]+)"', sh).group(1)
+        bucket = re.search(r'(?:GCS_BUCKET|DOWNLOAD_BASE_URL)="([^"]+)"', sh).group(1)
         ver = get_bytes(f"{bucket}/stable").decode().strip()
         man = json.loads(get_bytes(f"{bucket}/{ver}/manifest.json"))
-        for plat, rel, name in (("win32-x64", "claude/windows/claude.exe", "claude.exe"),
-                                ("darwin-x64", "claude/macos/claude", "claude"),
-                                ("linux-x64", "claude/linux/claude", "claude")):
+        for plat, rel, name in (("linux-x64", "claude/linux/claude", "claude"),):
             sha = man["platforms"][plat]["checksum"]
             if pl.have(rel) and pl.ensure_hash(rel) == sha:
                 say(f"OK {rel} {ver} up to date"); continue
@@ -395,7 +392,7 @@ def item_claude(pl, a):
             f.write(ver + "\n")
     except Exception as e:  # noqa: BLE001
         say(f"WARN Claude Code binaries: {e}")
-        pl.missing.append(("Claude Code binaries (Windows/macOS)", CLAUDE_INSTALL_SH, "~0.2 GB each"))
+        pl.missing.append(("Claude Code binary (Linux x64)", CLAUDE_INSTALL_SH, "~0.2 GB"))
     for rel, url in CLAUDE_DESKTOP.items():
         rel = "claude/" + rel
         try:
@@ -491,12 +488,19 @@ def load_sources(pl, a):
         up = f"apt/upstream/{sid}"
         os.makedirs(pl.p(up), exist_ok=True)
         if not a.no_fetch:
-            inrel = get_bytes(f"{base}/dists/{suite}/InRelease")
-            with open(pl.p(f"{up}/InRelease"), "wb") as f:
-                f.write(inrel)
-        if not pl.have(f"{up}/InRelease"):
+            try:
+                files = {"InRelease": get_bytes(f"{base}/dists/{suite}/InRelease")}
+            except urllib.error.HTTPError as e:   # some repos (claude-desktop) only sign Release + Release.gpg
+                if e.code != 404:
+                    raise
+                files = {n: get_bytes(f"{base}/dists/{suite}/{n}") for n in ("Release", "Release.gpg")}
+            for n, b in files.items():
+                with open(pl.p(f"{up}/{n}"), "wb") as f:
+                    f.write(b)
+        idx = "InRelease" if pl.have(f"{up}/InRelease") else "Release"
+        if not pl.have(f"{up}/{idx}"):
             raise IOError(f"no apt index for {sid} (offline and none cached)")
-        text = open(pl.p(f"{up}/InRelease"), encoding="utf-8", errors="replace").read()
+        text = open(pl.p(f"{up}/{idx}"), encoding="utf-8", errors="replace").read()
         sha = {}
         insha = False
         for line in text.splitlines():

@@ -47,7 +47,11 @@ for s in sources:
     if not os.path.exists(kr):
         fail(f"{s['id']}: no keyring {kr}")
         continue
-    r = subprocess.run(["gpgv", "--keyring", kr, inrel], capture_output=True, text=True)
+    if not os.path.exists(inrel):   # repo signs Release + detached Release.gpg instead of InRelease
+        inrel = os.path.join(up, "Release")
+        r = subprocess.run(["gpgv", "--keyring", kr, inrel + ".gpg", inrel], capture_output=True, text=True)
+    else:
+        r = subprocess.run(["gpgv", "--keyring", kr, inrel], capture_output=True, text=True)
     if r.returncode:
         fail(f"{s['id']}: InRelease signature does not verify")
         continue
