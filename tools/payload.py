@@ -241,7 +241,12 @@ def place(pl, src, rel, sha_expected=None, source="local"):
         if not sha_expected or sha == sha_expected.lower():
             say(f"OK {rel} already in the payload")
             return sha
-    sha = sha256_file(src, os.path.basename(src))
+    side = src + ".sha256"   # a hash you already recorded next to the file ("<hex>  name"): trusted, not re-hashed
+    if not sha_expected and os.path.isfile(side):
+        sha = open(side, encoding="utf-8-sig").read().split()[0].lower()
+        say(f"INFO {os.path.basename(src)}: using the recorded SHA256 ({os.path.basename(side)})")
+    else:
+        sha = sha256_file(src, os.path.basename(src))
     if sha_expected and sha != sha_expected.lower():
         say(f"WARN {src}: SHA256 MISMATCH with the published hash - not used")
         return None
