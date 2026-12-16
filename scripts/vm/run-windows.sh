@@ -22,7 +22,10 @@ for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
 NESTED_CPU=""; [[ $(systemd-detect-virt -v 2>/dev/null || true) =~ ^(none|)$ ]] || NESTED_CPU=",-invpcid,-pcid"
 # Hyper-V enlightenments (faster Windows). Second try after a stalled DVD boot (DONKEYBOX_WIN_TRY=2): without them.
 HV=",hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies,hv_crash"
-TRY=${DONKEYBOX_WIN_TRY:-1}; (( TRY >= 2 )) && HV=""
+TRY=${DONKEYBOX_WIN_TRY:-1}
+# Second try after a frozen install boot: no Hyper-V enlightenments, and VT-x/AMD-V hidden from Windows so it
+# doesn't try to start its own hypervisor (VBS) three levels deep. Run 22 froze with both on, inside VirtualBox.
+(( TRY >= 2 )) && { HV=""; NESTED_CPU+=",-vmx,-svm"; }
 args=(
   -name windows,process=donkeybox-windows
   -machine q35,accel=kvm,smm=on
@@ -100,12 +103,15 @@ while kill -0 "$QPID" 2>/dev/null; do
   sleep 5; tick=$((tick + 1))
   if (( tick % 12 == 0 )); then
     act=$(blockstats); say "Windows VM activity (try $TRY): $act"
-    # Install boot stalled: after 5 minutes the DVD boot loader has read almost nothing (runs 19-21 froze right
-    # after "starting Boot0001 DVD-ROM"). Restart the VM once with plainer settings instead of waiting forever.
-    if [[ ${1:-} == --install ]] && (( tick == 60 && TRY < 2 )); then
-      rd=$(grep -o 'cd0 read [0-9]*' <<<"$act" | grep -o '[0-9]*$' || echo 0)
-      if (( ${rd:-0} < 64 )); then
-        say "Windows VM: the DVD boot stalled (only ${rd:-0} MB read in 5 minutes). Restarting it without the Hyper-V enlightenments."
+    # Install boot frozen: nothing new read from the DVD and nothing written to the disk for 4 minutes before
+    # setup ever wrote a byte (run 22: the boot loader read 594 MB of WinPE in the first minute, then Windows hung
+    # at the logo). Restart the VM once with plainer CPU settings instead of waiting forever.
+    rd=$(grep -o 'cd0 read [0-9]*' <<<"$act" | grep -o '[0-9]*$' || echo 0); rd=${rd:-0}
+    wr=$(grep -oE '(^|; )d0 read [0-9]+ MB, wrote [0-9]+' <<<"$act" | grep -oE '[0-9]+$' || echo 0); wr=${wr:-0}
+    if [[ $rd == "${last_rd:-x}" && $wr == 0 ]]; then still=$((${still:-0} + 1)); else still=0; fi; last_rd=$rd
+    if [[ ${1:-} == --install ]] && (( still >= 4 && TRY < 2 )); then
+      if true; then
+        say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 4 minutes). Restarting it without Hyper-V enlightenments and with VT-x hidden from Windows."
         kill "$QPID"; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
         DONKEYBOX_WIN_TRY=2 exec "$0" "$@"
       fi
