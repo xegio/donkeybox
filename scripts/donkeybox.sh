@@ -718,6 +718,18 @@ p_deps_host() {
 
 make_volume() { # make_volume win|mac STATE_GIB
   local vm=$1 sgib=$2 part; part=$(bylabel "donkeybox-$vm")
+  if [[ -f $KEYS/$vm.key ]] && cryptsetup isLuks "$part" 2>/dev/null; then
+    # A resumed run: the volume exists already. Reuse it, and grow the state part if it is too small
+    # (this runs before the VM install, so the disk part holds nothing yet and can be remade).
+    [[ -e /dev/mapper/donkeybox-$vm ]] || cryptsetup open --key-file "$KEYS/$vm.key" "$part" "donkeybox-$vm"
+    vgchange -q -ay "vg_$vm" >/dev/null
+    mkdir -p "$VM_DIR/$vm"; mountpoint -q "$VM_DIR/$vm" || mount "$VM_DIR/$vm"
+    local have; have=$(lvs --noheadings --units b --nosuffix -o lv_size "vg_$vm/state" | tr -d ' ')
+    if (( have < sgib * 1024**3 )); then
+      lvremove -q -y "vg_$vm/disk"; lvextend -q -r -L "${sgib}G" "vg_$vm/state"; lvcreate -q -y -l 100%FREE -n disk "vg_$vm"
+    fi
+    ok "$vm volume reused (state at least $(human $((sgib * 1024**3))), disk = the rest)"; return 0
+  fi
   mkdir -p "$KEYS"; chmod 700 "$KEYS"
   [[ -f $KEYS/$vm.key ]] || { dd if=/dev/urandom of="$KEYS/$vm.key" bs=512 count=8 status=none; chmod 400 "$KEYS/$vm.key"; }
   local rp; if tm; then rp=$TEST_PASSWORD; else ask_secret rp "RECOVERY passphrase for the $vm volume (write it down)"; fi
@@ -834,7 +846,10 @@ p_win_install() {
 }
 
 p_mac_prep() {
-  make_volume mac 8
+  # Offline, the full installer (about 18 GB) goes onto an install disk image in the state part: size it to fit.
+  local pkg; pkg=$([[ $OFFLINE == yes ]] && ! fake && pl_glob 'macos/InstallAssistant*.pkg' || true)
+  local sgib=8; [[ -n $pkg ]] && sgib=$(( 8 + $(stat -c %s "$pkg") / 1024**3 + 2 ))
+  make_volume mac "$sgib"
   local s=$VM_DIR/mac
   if fake; then
     cp /usr/share/OVMF/OVMF_VARS_4M.fd "$s/OVMF_VARS.fd"
@@ -847,10 +862,9 @@ p_mac_prep() {
     "du -sb '$s' | cut -f1" -- \
     bash -c "cp -a '$STAGING/downloads/OSX-KVM' '$s/' && cp '$STAGING/downloads/BaseSystem.img' '$s/'"
   cp "$s/OSX-KVM/OVMF_VARS-1920x1080.fd" "$s/"
-  local pkg; pkg=$([[ $OFFLINE == yes ]] && pl_glob 'macos/InstallAssistant*.pkg' || true)
   if [[ -n $pkg ]]; then   # offline: the full installer on an exFAT disk the Recovery can read (no download)
     local img=$s/dbxmacinst.img m=/mnt/donkeybox-macinst
-    rm -f "$img"; truncate -s $(( $(stat -c %s "$pkg") + 1024**3 )) "$img"
+    rm -f "$img"; fallocate -l $(( $(stat -c %s "$pkg") + 1024**3 )) "$img"   # reserved up front: no room fails here, not later in the copy
     mkfs.exfat -L DBXMACINST "$img" >>"$LOG_FILE"; mkdir -p "$m"; mount -o loop "$img" "$m"
     run_metered "macOS full installer onto its install disk" "$(stat -c %s "$pkg")" "du -sb '$m' | cut -f1" -- cp "$pkg" "$m/InstallAssistant.pkg"
     cat >"$m/install.sh" <<'MAC'
