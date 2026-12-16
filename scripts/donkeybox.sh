@@ -547,9 +547,15 @@ p_ubuntu_install() {
   local q=${pass//\'/\'\'}
   # Offline (ready-to-go stick): the installer has only the ISO, so no extra packages and no SSH server here;
   # installed_main installs them from the payload after the reboot. Test runs get the SSH key now.
-  local PKG_YAML="  packages: [${SSH_PKG}mame, qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]"
+  # No Ubuntu updates during the install (the installer runs unattended-upgrades whenever it has a network: ~15 min):
+  # its sources get only the release suite, and late-commands put the full list back (late-commands run after that step).
+  local NOUPD="disable_suites: [updates, security, backports]"
+  local SOURCES_BACK="    - cp /target/opt/donkeybox/scripts/ubuntu.sources /target/etc/apt/sources.list.d/ubuntu.sources
+"
+  local PKG_YAML="  packages: [${SSH_PKG}mame, qemu-system-x86, qemu-utils, ovmf, swtpm, swtpm-tools, cryptsetup, lvm2, exfatprogs, dmidecode, git, curl, python3]
+  apt: {$NOUPD}"
   if [[ $OFFLINE == yes ]]; then
-    PKG_YAML="  apt: {geoip: false, fallback: offline-install}"
+    PKG_YAML="  apt: {geoip: false, fallback: offline-install, $NOUPD}"
     TEST_YAML=""
     local pub; pub=$(test_pubkey)
     if tm && [[ -n $pub ]]; then
@@ -590,7 +596,7 @@ ${PKG_YAML}
     - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
     - cp /target/opt/donkeybox/scripts/donkeybox-autostart.desktop /target/etc/xdg/autostart/donkeybox.desktop
     - sed -i 's/^Prompt=.*/Prompt=never/' /target/etc/update-manager/release-upgrades
-${TEST_LATE}    - bash /target/opt/donkeybox/scripts/late-install.sh /target $user
+${SOURCES_BACK}${TEST_LATE}    - bash /target/opt/donkeybox/scripts/late-install.sh /target $user
     - shred -u $ai/autoinstall.yaml /autoinstall.yaml || true
     - touch $STATE_DIR/ubuntu-installed
 EOF
@@ -615,14 +621,39 @@ EOF
   else info "Click 'Install Ubuntu' on the desktop."; fi
   # Press "Install" for you once the installer shows a plan for exactly the prepared disk (else: click it yourself).
   ( if python3 -I "$REPO/scripts/subiquity-confirm.py" "$disk" 1800 >>"$LOG_FILE" 2>&1; then
-      _ship OK "Ubuntu installer confirmed automatically"
-    else _ship WARN "Ubuntu installer not confirmed automatically: click Install"
+      ok "Ubuntu installer confirmed automatically: installing"
+      # Its window would sit on "Ready to install" from now on (we pressed Install behind its back), and that page
+      # lists the answer file, passphrase included. The install itself runs in the installer's service: close the window.
+      pkill -f '/snap/ubuntu-desktop-(bootstrap|installer)/.*/bin/ubuntu_(bootstrap|desktop_installer)$' 2>/dev/null || true
+    else warn "Ubuntu installer not confirmed automatically: click Install"
       tm && e2e_result linux FAIL "Ubuntu installer never reached its confirmation (see /var/log/installer)"; fi ) &
+  ubuntu_install_watch & local watch=$!
   run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel donkeybox-ubuntu)" -- \
     bash -c "until [[ -f $STATE_DIR/ubuntu-installed ]]; do sleep 3; done"
+  kill "$watch" 2>/dev/null || true
   kill "$srv" 2>/dev/null || true
   shred -u "$ai/autoinstall.yaml" "$ai/test-pass" /autoinstall.yaml 2>/dev/null || true; rmdir "$ai" 2>/dev/null || true
   ok "Ubuntu installed. The installer file with your passphrase is shredded."
+}
+
+# What Ubuntu's installer is doing right now, one line per step (its own event log), so the install never looks frozen.
+ubuntu_install_watch() {
+  local sock=/run/subiquity/socket st id last="" lastst="" t0=$SECONDS
+  while sleep 5; do
+    st=$(curl -s --max-time 3 --unix-socket "$sock" http://a/meta/status 2>/dev/null) || continue
+    id=$(sed -n 's/.*"event_syslog_id": *"\([^"]*\)".*/\1/p' <<<"$st"); st=$(sed -n 's/.*"state": *"\([^"]*\)".*/\1/p' <<<"$st")
+    if [[ $st != "$lastst" ]]; then
+      case $st in
+        RUNNING) info "Ubuntu installer: installing ($(fmt_t $((SECONDS - t0))) so far)" ;;
+        UU_RUNNING) info "Ubuntu installer: its own update check (the suites are off, so this is short)" ;;
+        LATE_COMMANDS) info "Ubuntu installer: DonkeyBox's finishing steps (late-commands)" ;;
+        DONE|ERROR) info "Ubuntu installer: $st" ;;
+      esac; lastst=$st
+    fi
+    [[ -n $id ]] || continue
+    local ev; ev=$(journalctl -q -t "$id" -n 20 -o cat 2>/dev/null | sed -n 's/^start: \([^ ]*\): \(.\+\)$/\2/p' | tail -1)
+    [[ -n $ev && $ev != "$last" ]] && { info "Ubuntu installer: $ev  ($(fmt_t $((SECONDS - t0))))"; last=$ev; }
+  done
 }
 
 live_main() {

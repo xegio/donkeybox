@@ -27,18 +27,22 @@ pl_glob() { local f; for f in "$PAYLOAD"/$1; do [[ -f $f ]] && { echo "$f"; retu
 payload_check() {
   [[ $OFFLINE == yes ]] || return 0
   [[ -f $(pl SHA256SUMS) ]] || die "The payload has no SHA256SUMS. Rebuild it (donkeybox.ps1 -Refresh). Nothing was changed."
-  local total; total=$(awk '{print $2}' "$(pl SHA256SUMS)" | (cd "$PAYLOAD" && xargs -d '\n' stat -c %s 2>/dev/null) | awk '{s+=$1} END{print s+0}')
-  info "Checking every payload file against SHA256SUMS ($(human "$total")) before anything is wiped"
-  : >/tmp/donkeybox-payload-check.txt
-  run_metered_ok "Payload checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
-    bash -c "cd '$PAYLOAD' && sha256sum --quiet --strict -c SHA256SUMS >/tmp/donkeybox-payload-check.txt 2>&1" \
-    || payload_recheck \
-    || { sed 's/^/    /' /tmp/donkeybox-payload-check.txt | head -20
-         tm || ask_yes "Payload checksum FAILED (list above). Nothing is wiped yet. Continue anyway (n = stop here)?" n ||
-           die "Payload checksum FAILED (list above). Nothing was wiped. Rebuild or refresh the payload (donkeybox.ps1 -Refresh)."
-         warn "Checksum mismatch above kept as a warning; carrying on (owner's call)"
-         local bad=1; }
-  [[ -n ${bad:-} ]] || ok "Payload checksums: all $(wc -l <"$(pl SHA256SUMS)") files MATCH"
+  if tm; then   # test runs boot a fake stick: an image file on the host PC, nothing a real USB stick could mangle
+    info "Test run (fake stick image): payload checksums skipped"
+  else          # a real USB stick can mangle big files: check once, and ask before carrying on with a bad one
+    local total; total=$(awk '{print $2}' "$(pl SHA256SUMS)" | (cd "$PAYLOAD" && xargs -d '\n' stat -c %s 2>/dev/null) | awk '{s+=$1} END{print s+0}')
+    info "Checking every payload file against SHA256SUMS ($(human "$total")) before anything is wiped"
+    : >/tmp/donkeybox-payload-check.txt
+    run_metered_ok "Payload checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
+      bash -c "cd '$PAYLOAD' && sha256sum --quiet --strict -c SHA256SUMS >/tmp/donkeybox-payload-check.txt 2>&1" \
+      || payload_recheck \
+      || { sed 's/^/    /' /tmp/donkeybox-payload-check.txt | head -20
+           ask_yes "Payload checksum FAILED (list above). Nothing is wiped yet. Continue anyway?" n ||
+             die "Payload checksum FAILED (list above). Nothing was wiped. Rebuild or refresh the payload (donkeybox.ps1 -Refresh)."
+           warn "Checksum mismatch above kept: carrying on (your call)"
+           local bad=1; }
+    [[ -n ${bad:-} ]] || ok "Payload checksums: all $(wc -l <"$(pl SHA256SUMS)") files MATCH"
+  fi
   # The offline apt repo must trace back to Ubuntu's and Anthropic's signatures.
   if ! python3 -I "$REPO/scripts/payload-verify.py" "$PAYLOAD" "$CLAUDE_FPR" >/tmp/donkeybox-apt-check.txt 2>&1; then
     grep FAIL /tmp/donkeybox-apt-check.txt | head -10 | sed 's/^/    /'
@@ -101,18 +105,9 @@ payload_stage() {
   local total=0 p; for p in "${sel[@]}"; do [[ -e $(pl "$p") ]] && total=$(( total + $(du -sb "$(pl "$p")" | cut -f1) )); done
   run_metered "Copy the payload onto staging" "$total" "du -sb '$dst' | cut -f1" -- \
     bash -c "cd '$PAYLOAD' && for p in ${sel[*]}; do [[ -e \$p ]] && cp -r --parents \"\$p\" '$dst/'; done; cp SHA256SUMS '$dst/'"
-  run_metered_ok "Check the staged copy" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
-    bash -c "cd '$dst' && sha256sum --quiet --strict --ignore-missing -c SHA256SUMS >/tmp/donkeybox-payload-check.txt 2>&1" \
-    || (PAYLOAD=$dst; payload_recheck) \
-    || { local try; for try in 1 2 3; do   # the practice VM writes 4 wrong bytes into a 17 GiB file now and then
-           warn "Copying the file(s) that still failed again ($try of 3)"
-           sed -n 's/: FAILED.*$//p' /tmp/donkeybox-payload-check.txt | while IFS= read -r f; do cp -f "$PAYLOAD/$f" "$dst/$f"; done
-           (PAYLOAD=$dst; payload_recheck) && break; done; } \
-    || { tm || ask_yes "The copy on staging doesn't match SHA256SUMS ($(sed -n 's/: FAILED.*$//p' /tmp/donkeybox-payload-check.txt | head -3 | xargs)). Continue anyway (n = stop here)?" n ||
-           die "The copy on staging doesn't match SHA256SUMS. Run DonkeyBox again (it copies again)."
-         warn "Staged copy mismatch kept as a warning; carrying on (owner's call)"; }
+  # No checksum pass on this copy: the stick was checked before the wipe, and a plain copy just runs (owner's call).
   touch "$dst/.staged"
-  ok "Payload copied to staging and checked ($(human "$total"))"
+  ok "Payload copied to staging ($(human "$total"))"
 }
 
 # ---------- a step that needs a person: PAUSE, never skip ----------

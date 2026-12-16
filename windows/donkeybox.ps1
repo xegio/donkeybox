@@ -20,6 +20,7 @@
 #   -TargetDisk N    the stick by disk number (no question)
 #   -TargetImage F   build onto a virtual disk file instead (.vhd, made if missing, -ImageSizeGB): practice runs
 #   -Yes             no questions (still refuses a non-USB disk unless it is -TargetImage)
+#   -NoLocal         don't reuse copies already on this PC (only -From folders): everything is downloaded fresh
 #   -NoReboot -NoGame -AI -KitDir DIR -Rom FILE -Log FILE
 # msdm.bin (the firmware's Windows key table) survives every rebuild: kept from the stick, else restored from
 # %LOCALAPPDATA%\DonkeyBox\test\msdm.bin, then checked by SHA256 (only MATCH / MISMATCH is shown, never its contents).
@@ -28,7 +29,7 @@
 param(
     [switch]$LiveOnly, [switch]$Refresh, [switch]$NoFetch, [string[]]$From = @(),
     [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8,
-    [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI,
+    [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI, [switch]$NoLocal,
     [string]$KitDir = '', [string]$Rom = '', [string]$Log = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -165,6 +166,71 @@ if ((Resolve-Path $Rom).Path -ne (Join-Path $Work 'dkong.zip')) { Copy-Item $Rom
 $job = if ($LiveOnly) { 'rebuild the live partition' } elseif ($Refresh) { 'refresh the payload' } else { 'build the ready-to-go stick' }
 Say "DonkeyBox $Version - Stage 0 (Windows): $job" Yellow
 
+# ---- The all-in-one window: Donkey Kong + a web page for the files only a web page can give ----
+$Ui = Join-Path $Work 'ui'; $script:WindowUp = $false
+function Get-WebView2 {   # Microsoft's WebView2 SDK (NuGet): the browser engine itself is part of Windows 11
+    $dir = Join-Path $Work 'webview2'
+    if (Test-Path "$dir\Microsoft.Web.WebView2.WinForms.dll") { return $dir }
+    if ($NoFetch) { return $null }
+    $vers = (Invoke-RestMethod 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/index.json').versions | Where-Object { $_ -notmatch '-' }
+    $v = $vers[-1]; $pkg = "$Work\webview2-$v.nupkg"
+    Get-Download "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$v/microsoft.web.webview2.$v.nupkg" $pkg
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $z = [IO.Compression.ZipFile]::OpenRead($pkg)
+    try {
+        foreach ($want in 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll') {
+            $e = $z.Entries | Where-Object { $_.Name -eq $want -and ($_.FullName -match '^lib/net4' -or $_.FullName -match '^runtimes/win-x64/native/') } |
+                 Sort-Object FullName | Select-Object -Last 1
+            if (-not $e) { throw "$want is not in the WebView2 package $v" }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $dir $want), $true)
+        }
+    } finally { $z.Dispose() }
+    Say "Web view parts ready (WebView2 SDK $v)" Green
+    return $dir
+}
+function Start-DbxWindow([int]$MamePid) {
+    try { $wv = Get-WebView2 } catch { $wv = $null; Say "No web view ($($_.Exception.Message)): pages open in your browser instead." Yellow }
+    if (-not $wv) { return }
+    Remove-Item "$Ui\*" -Force -ErrorAction SilentlyContinue
+    Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File',
+        "`"$KitDir\windows\donkeybox-window.ps1`"", '-Work', "`"$Work`"", '-MamePid', $MamePid, '-WebView2', "`"$wv`"" | Out-Null
+    for ($i = 0; $i -lt 40 -and -not (Test-Path "$Ui\active"); $i++) { Start-Sleep -Milliseconds 250 }
+    $script:WindowUp = Test-Path "$Ui\active"
+    if ($script:WindowUp) { Say 'DonkeyBox window up: Donkey Kong, and web pages when a download needs one' Green }
+    else { Say "The DonkeyBox window didn't start (see $Ui\window.log): pages open in your browser instead." Yellow }
+}
+# Ask the window for a page; the download it catches is saved in $Dir. Returns the request id ($null: no window).
+function Request-Web($Title, $Url, $Dir, $Match) {
+    if (-not $script:WindowUp) { Say "$Title`: opening $Url in your browser. Save the file in Downloads, then run this again." Yellow; Start-Process $Url; return $null }
+    $id = [guid]::NewGuid().ToString('n').Substring(0, 8)
+    $rf = "$Ui\web-request-$((Get-Date).ToString('yyyyMMddHHmmssfff'))-$id.json"   # the window shows them oldest first
+    @{ id = $id; title = $Title; url = $Url; dir = $Dir; match = $Match } | ConvertTo-Json | Set-Content "$rf.tmp" -Encoding utf8
+    Move-Item "$rf.tmp" $rf -Force
+    Say "$Title (in the DonkeyBox window; the build carries on)" Yellow
+    return $id
+}
+function Wait-Web($Id, $Title) {   # until the window has the whole file; the girder meter follows the download
+    $ema = 0.0; $last = @{ t = Get-Date; b = 0 }; $said = $false
+    while ($true) {
+        $s = try { Get-Content "$Ui\web-state-$Id.json" -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null }
+        if ($s -and $s.id -eq $Id) {
+            if ($s.state -eq 'done') { Write-Host ''; Say "$Title`: $(Split-Path -Leaf $s.file) ($(Human $s.done))" Green; return $s.file }
+            if ($s.state -eq 'downloading' -and $s.total -gt 0) { Show-Meter $Title ([long]$s.done) ([long]$s.total) ([ref]$ema) ([ref]$last) }
+            elseif (-not $said) { Say "Waiting for you in the DonkeyBox window: $Title" Yellow; $said = $true }
+        }
+        if (-not (Test-Path "$Ui\active")) { throw "The DonkeyBox window was closed before $Title finished. Run this again (it picks up where it left off)." }
+        Start-Sleep -Milliseconds 500
+    }
+}
+function Find-Local($Pattern, [long]$MinSize = 0) {   # the copies payload.py would reuse (same folders, 3 levels deep)
+    foreach ($d in $script:LocalDirs) {
+        $f = Get-ChildItem $d -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^$Pattern$" -and $_.Length -ge $MinSize } |
+             Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($f) { return $f.FullName }
+    }
+    return $null
+}
+
 # ---- 0. Donkey Kong first: MAME for Windows, straight into the cabinet ----
 if (-not $NoGame) {
     $MameDir = Join-Path $Work 'mame'
@@ -186,8 +252,9 @@ if (-not $NoGame) {
     $mameArgs = @('dkong', '-rompath', "`"$Work`"", '-artpath', "`"$KitDir\scripts\mame\artwork`"",
                   '-pluginspath', "`"$MameDir\plugins;$KitDir\scripts\mame\plugins`"", '-plugin', 'donkeybox',
                   '-view', '"DonkeyBox Cabinet"', '-uifont', 'Consolas', '-window', '-skip_gameinfo')
-    Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir | Out-Null
+    $mame = Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir -PassThru
     $script:PanelStatus = "Stage 0 (Windows): $job"; Say 'Donkey Kong is up. Play while the stick gets built.' Green
+    Start-DbxWindow $mame.Id
 }
 
 # ---- Python for the payload builder: one already here, else the official embeddable zip ----
@@ -301,7 +368,11 @@ $what = if ($LiveOnly) { "rebuilds ONLY the live partition (DONKEYBOX) on disk $
 Write-Host "This $what ($($disk.FriendlyName), $(Human $disk.Size))." -ForegroundColor Red
 if (-not $Yes -and -not $Refresh) { if ((Ask 'Type ERASE to continue') -cne 'ERASE') { throw 'Stopped. Nothing changed.' } }
 $script:Py = Find-Python
-$fromArgs = @(); foreach ($d in @($Work, (Join-Path $Work 'macos'), (Join-Path $env:USERPROFILE 'Downloads')) + $From) { if ($d -and (Test-Path $d)) { $fromArgs += '--from', $d } }
+$WebDl = Join-Path $Work 'web-downloads'   # what the DonkeyBox window downloads (Windows ISO, answer file)
+$local = if ($NoLocal) { @($WebDl) } else { @($Work, (Join-Path $Work 'macos'), (Join-Path $env:USERPROFILE 'Downloads')) }
+$script:LocalDirs = @(); $fromArgs = @()
+foreach ($d in $local + $From) { if ($d -and (Test-Path $d)) { $script:LocalDirs += $d; $fromArgs += '--from', $d } }
+if ($NoLocal) { Say 'Reusing no copies from this PC (-NoLocal): everything is downloaded fresh' Yellow }
 
 # ---- 1. The partitions ----
 $script:PanelStatus = "Stage 0 (Windows): $job"; Set-Panel
@@ -331,8 +402,26 @@ $P1 = if ($p1) { "$($p1.DriveLetter):" } else { $null }
 if (-not $LiveOnly) {
     if (-not $script:Py) { throw 'No Python for the payload builder (see MISSING above).' }
     $cmd = if ($Refresh) { 'refresh' } else { 'build' }
+    # Files only a web page gives: the Windows 11 ISO (Microsoft's links expire) and your answer file. The window shows
+    # the page now, and the rest of the payload downloads while you click through it.
+    $webWait = @()
+    if (-not $NoFetch) {
+        New-Item -ItemType Directory -Force -Path $WebDl | Out-Null
+        $haveIso = (Find-Local 'Win11.*\.iso' 4GB) -or (Get-ChildItem "$P2\windows\*.iso" -ErrorAction SilentlyContinue)
+        $haveXml = (Find-Local 'autounattend(\.e2e)?\.xml') -or (Test-Path "$P2\windows\autounattend.xml")
+        if (-not $haveXml) {   # the generator, pre-filled with DonkeyBox's settings (the link inside the sample answer file)
+            $gen = [regex]::Match((Get-Content "$KitDir\windows\autounattend.sample.xml" -Raw), '<!--(https://schneegans\.de/windows/unattend-generator/\?[^<]*)-->').Groups[1].Value
+            if (-not $gen) { $gen = 'https://schneegans.de/windows/unattend-generator/' }
+            $id = Request-Web 'Your Windows answer file: check the settings, then press Download .xml file' ([Net.WebUtility]::HtmlDecode($gen)) $WebDl 'autounattend.*\.xml$'
+            if ($id) { $webWait += , @($id, 'Answer file') }
+        }
+        if (-not $haveIso) {
+            $id = Request-Web 'Windows 11 ISO: pick "Windows 11 (multi-edition ISO for x64 devices)", then your language, then 64-bit Download' 'https://www.microsoft.com/software-download/windows11' $WebDl 'Win11.*\.iso$'
+            if ($id) { $webWait += , @($id, 'Windows 11 ISO') }
+        }
+    }
     $pre = Join-Path $Work 'payload'   # downloaded earlier on this PC (payload.py build %LOCALAPPDATA%\DonkeyBox\payload)
-    if (-not $Refresh -and (Test-Path "$pre\SHA256SUMS")) {
+    if (-not $Refresh -and -not $NoLocal -and (Test-Path "$pre\SHA256SUMS")) {
         Say "Copying the payload already downloaded on this PC ($pre)"
         robocopy $pre "$P2\" /E /NFL /NDL /NJH /XD private | Out-Host
         if ($LASTEXITCODE -ge 8) { throw "Copying $pre to the payload partition failed (robocopy $LASTEXITCODE)." }
@@ -341,6 +430,12 @@ if (-not $LiveOnly) {
     if ($NoFetch) { $pa += '--no-fetch' }; if ($AI) { $pa += '--ai' }
     Say "Payload: $cmd (local copies first$(if ($NoFetch) { ', no downloads' }))"
     $rc = Invoke-Payload $pa
+    if ($webWait) {   # the page downloads: wait for them, then put them in the payload too
+        foreach ($w in $webWait) { [void](Wait-Web $w[0] $w[1]) }
+        if ($script:LocalDirs -notcontains $WebDl) { $script:LocalDirs += $WebDl; $pa += '--from', $WebDl }
+        $script:Missing.Clear(); Say 'Payload: adding what came from the web pages'
+        $rc = Invoke-Payload $pa
+    }
     if ($rc -eq 2) { Say "Payload incomplete: $($script:Missing.Count) item(s) missing (listed above). The stick still gets its live partition." Yellow }
     elseif ($rc -ne 0) { throw "payload.py $cmd failed (exit $rc)." }
     if ($Refresh) {

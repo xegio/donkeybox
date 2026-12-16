@@ -37,6 +37,14 @@ CLAUDE_INSTALL_SH = "https://claude.ai/install.sh"
 CLAUDE_DESKTOP = {}   # Claude lives on the Ubuntu host only (desktop app: Anthropic's apt repo, see APT_SOURCES)
 OLLAMA_TGZ = "https://ollama.com/download/ollama-linux-amd64.tgz"
 OLLAMA_REG = "https://registry.ollama.ai"
+# macOS: the FULL installer (InstallAssistant.pkg) from Apple's software update catalog, newest of this major
+# version unless DONKEYBOX_MACOS_BUILD names one; the recovery image comes from OSX-KVM's fetch-macOS-v2.py.
+APPLE_CATALOG = ("https://swscan.apple.com/content/catalogs/others/index-26-15-14-13-12-10.16-10.15-10.14-10.13-10.12-"
+                 "10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog")
+APPLE_UA = {"User-Agent": "Software%20Update (unknown version) CFNetwork/1.0 Darwin/25.0.0"}
+MACOS_MAJOR = os.environ.get("DONKEYBOX_MACOS_MAJOR", "26")          # 26 = Tahoe
+MACOS_BUILD = os.environ.get("DONKEYBOX_MACOS_BUILD", "")
+MACOS_SHORT = os.environ.get("DONKEYBOX_MACOS_SHORTNAME", "tahoe")   # for the recovery image
 
 # apt sources: (id, base url, suite, components, keyring kind for the live-session check)
 APT_SOURCES = [
@@ -348,8 +356,10 @@ def item_macos(pl, a):
                 if os.path.exists(f + ".integrityDataV1"):
                     place(pl, f + ".integrityDataV1", f"macos/{os.path.basename(f)}.integrityDataV1")
                 have = [os.path.basename(f)]; break
+    if not have and not a.no_fetch:
+        have = macos_full_installer(pl)
     if not have:
-        pl.missing.append(("macOS FULL installer (InstallAssistant.pkg)", "Apple software catalog (fetch-macos-tahoe.ps1)", "~17 GB"))
+        pl.missing.append(("macOS FULL installer (InstallAssistant.pkg)", "Apple software catalog", "~17 GB"))
     rel = "macos/OSX-KVM.tar.gz"
     if not pl.have(rel):
         hits = find_local(a.dirs, r"OSX-KVM.*\.tar\.gz", 1 << 20)
@@ -359,6 +369,91 @@ def item_macos(pl, a):
             pl.missing.append(("OSX-KVM (OpenCore image, OVMF)", OSXKVM_TAR, "~0.1 GB"))
         else:
             pl.record(rel, fetch(OSXKVM_TAR, pl.p(rel)), OSXKVM_TAR)
+    # The recovery image (BaseSystem.dmg) the macOS VM boots first.
+    if not pl.have("macos/BaseSystem.dmg"):
+        hits = find_local(a.dirs, r"BaseSystem\.dmg", 100 << 20)
+        if hits:
+            place(pl, hits[0], "macos/BaseSystem.dmg")
+            ck = hits[0][:-4] + ".chunklist"
+            if os.path.isfile(ck):
+                place(pl, ck, "macos/BaseSystem.chunklist")
+        elif a.no_fetch or not pl.have(rel):
+            pl.missing.append(("macOS recovery image (BaseSystem.dmg)", "Apple (OSX-KVM fetch-macOS-v2.py)", "~0.9 GB"))
+        else:
+            macos_recovery(pl, rel)
+
+
+def macos_full_installer(pl):
+    """Newest InstallAssistant.pkg of MACOS_MAJOR (or MACOS_BUILD) from Apple's catalog: resumable, size-checked."""
+    import plistlib
+    say("INFO macOS full installer: reading Apple's software catalog")
+    try:
+        cat = plistlib.loads(get_bytes(APPLE_CATALOG, APPLE_UA))
+    except Exception as e:  # noqa: BLE001
+        say(f"WARN Apple's catalog not reachable: {e}"); return []
+    cands = []
+    for pid, p in cat.get("Products", {}).items():
+        if "InstallAssistantPackageIdentifiers" not in p.get("ExtendedMetaInfo", {}):
+            continue
+        ia = next((k for k in p.get("Packages", []) if k.get("URL", "").endswith("/InstallAssistant.pkg")), None)
+        dist = p.get("Distributions", {}).get("English") or p.get("Distributions", {}).get("en")
+        if ia and dist:
+            cands.append((p.get("PostDate"), pid, ia, dist))
+    pick = None
+    for posted, pid, ia, dist in sorted(cands, key=lambda c: c[0], reverse=True):
+        try:
+            d = get_bytes(dist, APPLE_UA).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            continue
+        b = re.search(r"<key>BUILD</key>\s*<string>([^<]+)</string>", d)
+        v = re.search(r"<key>VERSION</key>\s*<string>([^<]+)</string>", d)
+        if not (b and v):
+            continue
+        b, v = b.group(1), v.group(1)
+        if (MACOS_BUILD and b == MACOS_BUILD) or (not MACOS_BUILD and v.split(".")[0] == MACOS_MAJOR):
+            pick = (v, b, ia); break
+    if not pick:
+        say(f"WARN no macOS {MACOS_BUILD or MACOS_MAJOR} full installer in Apple's catalog"); return []
+    v, b, ia = pick
+    name = f"InstallAssistant-{v}-{b}.pkg"; rel = f"macos/{name}"
+    say(f"INFO macOS {v} ({b}): {human(ia['Size'])} from Apple")
+    sha = fetch(ia["URL"], pl.p(rel), label=f"macOS {v} full installer", size=int(ia["Size"]), headers=APPLE_UA)
+    pl.record(rel, sha, ia["URL"], "Apple catalog, size-checked")
+    if ia.get("IntegrityDataURL"):
+        irel = rel + ".integrityDataV1"
+        pl.record(irel, fetch(ia["IntegrityDataURL"], pl.p(irel), headers=APPLE_UA, quiet=True), ia["IntegrityDataURL"])
+    say(f"OK {rel} (size MATCH with Apple's catalog)")
+    return [name]
+
+
+def macos_recovery(pl, osxkvm_rel):
+    """BaseSystem.dmg through OSX-KVM's own fetch-macOS-v2.py (stdlib only), run with this same Python."""
+    import subprocess, tempfile
+    with tempfile.TemporaryDirectory() as t:
+        with tarfile.open(pl.p(osxkvm_rel)) as tf:
+            m = next(x for x in tf.getmembers() if x.name.endswith("/fetch-macOS-v2.py"))
+            src = os.path.dirname(m.name)
+            for x in tf.getmembers():   # the script plus its boards.json
+                if os.path.dirname(x.name) == src and x.isfile() and x.name.rsplit("/", 1)[-1] in ("fetch-macOS-v2.py", "boards.json"):
+                    x.name = os.path.basename(x.name); tf.extract(x, t)
+        say(f"INFO macOS recovery image ({MACOS_SHORT}) from Apple")
+        # Its progress bars ask for the terminal width, which fails on a pipe (Windows: "handle is invalid"): fixed width.
+        run = ("import os, runpy, sys; os.get_terminal_size = lambda *a: os.terminal_size((100, 24)); "
+               f"sys.argv = ['fetch-macOS-v2.py', '-s', {MACOS_SHORT!r}, '-o', 'out', '-n', 'BaseSystem']; "
+               "sys.path.insert(0, '.'); runpy.run_path('fetch-macOS-v2.py', run_name='__main__')")
+        r = subprocess.run([sys.executable, "-I", "-c", run], cwd=t, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        # With -s it ignores -o/-n and saves under the URL's own name in the current folder: take any .dmg it left.
+        dmgs = [os.path.join(d, f) for d, _, fs in os.walk(t) for f in fs if f.lower().endswith(".dmg")]
+        dmg = max(dmgs, key=os.path.getsize) if dmgs else ""
+        if r.returncode or not dmg:
+            say(f"WARN macOS recovery image download failed: {r.stdout.strip()[-300:]}")
+            pl.missing.append(("macOS recovery image (BaseSystem.dmg)", "Apple (OSX-KVM fetch-macOS-v2.py)", "~0.9 GB"))
+            return
+        place(pl, dmg, "macos/BaseSystem.dmg", source="Apple recovery (fetch-macOS-v2.py)")
+        ck = dmg[:-4] + ".chunklist"
+        if os.path.isfile(ck):
+            place(pl, ck, "macos/BaseSystem.chunklist", source="Apple recovery (fetch-macOS-v2.py)")
 
 
 def item_mame_rom(pl, a):
