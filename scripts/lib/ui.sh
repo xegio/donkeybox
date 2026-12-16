@@ -115,6 +115,7 @@ run_metered() {
   _logfile "RUN  $label: $*"
   while kill -0 "$pid" 2>/dev/null; do
     sleep 1
+    local cols; cols=$(tput cols 2>/dev/null || echo 100); w=$(( cols - 70 )); ((w > 30)) && w=30; ((w < 8)) && w=8
     now=$(date +%s); cur=$(_measure "$sizecmd"); cur=${cur//[^0-9]/}; cur=${cur:-0}
     local dt=$((now - tprev)); ((dt < 1)) && dt=1
     local inst=$(( (cur - prev) / dt )); ((inst < 0)) && inst=0
@@ -141,7 +142,9 @@ run_metered() {
       line=$(printf '%s %s  elapsed %s  %s' "$label" "$(girder_bounce "$pos" "$w" "$elapsed")" "$(fmt_t "$elapsed")" "$what")
       dash_progress "$label" -1 "elapsed $(fmt_t "$elapsed")  $what"
     fi
-    printf '\r\e[K%s' "$line"
+    # Never wider than the terminal: autowrap off while drawing (a too-long line is cut at the edge instead of
+    # wrapping and scrolling the barrels down the screen), and the girder shrinks on narrow windows.
+    printf '\e[?7l\r\e[K%s\e[?7h' "$line"
   done
   rc=0; wait "$pid" || rc=$?
   printf '\r\e[K'

@@ -2,5 +2,5 @@
 Type=Application
 Name=DonkeyBox (finish setup)
 Comment=Builds the Windows and macOS VMs. Removed automatically when DonkeyBox finishes.
-Exec=gnome-terminal --title=DonkeyBox -- bash /opt/donkeybox/scripts/donkeybox-autostart.sh
+Exec=gnome-terminal --title=DonkeyBox --geometry=130x34 -- bash /opt/donkeybox/scripts/donkeybox-autostart.sh
 X-GNOME-Autostart-enabled=true
