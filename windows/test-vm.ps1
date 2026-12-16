@@ -44,7 +44,7 @@ $Name  = 'donkeybox-test'
 $Dir   = Join-Path $env:LOCALAPPDATA 'DonkeyBox\test'
 $VBox  = Join-Path $env:ProgramFiles 'Oracle\VirtualBox\VBoxManage.exe'
 function Say($m, $c = 'Cyan') { Write-Host ("[{0}] {1}" -f (Get-Date -f HH:mm:ss), $m) -ForegroundColor $c }
-function VBM { & $VBox @args; if ($LASTEXITCODE) { throw "VBoxManage $($args[0]) failed" } }
+function VBM { $ErrorActionPreference = 'Continue'; & $VBox @args; if ($LASTEXITCODE) { throw "VBoxManage $($args[0]) failed" } }   # Continue: its 0%...100% progress on stderr is not an error
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this from PowerShell opened as Administrator (raw USB access needs it).'
