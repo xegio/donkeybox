@@ -9,7 +9,7 @@ so the laptop install runs with no network at all.
 
 Layout of ROOT (the DBXPAYLOAD partition):
   ubuntu/   ubuntu-24.04.x-desktop-amd64.iso     (the live partition is rebuilt from this: no redownload)
-  windows/  Win11*.iso [+ autounattend.xml]
+  windows/  Win11*.iso or Windows11*.iso [+ autounattend.xml]
   virtio/   virtio-win.iso
   macos/    InstallAssistant-<ver>-<build>.pkg (FULL installer)  OSX-KVM.tar.gz
   mame/     Windows MAME (Stage 0 plays Donkey Kong offline); Linux MAME is in apt/
@@ -323,7 +323,7 @@ def item_windows(pl, a):
             if fn.lower().endswith(".iso"):
                 pl.ensure_hash(f"windows/{fn}"); say(f"OK windows/{fn} in the payload")
         return
-    hits = find_local(a.dirs, r"Win11.*\.iso", 4 << 30)
+    hits = find_local(a.dirs, r"Win(dows)?_?11.*\.iso", 4 << 30)
     if hits:
         place(pl, hits[0], f"windows/{os.path.basename(hits[0])}", None, "local (compare with Microsoft's published hash)")
     else:

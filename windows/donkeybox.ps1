@@ -200,11 +200,11 @@ function Start-DbxWindow([int]$MamePid) {
     else { Say "The DonkeyBox window didn't start (see $Ui\window.log): pages open in your browser instead." Yellow }
 }
 # Ask the window for a page; the download it catches is saved in $Dir. Returns the request id ($null: no window).
-function Request-Web($Title, $Url, $Dir, $Match) {
+function Request-Web($Title, $Url, $Dir, $Match, $Auto = '') {   # $Auto: an autopilot the window knows (donkeybox-window.ps1)
     if (-not $script:WindowUp) { Say "$Title`: opening $Url in your browser. Save the file in Downloads, then run this again." Yellow; Start-Process $Url; return $null }
     $id = [guid]::NewGuid().ToString('n').Substring(0, 8)
     $rf = "$Ui\web-request-$((Get-Date).ToString('yyyyMMddHHmmssfff'))-$id.json"   # the window shows them oldest first
-    @{ id = $id; title = $Title; url = $Url; dir = $Dir; match = $Match } | ConvertTo-Json | Set-Content "$rf.tmp" -Encoding utf8
+    @{ id = $id; title = $Title; url = $Url; dir = $Dir; match = $Match; auto = $Auto } | ConvertTo-Json | Set-Content "$rf.tmp" -Encoding utf8
     Move-Item "$rf.tmp" $rf -Force
     Say "$Title (in the DonkeyBox window; the build carries on)" Yellow
     return $id
@@ -408,7 +408,7 @@ if (-not $LiveOnly) {
     $webWait = @()
     if (-not $NoFetch) {
         New-Item -ItemType Directory -Force -Path $WebDl | Out-Null
-        $haveIso = (Find-Local 'Win11.*\.iso' 4GB) -or (Get-ChildItem "$P2\windows\*.iso" -ErrorAction SilentlyContinue)
+        $haveIso = (Find-Local 'Win(dows)?_?11.*\.iso' 4GB) -or (Get-ChildItem "$P2\windows\*.iso" -ErrorAction SilentlyContinue)
         $haveXml = (Find-Local 'autounattend(\.e2e)?\.xml') -or (Test-Path "$P2\windows\autounattend.xml")
         if (-not $haveXml) {   # the generator, pre-filled with DonkeyBox's settings (the link inside the sample answer file)
             $gen = [regex]::Match((Get-Content "$KitDir\windows\autounattend.sample.xml" -Raw), '<!--(https://schneegans\.de/windows/unattend-generator/\?[^<]*)-->').Groups[1].Value
@@ -417,7 +417,7 @@ if (-not $LiveOnly) {
             if ($id) { $webWait += , @($id, 'Answer file') }
         }
         if (-not $haveIso) {
-            $id = Request-Web 'Windows 11 ISO: pick "Windows 11 (multi-edition ISO for x64 devices)", then your language, then 64-bit Download' 'https://www.microsoft.com/software-download/windows11' $WebDl 'Win11.*\.iso$'
+            $id = Request-Web 'Windows 11 ISO: picking "Windows 11 (multi-edition ISO for x64 devices)", English (United States), 64-bit Download for you (click them yourself if it stalls)' 'https://www.microsoft.com/software-download/windows11' $WebDl 'Win(dows)?_?11.*\.iso$' 'win11iso'
             if ($id) { $webWait += , @($id, 'Windows 11 ISO') }
         }
     }

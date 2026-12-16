@@ -64,7 +64,49 @@ $game = $split.Panel2; $game.BackColor = [Drawing.Color]::Black
 $form.Controls.Add($split); $form.Controls.Add($bar)
 $label.BringToFront(); $split.BringToFront()   # docking order: the Fill parts take what the button and the bar leave
 
-$script:Req = $null; $script:Op = $null; $script:Mame = [IntPtr]::Zero; $script:Mode = 'game'
+$script:Req = $null; $script:Op = $null; $script:Mame = [IntPtr]::Zero; $script:Mode = 'game'; $script:Tick = 0
+
+# ---------- autopilot: pages the window can click through by itself (a request names one in "auto") ----------
+# Run on the page every second until the download starts. Each step looks for its control by visible text, not by
+# id, and does nothing when the control is not there yet, so a slow page or a changed layout only means you click
+# the rest by hand (the page stays in front until the download starts).
+$AutoJs = @{
+    win11iso = @'
+(function () {
+  if (!/(^|\.)microsoft\.com$/.test(location.hostname)) return 'other site';
+  var st = window.__dbx = window.__dbx || {};
+  function vis(e) { return e && e.offsetParent !== null && !e.disabled; }
+  function pick(want) {             // a visible <select> with an option whose text contains want
+    var ss = document.querySelectorAll('select');
+    for (var i = 0; i < ss.length; i++) {
+      if (!vis(ss[i])) continue;
+      for (var j = 0; j < ss[i].options.length; j++)
+        if (ss[i].options[j].text.indexOf(want) >= 0) return { sel: ss[i], opt: ss[i].options[j] };
+    }
+    return null;
+  }
+  function after(el, re) {          // the first visible button after el (in page order) whose text matches re
+    var bs = document.querySelectorAll('button, input[type=button], input[type=submit], a');
+    for (var i = 0; i < bs.length; i++)
+      if ((el.compareDocumentPosition(bs[i]) & 4) && vis(bs[i]) && re.test((bs[i].innerText || bs[i].value || '').trim())) return bs[i];
+    return null;
+  }
+  function choose(key, want) {
+    var p = pick(want); if (!p || st[key]) return !!st[key];
+    if (p.sel.value !== p.opt.value) { p.sel.value = p.opt.value; p.sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    var b = after(p.sel, /^Confirm$/i); if (!b) return false;
+    b.click(); st[key] = 1; return true;
+  }
+  if (!choose('edition', 'multi-edition ISO for x64')) return 'edition';
+  if (!choose('language', 'English (United States)')) return 'language';
+  if (st.download) return 'download clicked';
+  var as = document.querySelectorAll('a, button');
+  for (var i = 0; i < as.length; i++)
+    if (vis(as[i]) && /64-bit\s+Download/i.test(as[i].innerText || '')) { as[i].click(); st.download = 1; return 'download'; }
+  return 'waiting for 64-bit Download';
+})()
+'@
+}
 
 function Fit-Mame { if ($script:Mame -ne [IntPtr]::Zero) { [void][DbxWin]::MoveWindow($script:Mame, 0, 0, $game.ClientSize.Width, $game.ClientSize.Height, $true) } }
 function Set-Split { if (-not $split.Panel1Collapsed -and $split.Width -gt 100) { $split.SplitterDistance = [int]($split.Width * 0.72) } }
@@ -134,8 +176,14 @@ $timer.add_Tick({
         $label.Text = "$($r.title)  (the builder carries on meanwhile)"
         $web.Source = [Uri]$r.url; Show-Page
     }
+    $script:Tick++
+    if ($script:Req -and $script:Req.auto -and -not $script:Op -and $web.CoreWebView2 -and $AutoJs[$script:Req.auto] -and ($script:Tick % 2) -eq 0) {
+        $t = $script:AutoTask   # the last run's answer (read here: a script block can't run on the task's thread)
+        if ($t -and $t.IsCompleted -and -not $t.IsFaulted -and $t.Result -ne $script:AutoLast) { $script:AutoLast = $t.Result; Log "autopilot: $($t.Result)" }
+        if (-not $t -or $t.IsCompleted) { $script:AutoTask = $web.CoreWebView2.ExecuteScriptAsync($AutoJs[$script:Req.auto]) }
+    }
     if ($script:Op) {
-        $d = [long]$script:Op.BytesReceived; $t = [long]$script:Op.TotalBytesToReceive
+        $d =[long]$script:Op.BytesReceived; $t = [long]$script:Op.TotalBytesToReceive
         $pct = if ($t -gt 0) { [int](100 * $d / $t) } else { 0 }
         $label.Text = "Downloading $(Split-Path -Leaf $script:Op.ResultFilePath): $pct%  $(Human $d) / $(Human $t)"
         Write-State @{ id = $script:Req.id; state = 'downloading'; file = $script:Op.ResultFilePath; done = $d; total = $t }
