@@ -371,7 +371,7 @@ $script:Py = Find-Python
 $WebDl = Join-Path $Work 'web-downloads'   # what the DonkeyBox window downloads (Windows ISO, answer file)
 $local = if ($NoLocal) { @($WebDl) } else { @($Work, (Join-Path $Work 'macos'), (Join-Path $env:USERPROFILE 'Downloads')) }
 $script:LocalDirs = @(); $fromArgs = @()
-foreach ($d in $local + $From) { if ($d -and (Test-Path $d)) { $script:LocalDirs += $d; $fromArgs += '--from', $d } }
+foreach ($d in @($local) + @($From)) {   # @(): "if" hands back one folder as a plain string, and string + array glues text if ($d -and (Test-Path $d)) { $script:LocalDirs += $d; $fromArgs += '--from', $d } }
 if ($NoLocal) { Say 'Reusing no copies from this PC (-NoLocal): everything is downloaded fresh' Yellow }
 
 # ---- 1. The partitions ----
