@@ -191,6 +191,11 @@ launch_window() {
   local uid ui=/tmp/donkeybox-ui need=() pid
   uid=$(id -u "$LIVE_USER" 2>/dev/null) || return 1
   [[ -S /run/user/$uid/bus ]] || return 1   # nobody logged in to a desktop
+  # One window only: a second start (autostart after a reboot, a hand-started copy) must not open another
+  # window and wipe the running one's ui folder (run 21 ended with five stacked windows).
+  if pgrep -f 'scripts/window/donkeybox-window\.py' >/dev/null || ! flock -n /run/donkeybox.lock true 2>/dev/null; then
+    ok "DonkeyBox is already running in its window. Nothing more to start here."; return 0
+  fi
   /usr/bin/python3 -c 'import gi; gi.require_version("Vte", "2.91"); gi.require_version("WebKit2", "4.1")' 2>/dev/null ||
     need+=(python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1)
   /usr/bin/python3 -c 'import gi; gi.require_version("Keybinder", "3.0")' 2>/dev/null || need+=(gir1.2-keybinder-3.0)

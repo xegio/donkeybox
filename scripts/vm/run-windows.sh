@@ -62,11 +62,40 @@ fi
 # planned restarts during setup report nothing, so they don't count. 3 crashes in one run = boot loop: stop.
 CRASHLOG=$STATE/crash.log; rm -f "$CRASHLOG" "$STATE/bootloop"
 args+=(-action panic=none -d guest_errors -D "$CRASHLOG")   # panic=none: Windows restarts itself after a crash
+say() { echo "$*" >&2; [[ -n ${DBX_SERIAL:-} ]] && printf 'DBX %s INFO %s\n' "$(date +%T)" "$*" >"$DBX_SERIAL" 2>/dev/null || true; }   # log + test serial line
+# Hardware speed-up: without KVM (or, nested, without the outer VM passing VT-x/AMD-V through) Windows crawls.
+if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+  nest=$(cat /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested 2>/dev/null | head -1 || true)
+  say "Windows VM: KVM hardware speed-up on (kvm module nested=${nest:-n/a}, host: $(systemd-detect-virt 2>/dev/null || echo none))"
+else
+  say "Windows VM: NO KVM (/dev/kvm missing): no hardware speed-up, Windows will not install in reasonable time."
+fi
+QMP=$STATE/qmp.sock; rm -f "$QMP"; args+=(-qmp "unix:$QMP,server=on,wait=off")
 qemu-system-x86_64 "${args[@]}" & QPID=$!
 trap 'kill "$QPID" 2>/dev/null || true' EXIT INT TERM
-seen=0
+seen=0; tick=0
+# Every minute: what the VM has read and written (DVD and disk), so a slow boot shows as progress, not a freeze.
+blockstats() {
+  python3 -I - "$QMP" <<'PY' 2>/dev/null || true
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1]); f = s.makefile("rw")
+def cmd(c):
+    f.write(json.dumps({"execute": c}) + "\n"); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if "return" in r or "error" in r: return r.get("return")
+f.readline(); cmd("qmp_capabilities")
+out = []
+for b in cmd("query-blockstats") or []:
+    n, st = b.get("device") or b.get("qdev", "?"), b.get("stats", {})
+    if st.get("rd_bytes") or st.get("wr_bytes"):
+        out.append(f"{n} read {st['rd_bytes'] >> 20} MB, wrote {st['wr_bytes'] >> 20} MB")
+print("; ".join(out) or "no disk activity yet")
+PY
+}
 while kill -0 "$QPID" 2>/dev/null; do
-  sleep 5
+  sleep 5; tick=$((tick + 1))
+  (( tick % 12 == 0 )) && say "Windows VM activity: $(blockstats)"
   n=$(grep -c 'HV crash parameters' "$CRASHLOG" 2>/dev/null || true); n=${n:-0}
   while (( seen < n )); do
     seen=$((seen + 1)); code=$(grep 'HV crash parameters' "$CRASHLOG" | sed -n "${seen}p" | grep -o '0x[0-9a-fA-F]*' | head -1)
