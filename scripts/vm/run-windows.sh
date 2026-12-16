@@ -25,8 +25,6 @@ NESTED_CPU=""; [[ $(systemd-detect-virt -v 2>/dev/null || true) =~ ^(none|)$ ]] 
 # Hyper-V enlightenments (faster Windows). Second try after a stalled DVD boot (DONKEYBOX_WIN_TRY=2): without them.
 HV=",hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies,hv_crash"
 TRY=${DONKEYBOX_WIN_TRY:-1}
-# Second try after a frozen install boot: no Hyper-V enlightenments, and VT-x/AMD-V hidden from Windows so it
-# doesn't try to start its own hypervisor (VBS) three levels deep. Run 22 froze with both on, inside VirtualBox.
 (( TRY >= 2 )) && HV=""
 args=(
   -name windows,process=donkeybox-windows
