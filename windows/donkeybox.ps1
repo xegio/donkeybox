@@ -436,7 +436,7 @@ if (-not $LiveOnly) {
         robocopy $pre "$P2\" /E /NFL /NDL /NJH /XD private | Out-Host
         if ($LASTEXITCODE -ge 8) { throw "Copying $pre to the payload partition failed (robocopy $LASTEXITCODE)." }
     }
-    $pa = @($cmd, "$P2/") + $fromArgs
+    $pa = @($cmd, "$P2/", '--rom', (Join-Path $Work 'dkong.zip')) + $fromArgs   # the ROM checked with MAME above, wherever -NoLocal looks
     if ($NoFetch) { $pa += '--no-fetch' }; if ($AI) { $pa += '--ai' }
     Say "Payload: $cmd (local copies first$(if ($NoFetch) { ', no downloads' }))"
     $rc = Invoke-Payload $pa

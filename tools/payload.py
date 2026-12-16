@@ -474,7 +474,7 @@ def item_mame_rom(pl, a):
     hits = find_local(a.dirs, r"mame\d+b?_x64\.exe", 10 << 20)
     if hits:
         place(pl, hits[0], f"mame/{os.path.basename(hits[0])}")
-    roms = find_local(a.dirs, r"dkong\.zip")
+    roms = [a.rom] if a.rom and os.path.isfile(a.rom) else find_local(a.dirs, r"dkong\.zip")   # the ROM Stage 0 checked with MAME first
     if roms:
         place(pl, roms[0], "roms/dkong.zip")
     elif not pl.have("roms/dkong.zip"):
@@ -767,6 +767,7 @@ def main():
     ap.add_argument("cmd", choices=["build", "refresh", "verify", "status"])
     ap.add_argument("root")
     ap.add_argument("--from", dest="dirs", action="append", default=[], help="folders with local copies to reuse")
+    ap.add_argument("--rom", default="", help="your dkong.zip (Stage 0 passes the one it already checked)")
     ap.add_argument("--no-fetch", action="store_true", help="never touch the network")
     ap.add_argument("--ai", action="store_true", help="include the optional AI stack (Ollama, models)")
     ap.add_argument("--only", default="", help="comma list of items (ubuntu,windows,virtio,macos,mame,claude,apt,ai)")
