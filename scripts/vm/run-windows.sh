@@ -19,13 +19,15 @@ for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
 
 # Nested inside another VM (practice runs): VirtualBox crashes on INVPCID from an inner guest, so hide it (and PCID).
 # Any hypervisor counts: VirtualBox with its KVM interface reports "kvm", not "oracle". Bare metal = "none".
-NESTED_CPU=""; [[ $(systemd-detect-virt -v 2>/dev/null || true) =~ ^(none|)$ ]] || NESTED_CPU=",-invpcid,-pcid"
+# Nested, Windows also gets no VT-x/AMD-V: its own hypervisor (VBS) three levels deep hung the whole Gamma host twice,
+# both times mid Windows install (2026-12-15 21:32, 2026-12-16 06:33: hard freeze, no bug check).
+NESTED_CPU=""; [[ $(systemd-detect-virt -v 2>/dev/null || true) =~ ^(none|)$ ]] || NESTED_CPU=",-invpcid,-pcid,-vmx,-svm"
 # Hyper-V enlightenments (faster Windows). Second try after a stalled DVD boot (DONKEYBOX_WIN_TRY=2): without them.
 HV=",hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies,hv_crash"
 TRY=${DONKEYBOX_WIN_TRY:-1}
 # Second try after a frozen install boot: no Hyper-V enlightenments, and VT-x/AMD-V hidden from Windows so it
 # doesn't try to start its own hypervisor (VBS) three levels deep. Run 22 froze with both on, inside VirtualBox.
-(( TRY >= 2 )) && { HV=""; NESTED_CPU+=",-vmx,-svm"; }
+(( TRY >= 2 )) && HV=""
 args=(
   -name windows,process=donkeybox-windows
   -machine q35,accel=kvm,smm=on
@@ -112,7 +114,7 @@ while kill -0 "$QPID" 2>/dev/null; do
     if [[ $rd == "${last_rd:-x}" && $wr == 0 ]]; then still=$((${still:-0} + 1)); else still=0; fi; last_rd=$rd
     if [[ ${1:-} == --install ]] && (( still >= 15 && TRY < 2 )); then
       if true; then
-        say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 15 minutes). Restarting it without Hyper-V enlightenments and with VT-x hidden from Windows."
+        say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 15 minutes). Restarting it without the Hyper-V enlightenments."
         kill "$QPID"; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
         DONKEYBOX_WIN_TRY=2 exec "$0" "$@"
       fi
