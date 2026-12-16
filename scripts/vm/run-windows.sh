@@ -103,15 +103,16 @@ while kill -0 "$QPID" 2>/dev/null; do
   sleep 5; tick=$((tick + 1))
   if (( tick % 12 == 0 )); then
     act=$(blockstats); say "Windows VM activity (try $TRY): $act"
-    # Install boot frozen: nothing new read from the DVD and nothing written to the disk for 4 minutes before
+    # Install boot frozen: nothing new read from the DVD and nothing written to the disk for 15 minutes before
     # setup ever wrote a byte (run 22: the boot loader read 594 MB of WinPE in the first minute, then Windows hung
-    # at the logo). Restart the VM once with plainer CPU settings instead of waiting forever.
+    # at the logo for 24 minutes; run 22 reached Windows Setup after 3.5 minutes with no new reads, since WinPE
+    # runs from memory: so wait long). Restart the VM once with plainer CPU settings instead of waiting forever.
     rd=$(grep -o 'cd0 read [0-9]*' <<<"$act" | grep -o '[0-9]*$' || echo 0); rd=${rd:-0}
     wr=$(grep -oE '(^|; )d0 read [0-9]+ MB, wrote [0-9]+' <<<"$act" | grep -oE '[0-9]+$' || echo 0); wr=${wr:-0}
     if [[ $rd == "${last_rd:-x}" && $wr == 0 ]]; then still=$((${still:-0} + 1)); else still=0; fi; last_rd=$rd
-    if [[ ${1:-} == --install ]] && (( still >= 4 && TRY < 2 )); then
+    if [[ ${1:-} == --install ]] && (( still >= 15 && TRY < 2 )); then
       if true; then
-        say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 4 minutes). Restarting it without Hyper-V enlightenments and with VT-x hidden from Windows."
+        say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 15 minutes). Restarting it without Hyper-V enlightenments and with VT-x hidden from Windows."
         kill "$QPID"; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
         DONKEYBOX_WIN_TRY=2 exec "$0" "$@"
       fi
