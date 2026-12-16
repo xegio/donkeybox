@@ -18,9 +18,11 @@ source "$REPO/scripts/lib/ui.sh"
 # shellcheck source=lib/menu.sh
 source "$REPO/scripts/lib/menu.sh"
 # shellcheck source=lib/payload.sh
-source "$REPO/scripts/lib/payload.sh"   # ready-to-go stick: offline install from the DBXPAYLOAD partitionMENU_CONF=/tmp/donkeybox-menu.conf   # the setup menu's choices; moved onto the SSD once it's partitioned
+source "$REPO/scripts/lib/payload.sh"   # ready-to-go stick: offline install from the DBXPAYLOAD partition
+MENU_CONF=/tmp/donkeybox-menu.conf   # the setup menu's choices; moved onto the SSD once it's partitioned
 export DONKEYBOX_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (donkeybox/art/ape.txt)
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
+trap 'rc=$?; ((rc)) && [[ -z ${E2E_SENT:-} ]] && e2e_result "${E2E_GUEST:-linux}" FAIL "exit $rc (e.g. unbound variable): see /var/log/donkeybox.log"' EXIT   # failures the ERR trap misses still reach the host
 sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in donkeybox/sounds/ on the stick
 
 # ---------------- settings: donkeybox.conf, overridable by a donkeybox.conf in the stick's root ----------------
@@ -195,7 +197,13 @@ launch_window() {
   command -v xdotool >/dev/null || need+=(xdotool)
   if ((${#need[@]})); then
     info "Getting the parts for DonkeyBox's window (${need[*]})"
-    apt-get update -qq >>"$LOG_FILE" 2>&1 || true
+    payload_find   # ready-to-go stick: the window parts come from its apt repo, checked first (no network)
+    if [[ $OFFLINE == yes ]]; then
+      { (cd "$PAYLOAD" && grep '  apt/' SHA256SUMS | sha256sum --quiet --strict -c -) &&
+        python3 -I "$REPO/scripts/payload-verify.py" "$PAYLOAD" "$CLAUDE_FPR"; } >>"$LOG_FILE" 2>&1 ||
+        { warn "No all-in-one window (the stick's apt repo failed its check): carrying on here."; return 1; }
+      payload_apt
+    else apt-get update -qq >>"$LOG_FILE" 2>&1 || true; fi
     run_apt "Window parts" install -y "${need[@]}" || { warn "No all-in-one window (packages missing): carrying on here."; return 1; }
   fi
   rm -rf "$ui"; install -d -o "$LIVE_USER" -m 755 "$ui"
@@ -344,6 +352,7 @@ p_donkey_kong() {
   # Mandatory. Beast's orders. Donkey Kong is the main event; the install progress
   # rides along in a side panel of the arcade cabinet (CABINET_PANEL=no for the game alone).
   local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins mame
+  pgrep -x mame >/dev/null && return 0   # already up (started early in the window)
   ROMS=$(find_roms) || die "No dkong.zip found (kit, or a plugged-in DonkeyBox stick). No ROM, no DonkeyBox."
   if [[ $ROMS != "$REPO/roms" && -w $REPO ]]; then   # keep a copy with the kit so Donkey Kong stays after the stick is gone
     mkdir -p "$REPO/roms" && cp -f "$ROMS/dkong.zip" "$REPO/roms/" && ROMS=$REPO/roms
@@ -368,7 +377,7 @@ p_donkey_kong() {
     win_env+=(PULSE_LATENCY_MSEC=120 PIPEWIRE_LATENCY=4096/48000 SDL_AUDIO_SAMPLES=4096)
     snd=(-samplerate 48000 -audio_latency 4)
   fi
-  as_user env DONKEYBOX_STATUS="$DASH_DIR/status.txt" DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" "${win_env[@]}" \
+  as_user env DONKEYBOX_STATUS=/tmp/donkeybox-status.txt DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" "${win_env[@]}" \
     "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
     -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
     -view "$view" -uifont "DejaVu Sans Mono" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
@@ -544,7 +553,7 @@ p_ubuntu_install() {
     TEST_YAML=""
     local pub; pub=$(test_pubkey)
     if tm && [[ -n $pub ]]; then
-      TEST_LATE+="    - install -d -m 700 /target/home/$user/.ssh && echo '$pub' >/target/home/$user/.ssh/authorized_keys && chmod 600 /target/home/$user/.ssh/authorized_keys && curtin in-target -- chown -R $user: /home/$user/.ssh
+      TEST_LATE+="    - install -d -m 700 /target/home/$user/.ssh && echo '$pub' >/target/home/$user/.ssh/authorized_keys && chmod 600 /target/home/$user/.ssh/authorized_keys && curtin in-target -- chown -R $user:$user /home/$user/.ssh
 "
     fi
   fi
@@ -590,7 +599,7 @@ EOF
   ( cd "$ai" && exec python3 -m http.server 8081 --bind 127.0.0.1 >/dev/null 2>&1 ) & local srv=$!
   # Hands-off: Ubuntu's installer looks for /autoinstall.yaml in the live system when it starts and then runs
   # without questions. The URL below is the fallback if it shows its screens anyway.
-  install -m 600 "$ai/autoinstall.yaml" /autoinstall.yaml
+  install -m 600 -o "$LIVE_USER" "$ai/autoinstall.yaml" /autoinstall.yaml   # the installer window runs as the live user and reads it too
   # Ubuntu already started its installer (and the installer's background service) at login, before this file
   # existed: close both so the fresh start reads it.
   pkill -f 'ubuntu-desktop-(bootstrap|installer)' 2>/dev/null || true
@@ -601,13 +610,14 @@ EOF
   info "Starting the Ubuntu installer. It should run by itself; if it asks, pick:"
   secret "   Automated installation  →  URL: http://127.0.0.1:8081/autoinstall.yaml"
   info "It installs into the prepared partitions and never touches the VM or staging partitions."
-  if command -v ubuntu-desktop-bootstrap >/dev/null; then as_user ubuntu-desktop-bootstrap >>"$LOG_FILE" 2>&1 & disown
-  elif command -v ubuntu-desktop-installer >/dev/null; then as_user ubuntu-desktop-installer >>"$LOG_FILE" 2>&1 & disown
+  if command -v ubuntu-desktop-bootstrap >/dev/null; then as_user ubuntu-desktop-bootstrap >>"$LOG_FILE" 2>&1 || true & disown   # it exits non-zero when the install reboots: not a failure
+  elif command -v ubuntu-desktop-installer >/dev/null; then as_user ubuntu-desktop-installer >>"$LOG_FILE" 2>&1 || true & disown
   else info "Click 'Install Ubuntu' on the desktop."; fi
   # Press "Install" for you once the installer shows a plan for exactly the prepared disk (else: click it yourself).
   ( if python3 -I "$REPO/scripts/subiquity-confirm.py" "$disk" 1800 >>"$LOG_FILE" 2>&1; then
       _ship OK "Ubuntu installer confirmed automatically"
-    else _ship WARN "Ubuntu installer not confirmed automatically: click Install"; fi ) &
+    else _ship WARN "Ubuntu installer not confirmed automatically: click Install"
+      tm && e2e_result linux FAIL "Ubuntu installer never reached its confirmation (see /var/log/installer)"; fi ) &
   run_metered "Ubuntu install (watching disk writes)" 0 "dev_written $(bylabel donkeybox-ubuntu)" -- \
     bash -c "until [[ -f $STATE_DIR/ubuntu-installed ]]; do sleep 3; done"
   kill "$srv" 2>/dev/null || true
@@ -619,6 +629,8 @@ live_main() {
   banner "DonkeyBox $VERSION (live session)"
   [[ -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. DonkeyBox refuses to run without Donkey Kong."
   warn "ALPHA: none of this has run on the real laptop yet."
+  # Ubuntu opens its own "Welcome to Ubuntu: Install or Try" window at login: close it (p_ubuntu_install starts the installer itself).
+  pkill -f 'ubuntu-desktop-(bootstrap|installer)' 2>/dev/null || true
   tm && warn "TEST MODE$(fake && echo ' (stand-in guests)'): every question answers itself. VM only."
   if [[ $FRESH == yes ]]; then warn "--fresh: starting over. The SSD gets wiped again (you'll type ERASE)."; fi
   payload_find    # ready-to-go stick (DBXPAYLOAD partition): offline install
@@ -629,6 +641,7 @@ live_main() {
     rm -f "$MENU_CONF"; setup_menu "$MENU_CONF"
     [[ -n $CLI_CONF ]] && printf '# from the command line\n%s' "$CLI_CONF" >>"$MENU_CONF"
     p_preflight
+    [[ -n ${DONKEYBOX_UI_DIR:-} ]] && { payload_apt; p_donkey_kong; }   # in the window, the game from here on (its apt/ was checked when the window started; sudo dropped APT_CONFIG)
     payload_check   # ready-to-go stick: every file checked against SHA256SUMS; stops here, BEFORE any wipe
     p_msdm; banner "Partition the SSD"; p_partition; mount_staging
     [[ -f $MENU_CONF ]] && mv -f "$MENU_CONF" "$STATE_DIR/menu.conf"
@@ -664,7 +677,7 @@ VM_DIR=/var/lib/donkeybox
 KEYS=/etc/donkeybox/keys
 
 p_deps_host() {
-  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode
+  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode
 }
 
 make_volume() { # make_volume win|mac STATE_GIB
@@ -772,9 +785,11 @@ p_win_install() {
     run_metered "Windows stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- "$REPO/scripts/vm/run-windows.sh" --fake
     return 0
   fi
-  local w0; w0=$(dev_written /dev/vg_win/disk)
-  run_metered "Windows install (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- \
-    "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_donkeybox_autounattend.iso" "$STAGING/downloads/virtio-win.iso"
+  local w0 rc=0; w0=$(dev_written /dev/vg_win/disk)
+  run_metered_ok "Windows install (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- \
+    "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_donkeybox_autounattend.iso" "$STAGING/downloads/virtio-win.iso" || rc=$?
+  [[ -f $VM_DIR/win/bootloop ]] && die "Windows boot loop: crashed 3 times, stop code $(cat "$VM_DIR/win/bootloop"). Crashes: $VM_DIR/win/crash.log"
+  (( rc == 0 )) || die "Windows install (GiB written to VM disk) failed (exit $rc). See $LOG_FILE"
   if tm; then   # practice run: the answer file powers Windows off after its first logon (Claude installed by then)
     local w=$(( $(dev_written /dev/vg_win/disk) - w0 ))
     (( w > 10 * 1024**3 )) || die "Windows VM stopped after writing only $(human "$w") (an install writes over 10 GiB)."
@@ -912,11 +927,11 @@ claude_check() { # the check step: a brand-new login shell of the desktop user m
 }
 
 p_ai_offline() {   # ready-to-go stick: Ollama + models from the payload; the rest needs the network later
-  run_apt "Vulkan + Docker packages (from the stick)" install -y mesa-vulkan-drivers vulkan-tools docker.io
   local a; a=$(pl ai)
-  if [[ ! -f $a/ollama-linux-amd64.tgz ]]; then
+  if [[ ! -f $a/ollama-linux-amd64.tgz ]]; then   # checked first: a payload without --ai has no Vulkan/Docker packages either
     warn "No AI stack on the stick (payload built without --ai): Ollama and models come later, online (sudo donkeybox)."; return 0
   fi
+  run_apt "Vulkan + Docker packages (from the stick)" install -y mesa-vulkan-drivers vulkan-tools docker.io
   run_metered "Ollama (from the stick)" "$(stat -c %s "$a/ollama-linux-amd64.tgz")" "du -sb /usr/local/lib/ollama 2>/dev/null | cut -f1" -- \
     tar -C /usr/local -xzf "$a/ollama-linux-amd64.tgz"
   id ollama >/dev/null 2>&1 || useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama

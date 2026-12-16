@@ -34,6 +34,10 @@ args=(
   -device usb-mouse   # backup pointer: the tablet alone left macOS without a mouse two VMs deep
   -device vmware-svga -display "gtk,zoom-to-fit=on$FULL"
 )
+# Sound: QEMU runs as root, so point it at the desktop user's PipeWire (Pulse) socket. macOS has no driver for
+# QEMU's HDA card (Windows uses that one), but it drives a USB audio device out of the box.
+PULSE=$(ls /run/user/*/pulse/native 2>/dev/null | head -1 || true)
+[[ -n $PULSE ]] && args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device usb-audio,audiodev=snd0)
 if [[ ${FAKE:-0} == 1 || ${1:-} == --fake ]]; then   # test run: stand-in guest, no OpenCore
   F=/var/lib/donkeybox/fake
   args=("${args[@]/ide-hd,bus=sata.4,drive=MacHDD/virtio-blk-pci,drive=MacHDD}")   # the stand-in's kernel has no SATA driver built in

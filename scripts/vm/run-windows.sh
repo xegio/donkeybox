@@ -24,7 +24,7 @@ args=(
   -name windows,process=donkeybox-windows
   -machine q35,accel=kvm,smm=on
   -global driver=cfi.pflash01,property=secure,value=on
-  -cpu "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies$NESTED_CPU"
+  -cpu "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies,hv_crash$NESTED_CPU"
   -smp "$VCPUS" -m "$MEM"
   -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF_CODE"
   -drive "if=pflash,format=raw,unit=1,file=$STATE/OVMF_VARS.fd"
@@ -38,20 +38,44 @@ args=(
 )
 # OEM key: pass the laptop's own MSDM table. Windows reads the key from it.
 [[ -f $STATE/msdm.bin ]] && args+=(-acpitable "file=$STATE/msdm.bin")
+# Sound: QEMU runs as root, so point it at the desktop user's PipeWire (Pulse) socket; Windows has a built-in HDA driver.
+PULSE=$(ls /run/user/*/pulse/native 2>/dev/null | head -1 || true)
+[[ -n $PULSE ]] && args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device ich9-intel-hda -device hda-output,audiodev=snd0)
 
 # Disk boots first: empty on the first boot so the installer CD runs; once Windows is on the
 # disk it wins, so the no-prompt installer can never start a second wipe-and-install loop.
-# The install runs offline: no update download in setup (its OOBEZDP error) and no activation attempt.
-# Normal runs get the network.
+# The install gets a network (an Intel e1000e NIC, driver built into Windows: with no NIC at all OOBE asked
+# for Wi-Fi and stalled in run 19); the answer file keeps Windows Update off until the first logon.
+# Normal runs get the VirtIO network.
 if [[ ${1:-} == --fake ]]; then   # test run: stand-in guest (see fake_guest in donkeybox.sh)
   F=/var/lib/donkeybox/fake
   args=("${args[@]/,bootindex=0/}")   # -kernel already takes the first boot slot
   args+=(-nic none -kernel "$F/vmlinuz" -initrd "$F/initrd.gz" -append "console=tty0 quiet dbx_name=Windows")
 elif [[ ${1:-} == --install ]]; then
-  args+=(-nic none
+  args+=(-nic user,model=e1000e   # Windows has this NIC's driver built in; updates are held off by the answer file
          -drive "file=$2,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bus=ide.0,bootindex=1
          -drive "file=$3,media=cdrom,if=none,id=cd1,readonly=on" -device ide-cd,drive=cd1,bus=ide.1)
 else
   args+=(-nic user,model=virtio-net-pci)
 fi
-exec qemu-system-x86_64 "${args[@]}"
+# Crash counter: hv_crash makes Windows report each real crash (blue screen) to QEMU with its stop code;
+# planned restarts during setup report nothing, so they don't count. 3 crashes in one run = boot loop: stop.
+CRASHLOG=$STATE/crash.log; rm -f "$CRASHLOG" "$STATE/bootloop"
+args+=(-action panic=none -d guest_errors -D "$CRASHLOG")   # panic=none: Windows restarts itself after a crash
+qemu-system-x86_64 "${args[@]}" & QPID=$!
+trap 'kill "$QPID" 2>/dev/null || true' EXIT INT TERM
+seen=0
+while kill -0 "$QPID" 2>/dev/null; do
+  sleep 5
+  n=$(grep -c 'HV crash parameters' "$CRASHLOG" 2>/dev/null || true); n=${n:-0}
+  while (( seen < n )); do
+    seen=$((seen + 1)); code=$(grep 'HV crash parameters' "$CRASHLOG" | sed -n "${seen}p" | grep -o '0x[0-9a-fA-F]*' | head -1)
+    echo "Windows crashed ($seen of 3), stop code ${code:-unknown}" >&2
+  done
+  if (( seen >= 3 )); then
+    echo "${code:-unknown}" >"$STATE/bootloop"
+    echo "Windows boot loop: crashed 3 times, last stop code ${code:-unknown}. Stopping the Windows VM." >&2
+    kill "$QPID"; wait "$QPID" 2>/dev/null || true; exit 3
+  fi
+done
+wait "$QPID"

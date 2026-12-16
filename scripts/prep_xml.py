@@ -59,6 +59,12 @@ if "$WinPEDriver$" not in s.split('<settings pass="specialize">')[-1]:
     s = add_specialize(s, DRV)
     print("VirtIO drivers (network) get installed into Windows")
 
+# After a crash Windows can ask "why did the computer shut down unexpectedly" and wait there forever (seen in run 19).
+SDR = r'reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Reliability" /v ShutdownReasonOn /t REG_DWORD /d 0 /f'
+if "ShutdownReasonOn" not in s:
+    s = add_specialize(s, SDR)
+    print("Shutdown reason prompt turned off")
+
 for tag in ("HideOnlineAccountScreens", "HideWirelessSetupInOOBE", "HideLocalAccountScreen"):
     s = s.replace(f"<{tag}>false</{tag}>", f"<{tag}>true</{tag}>")
 # The account is in the XML: setup must never show its own "who's going to use this PC" page.
@@ -90,6 +96,21 @@ def _flc(order, cmdline, desc):
     return (f'<SynchronousCommand wcm:action="add"><Order>{order}</Order><CommandLine>{cmdline}</CommandLine>'
             f'<Description>{desc}</Description></SynchronousCommand>')
 
+
+# The install has a network, but setup must not fetch updates: no Dynamic Update in setup, and Windows Update
+# held off by policy from specialize until the first logon (then the policy is removed again).
+if "<DynamicUpdate>" not in s:
+    s, n = re.subn(r'(<settings pass="windowsPE">.*?<component name="Microsoft-Windows-Setup"[^>]*>)',
+                   lambda m: m.group(1) + "<DynamicUpdate><Enable>false</Enable><WillShowUI>Never</WillShowUI></DynamicUpdate>",
+                   s, count=1, flags=re.S)
+    if n:
+        print("setup won't download updates")
+WUP = r'HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+if "DonkeyBox: Windows Update back on" not in s:
+    s = add_specialize(s, rf'reg.exe add "{WUP}\AU" /v NoAutoUpdate /t REG_DWORD /d 1 /f')
+    s = add_specialize(s, rf'reg.exe add "{WUP}" /v DoNotConnectToWindowsUpdateInternetLocations /t REG_DWORD /d 1 /f')
+    s = add_firstlogon(s, rf'reg.exe delete "{WUP}" /f', "DonkeyBox: Windows Update back on")
+    print("Windows Update off during setup, back on at the first logon")
 
 # Practice runs only (DonkeyBox test mode): power off after the first logon, so DonkeyBox sees the Windows
 # install finish without anyone clicking Shut down.

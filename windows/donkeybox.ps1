@@ -314,7 +314,7 @@ if ($LiveOnly -or $Refresh) {
 } else {
     if ($disk.Size -lt 60GB) { Say "This disk is $(Human $disk.Size): the payload wants about 45 GB plus the 8 GB live partition." Yellow }
     Save-Keepers
-    Clear-Disk -Number $num -RemoveData -RemoveOEM -Confirm:$false
+    if ((Get-Disk -Number $num).PartitionStyle -ne 'RAW') { Clear-Disk -Number $num -RemoveData -RemoveOEM -Confirm:$false }   # a new image is RAW: nothing to clear
     $style = (Get-Disk -Number $num).PartitionStyle   # Clear-Disk leaves some sticks RAW, others still initialized
     if ($style -eq 'RAW') { Initialize-Disk -Number $num -PartitionStyle GPT }
     elseif ($style -ne 'GPT') { Set-Disk -Number $num -PartitionStyle GPT }

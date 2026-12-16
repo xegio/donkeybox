@@ -60,7 +60,8 @@ function Drop-Medium([string]$f) {
     $ErrorActionPreference = 'Continue'; & $VBox closemedium disk $f 2>$null | Out-Null; $ErrorActionPreference = 'Stop'
     Remove-Item $f -Force
 }
-function Detach-Cache { $ErrorActionPreference = 'Continue'; & $VBox storageattach $Name --storagectl SATA --port 1 --device 0 --medium none 2>$null | Out-Null; $ErrorActionPreference = 'Stop' }
+function Detach-Cache { $ErrorActionPreference = 'Continue'   # unregistervm --delete deletes attached disks: keep the cache and a -TargetImage stick
+    foreach ($port in 1, 0) { & $VBox storageattach $Name --storagectl SATA --port $port --device 0 --medium none 2>$null | Out-Null }; $ErrorActionPreference = 'Stop' }
 
 # The stick-holding helper (see step 3): runs hidden until the VM powers off.
 $HoldScript = Join-Path $Dir 'hold-stick.ps1'
@@ -201,7 +202,8 @@ if ($msdm -and [Text.Encoding]::ASCII.GetString($msdm, 0, 4) -eq 'MSDM') {
 # VirtualBox's background helper (VBoxSVC) opens the stick for VirtualBox. One left over from a normal,
 # non-admin VirtualBox gets "access denied" on the raw stick, so restart it here when no VM is running.
 if ((Get-Process VBoxSVC -ErrorAction SilentlyContinue) -and -not (& $VBox list runningvms)) {
-    Stop-Process -Name VBoxSVC, VirtualBox -Force -ErrorAction SilentlyContinue; Start-Sleep 3
+    Stop-Process -Name VBoxSVC, VirtualBox -Force -ErrorAction SilentlyContinue; Start-Sleep 1
+    & $VBox list runningvms | Out-Null   # start it again from here at once: a non-admin VBoxManage polling in the background would otherwise get there first (one helper per user, raw stick "access denied")
     Say 'Restarted VirtualBox''s background helper with admin rights.' Green
 }
 
@@ -305,18 +307,19 @@ if ($TargetImage) {
 } else {
     try { $stick | Set-Disk -IsOffline $true } catch { }
 }
+# The old VM goes first: it still holds the old stick.vmdk, which Drop-Medium could not unregister while attached.
+if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; Detach-Cache; VBM unregistervm $Name --delete | Out-Null }
 $rawVmdk = Join-Path $Dir 'stick.vmdk'
 Drop-Medium $rawVmdk
 if ($TargetImage) { $rawVmdk = $TargetImage }
 else { VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null }
 
 # ---- 4. The fake laptop ----
-if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; Detach-Cache; VBM unregistervm $Name --delete | Out-Null }
 $vmDir = Join-Path $Dir $Name   # a folder left by a VM that's no longer registered blocks createvm
 if (Test-Path $vmDir) { $old = "$vmDir.old-$(Get-Date -Format yyyyMMdd-HHmmss)"; Rename-Item $vmDir $old; Say "Moved the old VM folder to $old" Yellow }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
-    --graphicscontroller vmsvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller hda `
+    --graphicscontroller vboxvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller hda `
     --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
 if ($Offline) { VBM modifyvm $Name --cable-connected1 off; Say 'Network cable unplugged: the install runs from the stick alone.' Green }
@@ -353,10 +356,10 @@ if ($Record) {
 $ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
 Drop-Medium $ssd
 VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
-VBM storagectl $Name --name NVMe --add pcie --controller NVMe --portcount 2
-VBM storageattach $Name --storagectl NVMe --port 0 --device 0 --type hdd --medium $ssd --nonrotational on
 # The stick sits on SATA: VirtualBox's EFI boots from that reliably (the live session sees it as /dev/sda).
-VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 2
+VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 3 --hostiocache on
+# The SSD too (port 2), not VirtualBox's NVMe: with NVMe the practice VM corrupted 4 bytes of big files in memory now and then.
+VBM storageattach $Name --storagectl SATA --port 2 --device 0 --type hdd --medium $ssd --nonrotational on
 VBM storageattach $Name --storagectl SATA --port 0 --device 0 --type hdd --medium $rawVmdk
 if (-not (Test-Path $Cache)) { VBM createmedium disk --filename $Cache --size 65536 --format VDI --variant Standard | Out-Null }   # exactly 64 GiB: DonkeyBox formats it as DBXCACHE
 VBM storageattach $Name --storagectl SATA --port 1 --device 0 --type hdd --medium $Cache --nonrotational on
@@ -369,7 +372,7 @@ VBM setextradata $Name "$dmi/DmiSystemVendor"  $cs.Vendor
 VBM setextradata $Name "$dmi/DmiSystemProduct" $cs.Name
 VBM setextradata $Name "$dmi/DmiSystemVersion" $cs.Version
 VBM setextradata $Name "$dmi/DmiBIOSVendor"    $bios.Manufacturer
-Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse NVMe, 64 GB download cache, nested virtualization, your stick, your key table." Green
+Say "VM '$Name' ready: 8 cores, 32 GB, 4 TB sparse SSD (SATA), 64 GB download cache, nested virtualization, your stick, your key table." Green
 
 VBM startvm $Name | Out-Null
 Say 'Started. If the stick does not boot, press Esc at the VirtualBox logo > Boot Manager > the USB disk.' Yellow

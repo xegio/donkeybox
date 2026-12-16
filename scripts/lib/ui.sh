@@ -234,6 +234,7 @@ dev_written() { local d; d=$(basename "$(readlink -f "$1")"); awk '{print $7*512
 dash_start() { # dash_start DIR PORT
   DASH_DIR=$1; local port=${2:-8080}
   mkdir -p "$DASH_DIR"
+  ln -sfn "$DASH_DIR/status.txt" /tmp/donkeybox-status.txt   # the cabinet panel reads this path (Donkey Kong may start before the dashboard)
   cat >"$DASH_DIR/index.html" <<'HTML'
 <!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
 <title>DonkeyBox 🦍</title>
