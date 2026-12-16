@@ -9,7 +9,7 @@ so the laptop install runs with no network at all.
 
 Layout of ROOT (the DBXPAYLOAD partition):
   ubuntu/   ubuntu-24.04.x-desktop-amd64.iso     (the live partition is rebuilt from this: no redownload)
-  windows/  Win11*.iso or Windows11*.iso [+ autounattend.xml]
+  windows/  the Windows 11 x64 ISO (any name; found by size and volume label) [+ autounattend.xml]
   virtio/   virtio-win.iso
   macos/    InstallAssistant-<ver>-<build>.pkg (FULL installer)  OSX-KVM.tar.gz
   mame/     Windows MAME (Stage 0 plays Donkey Kong offline); Linux MAME is in apt/
@@ -311,6 +311,18 @@ def prune(pl, folder, keep):
             os.remove(os.path.join(d, fn)); pl.drop(f"{folder}/{fn}"); say(f"OK removed older {folder}/{fn}")
 
 
+def is_windows_iso(path):
+    """A Windows x64 install image: ISO 9660 volume label like CCCOMA_X64FRE_EN-US_DV9 (or a Windows-looking name)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0x8028); label = f.read(32).decode("ascii", "replace").strip()
+    except OSError:
+        return False
+    if re.search(r"X64FRE", label, re.I):
+        return True
+    return not label and re.search(r"win", os.path.basename(path), re.I) is not None
+
+
 def item_windows(pl, a):
     # Your answer file (no key, no password: activation comes from the firmware MSDM table). Newest wins.
     xmls = find_local(a.dirs, r"autounattend(\.e2e)?\.xml")
@@ -323,7 +335,9 @@ def item_windows(pl, a):
             if fn.lower().endswith(".iso"):
                 pl.ensure_hash(f"windows/{fn}"); say(f"OK windows/{fn} in the payload")
         return
-    hits = find_local(a.dirs, r"Win(dows)?_?11.*\.iso", 4 << 30)
+    # Any finished .iso over 4 GB that is a Windows x64 image, whatever Microsoft names it this month
+    # (Win11_25H2_English_x64_v2.iso, Windows11_Client_x64_en-us_26300_9457.iso, ...): judged by its volume label.
+    hits = [h for h in find_local(a.dirs, r".*\.iso", 4 << 30) if is_windows_iso(h)]
     if hits:
         place(pl, hits[0], f"windows/{os.path.basename(hits[0])}", None, "local (compare with Microsoft's published hash)")
     else:

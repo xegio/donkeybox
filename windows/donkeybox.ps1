@@ -222,6 +222,15 @@ function Wait-Web($Id, $Title) {   # until the window has the whole file; the gi
         Start-Sleep -Milliseconds 500
     }
 }
+function Find-WinIso {   # any .iso over 4 GB with a Windows x64 volume label (CCCOMA_X64FRE_...), whatever its name; same test as payload.py
+    foreach ($d in $script:LocalDirs) {
+        foreach ($f in (Get-ChildItem $d -Recurse -Depth 2 -File -Filter *.iso -ErrorAction SilentlyContinue | Where-Object Length -ge 4GB | Sort-Object LastWriteTime -Descending)) {
+            try { $s = [IO.File]::OpenRead($f.FullName); $b = New-Object byte[] 32; [void]$s.Seek(0x8028, 0); [void]$s.Read($b, 0, 32); $s.Close() } catch { continue }
+            if ([Text.Encoding]::ASCII.GetString($b) -match 'X64FRE') { return $f.FullName }
+        }
+    }
+    return $null
+}
 function Find-Local($Pattern, [long]$MinSize = 0) {   # the copies payload.py would reuse (same folders, 3 levels deep)
     foreach ($d in $script:LocalDirs) {
         $f = Get-ChildItem $d -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^$Pattern$" -and $_.Length -ge $MinSize } |
@@ -408,7 +417,7 @@ if (-not $LiveOnly) {
     $webWait = @()
     if (-not $NoFetch) {
         New-Item -ItemType Directory -Force -Path $WebDl | Out-Null
-        $haveIso = (Find-Local 'Win(dows)?_?11.*\.iso' 4GB) -or (Get-ChildItem "$P2\windows\*.iso" -ErrorAction SilentlyContinue)
+        $haveIso = (Find-WinIso) -or (Get-ChildItem "$P2\windows\*.iso" -ErrorAction SilentlyContinue)
         $haveXml = (Find-Local 'autounattend(\.e2e)?\.xml') -or (Test-Path "$P2\windows\autounattend.xml")
         if (-not $haveXml) {   # the generator, pre-filled with DonkeyBox's settings (the link inside the sample answer file)
             $gen = [regex]::Match((Get-Content "$KitDir\windows\autounattend.sample.xml" -Raw), '<!--(https://schneegans\.de/windows/unattend-generator/\?[^<]*)-->').Groups[1].Value
@@ -417,7 +426,7 @@ if (-not $LiveOnly) {
             if ($id) { $webWait += , @($id, 'Answer file') }
         }
         if (-not $haveIso) {
-            $id = Request-Web 'Windows 11 ISO: picking "Windows 11 (multi-edition ISO for x64 devices)", English (United States), 64-bit Download for you (click them yourself if it stalls)' 'https://www.microsoft.com/software-download/windows11' $WebDl 'Win(dows)?_?11.*\.iso$' 'win11iso'
+            $id = Request-Web 'Windows 11 ISO: picking "Windows 11 (multi-edition ISO for x64 devices)", English (United States), 64-bit Download for you (click them yourself if it stalls)' 'https://www.microsoft.com/software-download/windows11' $WebDl '\.iso$' 'win11iso'
             if ($id) { $webWait += , @($id, 'Windows 11 ISO') }
         }
     }
