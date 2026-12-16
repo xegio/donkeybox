@@ -20,11 +20,14 @@ for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
 # Nested inside another VM (practice runs): VirtualBox crashes on INVPCID from an inner guest, so hide it (and PCID).
 # Any hypervisor counts: VirtualBox with its KVM interface reports "kvm", not "oracle". Bare metal = "none".
 NESTED_CPU=""; [[ $(systemd-detect-virt -v 2>/dev/null || true) =~ ^(none|)$ ]] || NESTED_CPU=",-invpcid,-pcid"
+# Hyper-V enlightenments (faster Windows). Second try after a stalled DVD boot (DONKEYBOX_WIN_TRY=2): without them.
+HV=",hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies,hv_crash"
+TRY=${DONKEYBOX_WIN_TRY:-1}; (( TRY >= 2 )) && HV=""
 args=(
   -name windows,process=donkeybox-windows
   -machine q35,accel=kvm,smm=on
   -global driver=cfi.pflash01,property=secure,value=on
-  -cpu "host,hv_relaxed,hv_vapic,hv_spinlocks=0x1fff,hv_time,hv_vpindex,hv_synic,hv_stimer,hv_frequencies,hv_crash$NESTED_CPU"
+  -cpu "host$HV$NESTED_CPU"
   -smp "$VCPUS" -m "$MEM"
   -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF_CODE"
   -drive "if=pflash,format=raw,unit=1,file=$STATE/OVMF_VARS.fd"
@@ -95,7 +98,19 @@ PY
 }
 while kill -0 "$QPID" 2>/dev/null; do
   sleep 5; tick=$((tick + 1))
-  (( tick % 12 == 0 )) && say "Windows VM activity: $(blockstats)"
+  if (( tick % 12 == 0 )); then
+    act=$(blockstats); say "Windows VM activity (try $TRY): $act"
+    # Install boot stalled: after 5 minutes the DVD boot loader has read almost nothing (runs 19-21 froze right
+    # after "starting Boot0001 DVD-ROM"). Restart the VM once with plainer settings instead of waiting forever.
+    if [[ ${1:-} == --install ]] && (( tick == 60 && TRY < 2 )); then
+      rd=$(grep -o 'cd0 read [0-9]*' <<<"$act" | grep -o '[0-9]*$' || echo 0)
+      if (( ${rd:-0} < 64 )); then
+        say "Windows VM: the DVD boot stalled (only ${rd:-0} MB read in 5 minutes). Restarting it without the Hyper-V enlightenments."
+        kill "$QPID"; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
+        DONKEYBOX_WIN_TRY=2 exec "$0" "$@"
+      fi
+    fi
+  fi
   n=$(grep -c 'HV crash parameters' "$CRASHLOG" 2>/dev/null || true); n=${n:-0}
   while (( seen < n )); do
     seen=$((seen + 1)); code=$(grep 'HV crash parameters' "$CRASHLOG" | sed -n "${seen}p" | grep -o '0x[0-9a-fA-F]*' | head -1)
