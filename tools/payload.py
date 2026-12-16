@@ -730,8 +730,10 @@ def item_apt(pl, a):
     data = ("\n\n".join(out) + "\n").encode()
     with open(pl.p("apt/Packages"), "wb") as f:
         f.write(data)
-    with gzip.open(pl.p("apt/Packages.gz"), "wb", 9) as f:
-        f.write(data)
+    with open(pl.p("apt/Packages.gz"), "wb") as raw_f, gzip.GzipFile("", "wb", 9, raw_f, mtime=0) as f:
+        f.write(data)   # mtime=0: the same index gives the same bytes on every pass
+    for rel in ("apt/Packages", "apt/Packages.gz"):   # rewritten just now: hash them now, never a stale cached hash
+        pl.record(rel, sha256_file(pl.p(rel), rel), "built here (apt index)")
     with open(pl.p("apt/sources.json"), "w", encoding="utf-8") as f:
         json.dump([{"id": s[0], "url": s[1], "suite": s[2], "components": s[3], "keyring": s[4]} for s in APT_SOURCES], f, indent=1)
     say(f"OK apt repo: {len(chosen)} packages, {human(total)}")
