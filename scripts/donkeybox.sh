@@ -1221,7 +1221,7 @@ p_bootmenu() {
       echo "cat <<MENU"
       echo "menuentry '$name' --class $id {"
       echo "  search --no-floppy --label --set=root DBXLAUNCH"
-      echo "  linux /boot/vmlinuz root=LABEL=DBXLAUNCH ro quiet \${GRUB_CMDLINE_LINUX} donkeybox.vm=$id $(grep -o 'amd_iommu=on\|iommu=pt' /etc/default/grub.d/donkeybox.cfg 2>/dev/null | tr '\n' ' ')"
+      echo "  linux /boot/vmlinuz root=LABEL=DBXLAUNCH ro quiet \${GRUB_CMDLINE_LINUX} donkeybox.vm=$id $(grep -o 'amd_iommu=on\|iommu=pt' /etc/default/grub.d/donkeybox.cfg 2>/dev/null | tr '\n' ' ' || true)"
       echo "  initrd /boot/initrd.img"
       echo "}"
       echo "MENU"
