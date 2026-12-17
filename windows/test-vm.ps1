@@ -315,11 +315,15 @@ if ($TargetImage) { $rawVmdk = $TargetImage }
 else { VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null }
 
 # ---- 4. The fake laptop ----
+# Sound is AC97, not HDA: with the HDA sound chip and the guest desktop running, most
+# 18 GB copies inside the VM came out with a few bytes changed (2026-12-17: HDA 4 of 25 clean with the desktop up,
+# 5 of 5 clean with sound off, 5 of 5 clean with AC97). That damaged the macOS installer in run 24.
+# VirtualBox bug: https://github.com/VirtualBox/virtualbox/issues/1057 (DonkeyBox: https://github.com/xegio/donkeybox/issues/1)
 $vmDir = Join-Path $Dir $Name   # a folder left by a VM that's no longer registered blocks createvm
 if (Test-Path $vmDir) { $old = "$vmDir.old-$(Get-Date -Format yyyyMMdd-HHmmss)"; Rename-Item $vmDir $old; Say "Moved the old VM folder to $old" Yellow }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
 VBM modifyvm $Name --firmware efi --memory 32768 --cpus 8 --nested-hw-virt on --ioapic on `
-    --graphicscontroller vboxvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller hda --audio-driver dsound `
+    --graphicscontroller vboxvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller ac97 --audio-codec ad1980 --audio-driver dsound `
     --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
 if ($Offline) { VBM modifyvm $Name --cable-connected1 off; Say 'Network cable unplugged: the install runs from the stick alone.' Green }
