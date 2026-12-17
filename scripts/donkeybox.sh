@@ -427,11 +427,11 @@ p_winiso() {
   done
   umount "$vio"; ok "VirtIO disk + network drivers added to \$WinPEDriver\$"
 
-  if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then   # started at each logon until Claude is installed (see prep_xml.py)
-    mkdir -p "$tree/donkeybox"; cp "$REPO/scripts/claude/install-claude.ps1" "$tree/donkeybox/"
-    local nd=""; [[ ${CLAUDE_DESKTOP:-yes} == yes ]] || nd=" -NoDesktop"
-    printf '@echo off\r\nrem DonkeyBox: installs Claude Code + the Claude desktop app for this user, then does nothing.\r\nif exist "%%LOCALAPPDATA%%\\DonkeyBox\\claude-ok" exit /b 0\r\nstart "DonkeyBox: installing Claude" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\\ProgramData\\DonkeyBox\\install-claude.ps1"%s\r\n' "$nd" \
-      >"$tree/donkeybox/DonkeyBox-Claude.cmd"
+  # Started at each logon (All Users Startup): Donkey Kong from the Extras disc, Claude (see prep_xml.py).
+  mkdir -p "$tree/donkeybox"; cp "$REPO/scripts/vm-extras/DonkeyBox-Logon.cmd" "$tree/donkeybox/"
+  if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then
+    cp "$REPO/scripts/vm-extras/install-claude.ps1" "$tree/donkeybox/"
+    [[ ${CLAUDE_DESKTOP:-yes} == yes ]] || : >"$tree/donkeybox/claude-nodesktop"
   fi
   # Newest XML you downloaded from the generator wins; otherwise the sample.
   local xml; xml=$(ls -t "$dl"/autounattend*.xml 2>/dev/null | head -1 || true)
@@ -440,7 +440,7 @@ p_winiso() {
     local pw; if tm; then pw=$TEST_PASSWORD; else ask_secret pw "Windows account password"; fi
     export DONKEYBOX_WIN_PASSWORD=$pw
   fi
-  DONKEYBOX_CLAUDE=${ENABLE_CLAUDE:-yes} DONKEYBOX_WIN_AUTO_ACTIVATE=${WIN_AUTO_ACTIVATE:-no} python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
+  DONKEYBOX_WIN_AUTO_ACTIVATE=${WIN_AUTO_ACTIVATE:-no} python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
   unset DONKEYBOX_WIN_PASSWORD
 
   local efi=efi/microsoft/boot/efisys_noprompt.bin; [[ -f $tree/$efi ]] || efi=efi/microsoft/boot/efisys.bin
@@ -806,11 +806,20 @@ dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast:
   ok "Donkey Kong is one click away: desktop icon, dock and app grid"
 }
 
-claude_exchange() { # installers for the VMs on the shared disk (macOS needs a human after Setup Assistant anyway)
-  mountpoint -q /srv/exchange || return 0
-  mkdir -p /srv/exchange/DonkeyBox
-  cp "$REPO/scripts/claude/install-claude-macos.command" "$REPO/scripts/claude/install-claude.ps1" /srv/exchange/DonkeyBox/
-  ok "Claude installers for the VMs: EXCHANGE/DonkeyBox (macOS: double-click install-claude-macos.command)"
+extras_iso() { # "DonkeyBox Extras" disc for the VMs: your ROM + the Donkey Kong and Claude installers.
+  # A read-only CD on each VM's encrypted state volume (the launcher sees it too); never shared writable.
+  local tree v; tree=$(mktemp -d)
+  [[ -f $REPO/roms/dkong.zip ]] && install -D -m 644 "$REPO/roms/dkong.zip" "$tree/roms/dkong.zip"
+  cp "$REPO"/scripts/vm-extras/install-donkey-kong{.ps1,-macos.command} "$tree/"
+  [[ ${ENABLE_CLAUDE:-yes} == yes ]] && cp "$REPO"/scripts/vm-extras/install-claude{.ps1,-macos.command} "$tree/"
+  printf 'DonkeyBox Extras\r\nWindows: runs by itself at logon.\r\nmacOS: double-click install-donkey-kong-macos.command and install-claude-macos.command.\r\n' >"$tree/DBXEXTRAS.txt"
+  chmod 755 "$tree"/*.command
+  for v in win mac; do
+    mountpoint -q "/var/lib/donkeybox/$v" || [[ -f /var/lib/donkeybox/$v/vm.conf ]] || continue
+    xorriso -as mkisofs -quiet -R -J -joliet-long -V DBXEXTRAS -o "/var/lib/donkeybox/$v/extras.iso" "$tree" >>"$LOG_FILE" 2>&1 \
+      && ok "DonkeyBox Extras disc for the $v VM (Donkey Kong$([[ ${ENABLE_CLAUDE:-yes} == yes ]] && echo ', Claude'))"
+  done
+  rm -rf "$tree"
 }
 
 claude_check() { # the check step: a brand-new login shell of the desktop user must find claude
@@ -954,8 +963,7 @@ p_cleanup() {
   grep -q donkeybox-exchange /etc/fstab || echo "PARTLABEL=donkeybox-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=1000,gid=1000,nofail 0 0" >>/etc/fstab
   mountpoint -q /srv/exchange || mount /srv/exchange
   grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
-  [[ ${ENABLE_CLAUDE:-yes} == yes ]] && claude_exchange
-  dk_shortcut
+  dk_shortcut; extras_iso
   rm -f /etc/xdg/autostart/donkeybox.desktop
   # Test runs: the test password stays nowhere once the install is done.
   grep -rlZ '^TEST_PASSWORD=' /opt/donkeybox /var/lib/donkeybox /etc/donkeybox 2>/dev/null | xargs -0r sed -i '/^TEST_PASSWORD=/d'
@@ -1181,8 +1189,8 @@ installed_main() {
   if [[ -e $(bylabel donkeybox-exchange) ]]; then
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
     # Finished before Claude was part of DonkeyBox: add it now.
-    if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; claude_exchange; fi
-    dk_shortcut
+    [[ ${ENABLE_CLAUDE:-yes} == yes ]] && phase claude "Claude Code + desktop app" p_claude
+    dk_shortcut; extras_iso
     # Finished before the boot menu existed: add it now.
     if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
       phase launcher  "Launcher OS"  p_launcher

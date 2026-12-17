@@ -7,8 +7,8 @@ prep_xml.py IN.xml OUT.xml FRAGMENT.xml
   - fills @@DONKEYBOX_PASSWORD_B64@@ from env DONKEYBOX_WIN_PASSWORD (generator's obscured format)
   - installs the VirtIO drivers from the ISO's $WinPEDriver$ folder into Windows (network card included)
   - hides setup's network and online-account pages (the local account is in the XML)
-  - env DONKEYBOX_CLAUDE=yes: copies donkeybox/install-claude.ps1 from the ISO and starts it at every logon
-    (All Users Startup folder) until Claude Code and the desktop app are installed for that user
+  - copies the ISO's donkeybox/ folder to C:\\ProgramData\\DonkeyBox and puts DonkeyBox-Logon.cmd in the All Users
+    Startup folder (Donkey Kong from the Extras disc, Claude), each retried at logon until it has worked
   - unless env DONKEYBOX_WIN_AUTO_ACTIVATE=yes: Windows never activates by itself (activate later in Settings)
 """
 import base64, os, re, sys
@@ -61,13 +61,13 @@ if "$WinPEDriver$" not in s.split('<settings pass="specialize">')[-1]:
     s = add_specialize(s, DRV)
     print("VirtIO drivers (network) get installed into Windows")
 
-# Claude Code + desktop app: the script needs the signed-in user (per-user installs), so it starts at logon.
-CLAUDE = (r'cmd.exe /c for %d in (C D E F G H I J) do if exist "%d:\donkeybox\install-claude.ps1" '
-          r'(mkdir C:\ProgramData\DonkeyBox &amp; copy /y "%d:\donkeybox\install-claude.ps1" C:\ProgramData\DonkeyBox\ '
-          r'&amp; copy /y "%d:\donkeybox\DonkeyBox-Claude.cmd" "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\")')
-if os.environ.get("DONKEYBOX_CLAUDE", "no") == "yes" and "install-claude.ps1" not in s:
-    s = add_specialize(s, CLAUDE)
-    print("Claude Code + Claude desktop app get installed at first logon (retries at each logon until done)")
+# Logon helpers (Donkey Kong from the Extras disc, Claude): they need the signed-in user, so they start at logon.
+LOGON = (r'cmd.exe /c for %d in (C D E F G H I J) do if exist "%d:\donkeybox\DonkeyBox-Logon.cmd" '
+         r'(mkdir C:\ProgramData\DonkeyBox &amp; copy /y "%d:\donkeybox\*.*" C:\ProgramData\DonkeyBox\ '
+         r'&amp; copy /y "%d:\donkeybox\DonkeyBox-Logon.cmd" "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\")')
+if "DonkeyBox-Logon.cmd" not in s:
+    s = add_specialize(s, LOGON)
+    print("Donkey Kong and Claude get installed at logon (each retries at the next logon until it works)")
 
 for tag in ("HideOnlineAccountScreens", "HideWirelessSetupInOOBE"):
     s = s.replace(f"<{tag}>false</{tag}>", f"<{tag}>true</{tag}>")

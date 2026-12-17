@@ -1,5 +1,5 @@
 # DonkeyBox: install Claude Code and the Claude desktop app for the signed-in Windows user.
-# Runs at every logon from the All Users Startup folder until it has worked once for this user,
+# Runs at every logon (DonkeyBox-Logon.cmd in the All Users Startup folder) until it has worked once for this user,
 # so a VM that is still offline at first logon just tries again next time.
 # Log: %LOCALAPPDATA%\DonkeyBox\claude-install.log   Done marker: %LOCALAPPDATA%\DonkeyBox\claude-ok
 param([switch]$NoDesktop)
@@ -34,7 +34,7 @@ if (-not (($userPath -split ';') -contains $bin)) {
 }
 
 # 3. Claude desktop app: winget if it's ready, else the official download.
-$desktop = -not $NoDesktop
+$desktop = -not ($NoDesktop -or (Test-Path 'C:\ProgramData\DonkeyBox\claude-nodesktop'))
 $desktopOk = -not $desktop
 if ($desktop) {
   $winget = Get-Command winget.exe -ErrorAction SilentlyContinue

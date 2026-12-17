@@ -48,4 +48,8 @@ fi
 if [[ ${1:-} == --install ]]; then
   args+=(-drive "id=InstallMedia,if=none,file=$STATE/BaseSystem.img,format=raw" -device ide-hd,bus=sata.3,drive=InstallMedia)
 fi
+# DonkeyBox Extras disc (ROM + Donkey Kong/Claude installers), read-only; shows up in Finder as DBXEXTRAS.
+if [[ ${1:-} != --install && ${FAKE:-0} != 1 && ${1:-} != --fake && -f $STATE/extras.iso ]]; then
+  args+=(-drive "id=Extras,if=none,file=$STATE/extras.iso,media=cdrom,readonly=on" -device ide-cd,bus=sata.5,drive=Extras)
+fi
 exec qemu-system-x86_64 "${args[@]}"
