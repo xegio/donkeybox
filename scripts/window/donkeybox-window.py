@@ -75,6 +75,7 @@ class DonkeyBoxWindow(Gtk.Window):
         self.game_xid = None
         self.moving_xid = None  # MAME's window while it is being moved in
         self.on_top = True
+        self.vm_hands = False   # a VM window has the person's hands: we stay out of the way
         self.stack.add_named(self.game, "game")
 
         self.web = WebKit2.WebView()
@@ -336,6 +337,19 @@ class DonkeyBoxWindow(Gtk.Window):
         state, url = read("state"), read("web")
         if state != self.state:
             self.state = state
+            # "vmhands": a VM window needs the person's hands (the macOS install). Run 24: keep-above covered
+            # it and took the keyboard back. Step aside until the step ends, then come back on top.
+            if state == "vmhands" and not self.vm_hands:
+                self.vm_hands, self.on_top = True, False
+                self.set_keep_above(False)
+                self.iconify()
+                self.status.set_text("The VM window is yours now: DonkeyBox comes back when it closes.   " + HINT)
+                return True
+            if state != "vmhands" and self.vm_hands:
+                self.vm_hands, self.on_top = False, True
+                self.set_keep_above(True)
+                self.deiconify()
+                self.present_self()
             if state == "waiting":
                 self.show_terminal()
             elif self.stack.get_visible_child_name() == "game" and not self.term_pinned:
@@ -370,6 +384,11 @@ class DonkeyBoxWindow(Gtk.Window):
 
     def on_child_exit(self, _t, status):
         self.child_done = True
+        if self.vm_hands:   # stopped while stepped aside for a VM window: come back so the result is seen
+            self.vm_hands, self.on_top = False, True
+            self.set_keep_above(True)
+            self.deiconify()
+            self.present()
         self.resume()
         self.term_rev.set_reveal_child(True)
         self.status.set_text(f"DonkeyBox stopped (exit {status >> 8 if status > 255 else status}). Close this window when you're done.")

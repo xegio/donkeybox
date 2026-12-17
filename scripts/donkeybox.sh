@@ -937,8 +937,10 @@ p_mac_install() {
 mac_install_checked() {
   local before after
   before=$(dev_written /dev/vg_mac/disk)
+  _ui_state vmhands   # the DonkeyBox window steps aside: the macOS window needs the keyboard and mouse
   run_metered "macOS install (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- \
     "$REPO/scripts/vm/run-macos.sh" --install
+  _ui_state working
   after=$(dev_written /dev/vg_mac/disk)
   (( after - before >= 10 * 1024**3 )) || \
     die "macOS doesn't look installed: the VM wrote only $(human $((after - before))) to its disk. Run DonkeyBox again to retry the macOS install."
