@@ -872,6 +872,9 @@ p_mac_prep() {
 # DonkeyBox, in macOS Recovery: install macOS onto "Macintosh HD" from the full installer next to this script (no network).
 set -e
 T="/Volumes/Macintosh HD"; [[ -d $T ]] || { echo "Erase the big disk as APFS \"Macintosh HD\" in Disk Utility first."; exit 1; }
+# The package's postinstall writes to "<target>Applications" with no slash in between (seen in run 24:
+# "/Volumes/Macintosh HDApplications", on the small Recovery disk, which filled up). Point that name at the real folder.
+mkdir -p "$T/Applications"; rm -rf "${T}Applications"; ln -s "$T/Applications" "${T}Applications"
 echo "Unpacking the installer onto Macintosh HD (several minutes)..."
 installer -pkg "$(dirname "$0")/InstallAssistant.pkg" -target "$T"
 app=$(ls -d "$T/Applications/Install macOS"*.app | head -1)
