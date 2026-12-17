@@ -263,7 +263,8 @@ async function t(){try{
 </script>
 HTML
   : >"$DASH_DIR/status.json"; dash_status "starting"
-  ( cd "$DASH_DIR" && exec python3 -m http.server "$port" >/dev/null 2>&1 ) &
+  # 8>&-: the server outlives a failed run, and must not keep DonkeyBox's run lock (fd 8) held, or a rerun says "already running".
+  ( cd "$DASH_DIR" && exec python3 -m http.server "$port" >/dev/null 2>&1 8>&- ) &
   DASH_PID=$!
   local ip; ip=$(hostname -I 2>/dev/null | awk '{print $1}')
   info "Live dashboard for your phone: http://${ip:-<this-ip>}:$port/"
