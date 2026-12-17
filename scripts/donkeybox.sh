@@ -791,6 +791,21 @@ p_claude() {
   claude_check
 }
 
+dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast: "that's all this is about")
+  install -m 755 "$REPO/scripts/donkey-kong" /usr/local/bin/donkey-kong
+  local d=/usr/share/applications/donkey-kong.desktop home; home=$(eval echo "~$LIVE_USER")
+  printf '[Desktop Entry]\nType=Application\nName=Donkey Kong\nComment=Play Donkey Kong (MAME)\nExec=/usr/local/bin/donkey-kong\nIcon=applications-games\nCategories=Game;ArcadeGame;\nTerminal=false\n' >"$d"
+  install -d -o "$LIVE_USER" -g "$LIVE_USER" "$home/Desktop"
+  install -m 755 -o "$LIVE_USER" -g "$LIVE_USER" "$d" "$home/Desktop/donkey-kong.desktop"
+  # GNOME only launches desktop icons it trusts; pin it to the dock too. Both need the user's session (skip if none).
+  as_user gio set "$home/Desktop/donkey-kong.desktop" metadata::trusted true 2>/dev/null || true
+  local fav; fav=$(as_user gsettings get org.gnome.shell favorite-apps 2>/dev/null || true)
+  if [[ $fav == \[* && $fav != *donkey-kong.desktop* ]]; then
+    as_user gsettings set org.gnome.shell favorite-apps "${fav%]}${fav:+, }'donkey-kong.desktop']" 2>/dev/null || true
+  fi
+  ok "Donkey Kong is one click away: desktop icon, dock and app grid"
+}
+
 claude_exchange() { # installers for the VMs on the shared disk (macOS needs a human after Setup Assistant anyway)
   mountpoint -q /srv/exchange || return 0
   mkdir -p /srv/exchange/DonkeyBox
@@ -940,6 +955,7 @@ p_cleanup() {
   mountpoint -q /srv/exchange || mount /srv/exchange
   grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && claude_exchange
+  dk_shortcut
   rm -f /etc/xdg/autostart/donkeybox.desktop
   # Test runs: the test password stays nowhere once the install is done.
   grep -rlZ '^TEST_PASSWORD=' /opt/donkeybox /var/lib/donkeybox /etc/donkeybox 2>/dev/null | xargs -0r sed -i '/^TEST_PASSWORD=/d'
@@ -1166,6 +1182,7 @@ installed_main() {
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
     # Finished before Claude was part of DonkeyBox: add it now.
     if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; claude_exchange; fi
+    dk_shortcut
     # Finished before the boot menu existed: add it now.
     if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
       phase launcher  "Launcher OS"  p_launcher

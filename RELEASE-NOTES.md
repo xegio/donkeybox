@@ -24,6 +24,8 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   saved Wi-Fi networks are copied (as iwd files) onto each VM's encrypted volume, again whenever they change
   (donkeybox-wifi-sync.path); the launcher joins them with iwd after it unlocks that volume. Nothing about Wi-Fi
   is stored on the launcher's own unencrypted partition. WPA-Enterprise networks are left out.
+- Donkey Kong in one click on the installed Ubuntu: a desktop icon, a dock pin and an app-grid entry run
+  `donkey-kong` (MAME, your ROM in /opt/donkeybox/roms, game only). Added at the end of the install, and on the next run of a finished one.
 - Claude on every OS (`ENABLE_CLAUDE=yes`, `CLAUDE_DESKTOP=yes`). Ubuntu: new phase "claude" installs Claude Code
   and the Claude desktop app (beta) from Anthropic's apt repos (signing key checked against its fingerprint; Cowork's
   QEMU/virtiofsd/kvm/vhost_vsock bits too), then checks `claude --version` in a brand-new login shell. Windows VM:

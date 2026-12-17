@@ -137,6 +137,7 @@ One command on the factory Windows, and the machine rebuilds itself into:
 - **macOS** as a VM (OSX-KVM).
 - Each VM on its own encrypted volume, plus a shared exFAT exchange partition.
 - A local AI workbench at `http://localhost:3000` (Open WebUI + Ollama + Lemonade) with models preloaded.
+- **Donkey Kong in one click** after the install: desktop icon, dock and app grid on Ubuntu.
 - **Claude** everywhere: Claude Code (`claude` works in any new terminal) and the Claude desktop app on Ubuntu
   (Anthropic's apt repos), in the Windows VM (installed at first logon, PATH set, retried until it works) and in the
   macOS VM (double-click `EXCHANGE/DonkeyBox/install-claude-macos.command`). Each one checks `claude --version` in a fresh shell.
