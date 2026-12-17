@@ -217,6 +217,9 @@ the real Windows and macOS installs.
 | Donkey Kong cabinet + all-in-one window | Windows activation in the VM |
 | Launcher OS, TPM unlock, icon boot picker, cleanup | Secure Boot, Wi-Fi in the launcher |
 
+## Known issues
+See [docs/known-issues.md](docs/known-issues.md): VirtualBox's HD Audio chip corrupting big copies in practice runs ([VirtualBox #1057](https://github.com/VirtualBox/virtualbox/issues/1057)).
+
 ## Layout
 - `dist/donkeybox.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/donkeybox.ps1`, so the stick gets the exact kit that version shipped with)
 - `install.sh`, `scripts/make-stick.sh` – the same stick builder for Linux (also clones a DonkeyBox stick)

@@ -43,6 +43,7 @@ payload_check() {
            local bad=1; }
     [[ -n ${bad:-} ]] || ok "Payload checksums: all $(wc -l <"$(pl SHA256SUMS)") files MATCH"
   fi
+  payload_check_macinst
   # The offline apt repo must trace back to Ubuntu's and Anthropic's signatures.
   if ! python3 -I "$REPO/scripts/payload-verify.py" "$PAYLOAD" "$CLAUDE_FPR" >/tmp/donkeybox-apt-check.txt 2>&1; then
     grep FAIL /tmp/donkeybox-apt-check.txt | head -10 | sed 's/^/    /'
@@ -65,6 +66,29 @@ payload_check() {
     die "The payload is missing what this run needs (above). Nothing was wiped. Refresh it: donkeybox.ps1 -Refresh"
   fi
   ok "Payload complete for this run (offline install)"
+}
+
+# The stick's DBXMACINST partition (macOS full installer + install.sh, read by the Mac VM straight from the stick):
+# checked like the payload, before anything is wiped. Older sticks don't have it (the installer is in the payload).
+payload_check_macinst() {
+  [[ $ENABLE_MACOS == yes ]] && ! fake || return 0
+  local dev m=/mnt/donkeybox-macinst-check; dev=$(blkid -L DBXMACINST 2>/dev/null) || return 0
+  mkdir -p "$m"; mount -o ro "$dev" "$m" 2>>"$LOG_FILE" || die "Couldn't mount the stick's DBXMACINST partition ($dev). Nothing was wiped."
+  if [[ ! -f $m/SHA256SUMS ]] || ! compgen -G "$m/InstallAssistant*.pkg" >/dev/null; then
+    umount "$m"; die "The stick's DBXMACINST partition has no macOS installer. Refresh the stick (donkeybox.ps1 -Refresh). Nothing was wiped."
+  fi
+  if tm; then umount "$m"; info "Test run: macOS installer checksums skipped"; return 0; fi
+  local total; total=$(du -sb "$m" | cut -f1)
+  info "Checking the macOS installer partition against its SHA256SUMS ($(human "$total"))"
+  if ! run_metered_ok "macOS installer checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
+      bash -c "cd '$m' && sha256sum --quiet --strict -c SHA256SUMS >/tmp/donkeybox-macinst-check.txt 2>&1"; then
+    sed 's/^/    /' /tmp/donkeybox-macinst-check.txt | head -10
+    if ! ask_yes "macOS installer checksum FAILED (above). Nothing is wiped yet. Continue anyway?" n; then
+      umount "$m"; die "macOS installer checksum FAILED. Nothing was wiped. Refresh the stick (donkeybox.ps1 -Refresh)."
+    fi
+    warn "macOS installer checksum mismatch kept: carrying on (your call)"
+  else ok "macOS installer partition: all $(wc -l <"$m/SHA256SUMS") files MATCH"; fi
+  umount "$m"
 }
 
 # A long read can come back wrong once (seen in the practice VM, from the stick and from staging: fine on re-read).

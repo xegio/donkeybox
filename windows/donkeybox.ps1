@@ -5,9 +5,12 @@
 # irm https://raw.githubusercontent.com/xegio/donkeybox/main/dist/donkeybox.ps1 | iex
 # Or from a file:   powershell -ExecutionPolicy Bypass -File .\donkeybox.ps1 [options]
 #
-# The stick ("ready to go"): two partitions.
+# The stick ("ready to go"): three partitions.
 #   1. DONKEYBOX   FAT32, 8 GB: Ubuntu live + the DonkeyBox kit + a cloud-init seed that starts DonkeyBox by itself
-#   2. DBXPAYLOAD  exFAT, the rest: every download the install needs (Ubuntu, Windows, macOS full installer, VirtIO,
+#   2. DBXMACINST  exFAT, 24 GB (-MacInstSizeGB): the macOS FULL installer + install.sh. The Mac VM reads this partition
+#                  straight from the stick, read-only: no 17 GB copy inside Ubuntu, and nothing else of the stick
+#                  (msdm.bin, your answer file) is visible to the Mac.
+#   3. DBXPAYLOAD  exFAT, the rest: every download the install needs (Ubuntu, Windows, macOS full installer, VirtIO,
 #                  apt packages for Ubuntu/QEMU/OVMF/swtpm/Claude, Claude for Windows/macOS, MAME, ROM) + SHA256SUMS.
 #                  The laptop install then runs with no network at all, and checks every file before it wipes anything.
 # Options:
@@ -28,7 +31,7 @@
 # STATUS: 0.4.0-alpha, UNTESTED on the real laptop. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
 param(
     [switch]$LiveOnly, [switch]$Refresh, [switch]$NoFetch, [string[]]$From = @(),
-    [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8,
+    [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8, [int]$MacInstSizeGB = 24,
     [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI, [switch]$NoLocal,
     [string]$KitDir = '', [string]$Rom = '', [string]$Log = ''
 )
@@ -387,13 +390,13 @@ if ($NoLocal) { Say 'Reusing no copies from this PC (-NoLocal): everything is do
 # ---- 1. The partitions ----
 $script:PanelStatus = "Stage 0 (Windows): $job"; Set-Panel
 if ($LiveOnly -or $Refresh) {
-    $p1 = Find-Part 'DONKEYBOX'; $p2 = Find-Part 'DBXPAYLOAD'
+    $p1 = Find-Part 'DONKEYBOX'; $p2 = Find-Part 'DBXPAYLOAD'; $p3 = Find-Part 'DBXMACINST'   # older sticks: no DBXMACINST (installer stays in the payload)
     if (-not $p2) { throw "No DBXPAYLOAD partition on disk ${num}: build the stick first (no -LiveOnly / -Refresh)." }
     if ($LiveOnly -and -not $p1) { throw "No DONKEYBOX partition on disk ${num}." }
     $P2 = "$($p2.DriveLetter):"
     if ($LiveOnly) { Save-Keepers; Format-Volume -Partition $p1 -FileSystem FAT32 -NewFileSystemLabel 'DONKEYBOX' -Confirm:$false | Out-Null; $p1 = Find-Part 'DONKEYBOX' }
 } else {
-    if ($disk.Size -lt 60GB) { Say "This disk is $(Human $disk.Size): the payload wants about 45 GB plus the 8 GB live partition." Yellow }
+    if ($disk.Size -lt 60GB) { Say "This disk is $(Human $disk.Size): it wants about 60 GB: 8 GB live + $MacInstSizeGB GB macOS installer + about 28 GB payload." Yellow }
     Save-Keepers
     if ((Get-Disk -Number $num).PartitionStyle -ne 'RAW') { Clear-Disk -Number $num -RemoveData -RemoveOEM -Confirm:$false }   # a new image is RAW: nothing to clear
     $style = (Get-Disk -Number $num).PartitionStyle   # Clear-Disk leaves some sticks RAW, others still initialized
@@ -401,12 +404,15 @@ if ($LiveOnly -or $Refresh) {
     elseif ($style -ne 'GPT') { Set-Disk -Number $num -PartitionStyle GPT }
     $p1 = New-Partition -DiskNumber $num -Size ([long]$LiveSizeGB * 1GB) -AssignDriveLetter
     Format-Volume -Partition $p1 -FileSystem FAT32 -NewFileSystemLabel 'DONKEYBOX' -Confirm:$false | Out-Null
+    $p3 = New-Partition -DiskNumber $num -Size ([long]$MacInstSizeGB * 1GB) -AssignDriveLetter
+    Format-Volume -Partition $p3 -FileSystem exFAT -NewFileSystemLabel 'DBXMACINST' -Confirm:$false | Out-Null
     $p2 = New-Partition -DiskNumber $num -UseMaximumSize -AssignDriveLetter
     Format-Volume -Partition $p2 -FileSystem exFAT -NewFileSystemLabel 'DBXPAYLOAD' -Confirm:$false | Out-Null
-    $p1 = Find-Part 'DONKEYBOX'; $p2 = Find-Part 'DBXPAYLOAD'; $P2 = "$($p2.DriveLetter):"
-    Say "Partitions: DONKEYBOX $(Human ([long]$LiveSizeGB * 1GB)) FAT32 + DBXPAYLOAD $(Human $p2.Size) exFAT" Green
+    $p1 = Find-Part 'DONKEYBOX'; $p2 = Find-Part 'DBXPAYLOAD'; $p3 = Find-Part 'DBXMACINST'; $P2 = "$($p2.DriveLetter):"
+    Say "Partitions: DONKEYBOX $(Human ([long]$LiveSizeGB * 1GB)) FAT32 + DBXMACINST $(Human $p3.Size) exFAT + DBXPAYLOAD $(Human $p2.Size) exFAT" Green
 }
 $P1 = if ($p1) { "$($p1.DriveLetter):" } else { $null }
+$P3 = if ($p3) { "$($p3.DriveLetter):" } else { $null }
 
 # ---- 2. The payload (not for -LiveOnly: that never touches partition 2) ----
 if (-not $LiveOnly) {
@@ -436,7 +442,11 @@ if (-not $LiveOnly) {
         robocopy $pre "$P2\" /E /NFL /NDL /NJH /XD private | Out-Host
         if ($LASTEXITCODE -ge 8) { throw "Copying $pre to the payload partition failed (robocopy $LASTEXITCODE)." }
     }
-    $pa = @($cmd, "$P2/", '--rom', (Join-Path $Work 'dkong.zip')) + $fromArgs   # the ROM checked with MAME above, wherever -NoLocal looks
+    $pa = @($cmd, "$P2/", '--rom', (Join-Path $Work 'dkong.zip')) + $fromArgs
+    if ($P3) {   # the Mac VM's partition: install.sh first, so its SHA256SUMS covers it
+        [IO.File]::WriteAllText("$P3\install.sh", ([IO.File]::ReadAllText("$KitDir\scripts\macos\install.sh") -replace "`r", ''), (New-Object Text.UTF8Encoding $false))
+        $pa += '--macinst', "$P3/"
+    }   # the ROM checked with MAME above, wherever -NoLocal looks
     if ($NoFetch) { $pa += '--no-fetch' }; if ($AI) { $pa += '--ai' }
     Say "Payload: $cmd (local copies first$(if ($NoFetch) { ', no downloads' }))"
     $rc = Invoke-Payload $pa
@@ -511,7 +521,7 @@ Restore-Msdm $P1 $(if ($LiveOnly) { $null } else { $P2 })
 if (Test-Path $Keep) { Remove-Item $Keep -Recurse -Force }
 
 $script:PanelStatus = 'Stick ready'
-Say "Stick ready: DONKEYBOX ($P1) + DBXPAYLOAD ($P2). DonkeyBox starts by itself in the live session." Green
+Say "Stick ready: DONKEYBOX ($P1) + DBXPAYLOAD ($P2)$(if ($P3) { " + DBXMACINST ($P3)" }). DonkeyBox starts by itself in the live session." Green
 if ($script:Missing.Count) { Say "Missing from the payload ($($script:Missing.Count)): the install refuses to start until they're there (-Refresh)." Yellow; $script:Missing | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow } }
 if ($script:Attached) { Dismount-DiskImage -ImagePath $script:Attached | Out-Null; $script:Attached = $null; Say "Disk image detached: $TargetImage" Green }
 if ($Log) { Stop-Transcript | Out-Null }

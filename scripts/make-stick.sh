@@ -7,7 +7,9 @@
 #
 # Ready-to-go stick, two partitions:
 #   1  DONKEYBOX   FAT32 8 GB: Ubuntu live + kit + cloud-init seed (DonkeyBox starts by itself), no persistence
-#   2  DBXPAYLOAD  exFAT, the rest: every download the install needs + SHA256SUMS (tools/payload.py)
+#   2  DBXMACINST  exFAT, MACINST_GIB (24): the macOS FULL installer + install.sh; the Mac VM reads it straight from the
+#                  stick, read-only (no 17 GB copy, and nothing else of the stick is visible to the Mac)
+#   3  DBXPAYLOAD  exFAT, the rest: every download the install needs + SHA256SUMS (tools/payload.py)
 # Options:
 #   --live-only      rebuild only partition 1, from the payload's Ubuntu ISO (no download, partition 2 untouched)
 #   --refresh        partition 2: fetch only what changed or is missing, rewrite SHA256SUMS
@@ -75,7 +77,7 @@ for p in $(lsblk -lnpo NAME "$dev" | tail -n +2); do umount "$p" 2>/dev/null || 
 
 # ---- msdm.bin + the stick's settings survive the rebuild ----
 KEEP=$(mktemp -d); chmod 700 "$KEEP"; M1=$(mktemp -d); M2=$(mktemp -d)
-cleanup() { umount "$M1" "$M2" 2>/dev/null || true; rm -rf "$KEEP"; rmdir "$M1" "$M2" 2>/dev/null || true; }
+cleanup() { umount "$M1" "$M2" ${M3:+"$M3"} 2>/dev/null || true; rm -rf "$KEEP"; rmdir "$M1" "$M2" 2>/dev/null || true; }
 trap cleanup EXIT
 keep() {
   local p; for p in "$(partof DONKEYBOX)" "$(partof DBXPAYLOAD)"; do
@@ -91,14 +93,14 @@ keep() {
 if [[ $MODE == build ]]; then
   keep
   wipefs -a "$dev" >>"$LOG_FILE"
-  printf 'label: gpt\nsize=%dGiB, type=U, name=DONKEYBOX\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=DBXPAYLOAD\n' "$LIVE_GIB" |
+  printf 'label: gpt\nsize=%dGiB, type=U, name=DONKEYBOX\nsize=%dGiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=DBXMACINST\ntype=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=DBXPAYLOAD\n' "$LIVE_GIB" "${MACINST_GIB:-24}" |
     sfdisk --wipe always "$dev" >>"$LOG_FILE"
   partprobe "$dev"; udevadm settle
-  P1=$(lsblk -lnpo NAME "$dev" | sed -n 2p); P2=$(lsblk -lnpo NAME "$dev" | sed -n 3p)
-  mkfs.vfat -F 32 -n DONKEYBOX "$P1" >>"$LOG_FILE"; mkfs.exfat -L DBXPAYLOAD "$P2" >>"$LOG_FILE"
+  P1=$(lsblk -lnpo NAME "$dev" | sed -n 2p); P3=$(lsblk -lnpo NAME "$dev" | sed -n 3p); P2=$(lsblk -lnpo NAME "$dev" | sed -n 4p)
+  mkfs.vfat -F 32 -n DONKEYBOX "$P1" >>"$LOG_FILE"; mkfs.exfat -L DBXMACINST "$P3" >>"$LOG_FILE"; mkfs.exfat -L DBXPAYLOAD "$P2" >>"$LOG_FILE"
   udevadm settle
 else
-  P1=$(partof DONKEYBOX); P2=$(partof DBXPAYLOAD)
+  P1=$(partof DONKEYBOX); P2=$(partof DBXPAYLOAD); P3=$(partof DBXMACINST)   # older sticks: no DBXMACINST
   [[ -n $P2 ]] || die "No DBXPAYLOAD partition on $dev: build the stick first."
   if [[ $MODE == live ]]; then [[ -n $P1 ]] || die "No DONKEYBOX partition on $dev."; keep; mkfs.vfat -F 32 -n DONKEYBOX "$P1" >>"$LOG_FILE"; fi
 fi
@@ -108,10 +110,14 @@ mount "$P2" "$M2"
 if [[ $MODE != live ]]; then
   args=("$([[ $MODE == refresh ]] && echo refresh || echo build)" "$M2"); for d in "${FROM[@]}"; do [[ -d $d ]] && args+=(--from "$d"); done
   [[ $FETCH == no ]] && args+=(--no-fetch); [[ $AI == yes ]] && args+=(--ai)
+  if [[ -n ${P3:-} ]]; then   # the Mac VM's partition: install.sh first, so its SHA256SUMS covers it
+    M3=$(mktemp -d); mount "$P3" "$M3"; install -m 755 "$REPO/scripts/macos/install.sh" "$M3/install.sh"; args+=(--macinst "$M3")
+  fi
   rc=0; python3 -I -u "$REPO/tools/payload.py" "${args[@]}" | while IFS= read -r l; do
     case $l in PROGRESS*) set -- $l; printf '\r  %s %3s%%  %s / %s   ' "${*:5}" "$2" "$(human "$3")" "$(human "$4")" ;;
                *) printf '\n'; info "$l" ;; esac; done || rc=$?
   echo
+  [[ -n ${M3:-} ]] && { umount "$M3"; rmdir "$M3"; }
   (( rc == 0 || rc == 2 )) || die "payload.py failed (exit $rc)"
   (( rc == 2 )) && warn "Payload incomplete (MISSING lines above): the install refuses to start until they're there (--refresh)."
 fi

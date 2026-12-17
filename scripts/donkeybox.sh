@@ -851,9 +851,26 @@ p_win_install() {
   fi
 }
 
+macinst_ok() { # the stick's DBXMACINST partition is here and holds the full installer + install.sh
+  local dev m=/mnt/donkeybox-macinst-check r=1; dev=$(blkid -L DBXMACINST 2>/dev/null) || return 1
+  mkdir -p "$m"; mount -o ro "$dev" "$m" 2>>"$LOG_FILE" || return 1
+  compgen -G "$m/InstallAssistant*.pkg" >/dev/null && [[ -f $m/install.sh ]] && r=0
+  umount "$m"; return $r
+}
+
 p_mac_prep() {
-  # Offline, the full installer (about 18 GB) goes onto an install disk image in the state part: size it to fit.
-  local pkg; pkg=$([[ $OFFLINE == yes ]] && ! fake && pl_glob 'macos/InstallAssistant*.pkg' || true)
+  # Offline, the Mac VM reads the full installer straight from the stick's DBXMACINST partition (read-only, no copy).
+  # Older sticks keep it in the payload: then it goes onto an install disk image in the state part (sized to fit).
+  local pkg="" inst=""
+  if [[ $OFFLINE == yes ]] && ! fake; then
+    pkg=$(pl_glob 'macos/InstallAssistant*.pkg' || true)
+    if [[ -z $pkg ]]; then
+      until macinst_ok; do
+        pause_for_owner "Plug the DonkeyBox stick back in.|The Mac VM installs macOS straight from it (its DBXMACINST partition), so it stays in until macOS is installed."
+      done
+      inst=DBXMACINST; ok "macOS full installer: read straight from the stick (DBXMACINST), no copy"
+    fi
+  fi
   local sgib=8; [[ -n $pkg ]] && sgib=$(( 8 + $(stat -c %s "$pkg") / 1024**3 + 2 ))
   make_volume mac "$sgib"
   local s=$VM_DIR/mac
@@ -868,7 +885,8 @@ p_mac_prep() {
     "du -sb '$s' | cut -f1" -- \
     bash -c "cp -a '$STAGING/downloads/OSX-KVM' '$s/' && cp '$STAGING/downloads/BaseSystem.img' '$s/'"
   cp "$s/OSX-KVM/OVMF_VARS-1920x1080.fd" "$s/"
-  if [[ -n $pkg ]]; then   # offline: the full installer on an exFAT disk the Recovery can read (no download)
+  rm -f "$s/dbxmacinst.img"   # a leftover from an older run would win over the stick
+  if [[ -n $pkg ]]; then   # older stick: the full installer copied onto an exFAT disk the Recovery can read (no download)
     local img=$s/dbxmacinst.img m=/mnt/donkeybox-macinst
     rm -f "$img"; fallocate -l $(( $(stat -c %s "$pkg") + 1024**3 )) "$img"   # reserved up front: no room fails here, not later in the copy
     mkfs.exfat -L DBXMACINST "$img" >>"$LOG_FILE"; mkdir -p "$m"; mount -o loop "$img" "$m"
@@ -885,20 +903,7 @@ p_mac_prep() {
     done
     [[ $good == yes ]] || die "The macOS installer copy came out different 3 times: this PC's memory or disk may be faulty"
     ok "macOS installer copy checked against the stick (identical)"
-    cat >"$m/install.sh" <<'MAC'
-#!/bin/bash
-# DonkeyBox, in macOS Recovery: install macOS onto "Macintosh HD" from the full installer next to this script (no network).
-set -e
-T="/Volumes/Macintosh HD"; [[ -d $T ]] || { echo "Erase the big disk as APFS \"Macintosh HD\" in Disk Utility first."; exit 1; }
-# The package's postinstall writes to "<target>Applications" with no slash in between (seen in run 24:
-# "/Volumes/Macintosh HDApplications", on the small Recovery disk, which filled up). Point that name at the real folder.
-mkdir -p "$T/Applications"; rm -rf "${T}Applications"; ln -s "$T/Applications" "${T}Applications"
-echo "Unpacking the installer onto Macintosh HD (several minutes)..."
-installer -pkg "$(dirname "$0")/InstallAssistant.pkg" -target "$T"
-app=$(ls -d "$T/Applications/Install macOS"*.app | head -1)
-echo "Starting $(basename "$app"): the VM restarts by itself when it's ready."
-"$app/Contents/Resources/startosinstall" --agreetolicense --volume "$T"
-MAC
+    cp "$REPO/scripts/macos/install.sh" "$m/install.sh"
     sync; umount "$m"
     ok "macOS full installer ready for the VM ($(basename "$pkg"), no download)"
   fi
@@ -908,6 +913,7 @@ VCPUS=$MAC_VCPUS
 MEM=$MAC_MEM
 DISK=/dev/vg_mac/disk
 MAC_CPU="Skylake-Client,-hle,-rtm,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check"
+MAC_INST_LABEL=$inst
 EOF
 }
 
@@ -918,7 +924,7 @@ p_mac_install() {
     run_metered "macOS stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- "$REPO/scripts/vm/run-macos.sh" --fake
     return 0
   fi
-  if [[ -f $VM_DIR/mac/dbxmacinst.img ]]; then   # offline: full installer from the stick, network off
+  if [[ -f $VM_DIR/mac/dbxmacinst.img ]] || grep -q '^MAC_INST_LABEL=.' "$VM_DIR/mac/vm.conf" 2>/dev/null; then   # offline: full installer from the stick, network off
     info "macOS installs from the stick's full installer (no network) in the window that opens:"
     info "  1. Pick macOS Base System in the OpenCore menu, then English."
     info "  2. Disk Utility → the big QEMU HARDDISK → Erase as APFS, name \"Macintosh HD\" → quit Disk Utility."

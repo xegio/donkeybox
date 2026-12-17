@@ -51,8 +51,16 @@ else
 fi
 if [[ ${1:-} == --install ]]; then
   args+=(-drive "id=InstallMedia,if=none,file=$STATE/BaseSystem.img,format=raw" -device ide-hd,bus=sata.3,drive=InstallMedia)
-  if [[ -f $STATE/dbxmacinst.img ]]; then   # offline install: full installer disk, and no network (nothing to download)
-    args+=(-drive "id=MacInst,if=none,file=$STATE/dbxmacinst.img,format=raw" -device ide-hd,bus=sata.5,drive=MacInst)
+  inst=""
+  if [[ -n ${MAC_INST_LABEL:-} ]]; then   # the stick's DBXMACINST partition, read-only: no copy of the installer
+    inst=$(blkid -L "$MAC_INST_LABEL" 2>/dev/null) || { echo "Plug in the DonkeyBox stick: the macOS installer is on it ($MAC_INST_LABEL)." >&2; exit 1; }
+    findmnt -rno TARGET -S "$inst" | while read -r t; do umount "$t"; done   # the desktop may have mounted it read-write
+    args+=(-drive "id=MacInst,if=none,file=$inst,format=raw,readonly=on,cache=none" -device ide-hd,bus=sata.5,drive=MacInst)
+  elif [[ -f $STATE/dbxmacinst.img ]]; then   # older stick: the installer was copied onto this disk image
+    inst=$STATE/dbxmacinst.img
+    args+=(-drive "id=MacInst,if=none,file=$inst,format=raw" -device ide-hd,bus=sata.5,drive=MacInst)
+  fi
+  if [[ -n $inst ]]; then   # offline install: no network (nothing to download)
     for i in "${!args[@]}"; do [[ ${args[$i]} == user,id=net0 ]] && args[$i]="user,id=net0,restrict=on"; done
   fi
 fi

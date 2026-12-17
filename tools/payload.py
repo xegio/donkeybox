@@ -2,7 +2,7 @@
 """DonkeyBox payload builder: everything the install needs, on the stick's big exFAT partition (DBXPAYLOAD),
 so the laptop install runs with no network at all.
 
-  payload.py build   ROOT [--from DIR ...] [--no-fetch] [--ai]   fill ROOT; reuse local copies first
+  payload.py build   ROOT [--from DIR ...] [--no-fetch] [--ai] [--macinst ROOT2]   fill ROOT; reuse local copies first
   payload.py refresh ROOT [--from DIR ...] [--ai]                fetch only what changed or is missing
   payload.py verify  ROOT                                         sha256 of every file against SHA256SUMS
   payload.py status  ROOT [--from DIR ...]                        what is there, what is missing (no network)
@@ -19,6 +19,10 @@ Layout of ROOT (the DBXPAYLOAD partition):
   ai/       optional: ollama-linux-amd64.tgz, ollama-models/, open-webui.tar
   private/  msdm.bin copy (NOT in SHA256SUMS, never touched by refresh)
   SHA256SUMS   payload.json
+
+--macinst ROOT2 (the stick's DBXMACINST partition): the macOS FULL installer goes there instead of macos/, next to
+install.sh, with its own SHA256SUMS. The Mac VM reads that partition straight from the stick (read-only), so the
+install never copies the 17 GB installer. An installer already in ROOT/macos/ is moved there.
 
 Output: one line per event; progress lines look like  "PROGRESS <pct> <done> <total> <label>"  so the PowerShell
 and bash wrappers can draw their own bars. Exit 0 = OK; 2 = something required is missing (listed as MISSING lines).
@@ -222,6 +226,9 @@ class Payload:
         say(f"OK SHA256SUMS: {len(lines)} files")
 
 
+PAYLOAD_PL = None   # the main payload (set in main); --macinst items report MISSING through it
+
+
 # ---------------------------------------------------------------- local copies
 def find_local(dirs, pattern, min_size=0):
     rx = re.compile(pattern, re.I)
@@ -360,20 +367,39 @@ def item_virtio(pl, a):
 
 
 def item_macos(pl, a):
-    d = pl.p("macos")
-    have = [fn for fn in (os.listdir(d) if os.path.isdir(d) else []) if re.fullmatch(r"InstallAssistant.*\.pkg", fn)]
+    full_installer(a.mi or pl, "" if a.mi else "macos/", a)
+    _macos_rest(pl, a)
+
+
+def full_installer(dst, pre, a):
+    """The FULL installer into dst under prefix pre (DBXMACINST root, or the payload's macos/)."""
+    d = dst.p(pre.rstrip("/")) if pre else dst.root
+    rx = r"InstallAssistant.*\.pkg"
+    have = [fn for fn in (os.listdir(d) if os.path.isdir(d) else []) if re.fullmatch(rx, fn)]
+    old = PAYLOAD_PL.p("macos") if dst is not PAYLOAD_PL else None
+    if not have and old and os.path.isdir(old):   # an older stick kept it in the payload: move it over
+        for fn in [f for f in os.listdir(old) if re.fullmatch(rx, f)]:
+            src = os.path.join(old, fn)
+            if place(dst, src, pre + fn, PAYLOAD_PL.known_hash(f"macos/{fn}"), "moved from the payload"):
+                if os.path.exists(src + ".integrityDataV1"):
+                    place(dst, src + ".integrityDataV1", pre + fn + ".integrityDataV1")
+                    os.remove(src + ".integrityDataV1")
+                os.remove(src); have = [fn]; break
     if not have:
-        for f in find_local(a.dirs, r"InstallAssistant.*\.pkg", 8 << 30):
+        for f in find_local(a.dirs, rx, 8 << 30):
             side = f + ".sha256"   # written by fetch-macos-tahoe.ps1 after the catalog size check
             want = open(side).read().split()[0] if os.path.exists(side) else None
-            if place(pl, f, f"macos/{os.path.basename(f)}", want, "local (Apple catalog, size-checked)"):
+            if place(dst, f, pre + os.path.basename(f), want, "local (Apple catalog, size-checked)"):
                 if os.path.exists(f + ".integrityDataV1"):
-                    place(pl, f + ".integrityDataV1", f"macos/{os.path.basename(f)}.integrityDataV1")
+                    place(dst, f + ".integrityDataV1", pre + os.path.basename(f) + ".integrityDataV1")
                 have = [os.path.basename(f)]; break
     if not have and not a.no_fetch:
-        have = macos_full_installer(pl)
+        have = macos_full_installer(dst, pre)
     if not have:
-        pl.missing.append(("macOS FULL installer (InstallAssistant.pkg)", "Apple software catalog", "~17 GB"))
+        PAYLOAD_PL.missing.append(("macOS FULL installer (InstallAssistant.pkg)", "Apple software catalog", "~17 GB"))
+
+
+def _macos_rest(pl, a):
     rel = "macos/OSX-KVM.tar.gz"
     if not pl.have(rel):
         hits = find_local(a.dirs, r"OSX-KVM.*\.tar\.gz", 1 << 20)
@@ -397,7 +423,7 @@ def item_macos(pl, a):
             macos_recovery(pl, rel)
 
 
-def macos_full_installer(pl):
+def macos_full_installer(pl, pre="macos/"):
     """Newest InstallAssistant.pkg of MACOS_MAJOR (or MACOS_BUILD) from Apple's catalog: resumable, size-checked."""
     import plistlib
     say("INFO macOS full installer: reading Apple's software catalog")
@@ -429,7 +455,7 @@ def macos_full_installer(pl):
     if not pick:
         say(f"WARN no macOS {MACOS_BUILD or MACOS_MAJOR} full installer in Apple's catalog"); return []
     v, b, ia = pick
-    name = f"InstallAssistant-{v}-{b}.pkg"; rel = f"macos/{name}"
+    name = f"InstallAssistant-{v}-{b}.pkg"; rel = f"{pre}{name}"
     say(f"INFO macOS {v} ({b}): {human(ia['Size'])} from Apple")
     sha = fetch(ia["URL"], pl.p(rel), label=f"macOS {v} full installer", size=int(ia["Size"]), headers=APPLE_UA)
     pl.record(rel, sha, ia["URL"], "Apple catalog, size-checked")
@@ -772,10 +798,13 @@ def main():
     ap.add_argument("--rom", default="", help="your dkong.zip (Stage 0 passes the one it already checked)")
     ap.add_argument("--no-fetch", action="store_true", help="never touch the network")
     ap.add_argument("--ai", action="store_true", help="include the optional AI stack (Ollama, models)")
+    ap.add_argument("--macinst", default="", help="the stick's DBXMACINST partition: the macOS full installer goes there")
     ap.add_argument("--only", default="", help="comma list of items (ubuntu,windows,virtio,macos,mame,claude,apt,ai)")
     a = ap.parse_args()
-    pl = Payload(a.root)
+    global PAYLOAD_PL
+    pl = PAYLOAD_PL = Payload(a.root)
     os.makedirs(pl.root, exist_ok=True)
+    a.mi = Payload(a.macinst) if a.macinst else None
     if a.cmd == "verify":
         sys.exit(cmd_verify(pl))
     if a.cmd == "status":
@@ -792,6 +821,8 @@ def main():
             pl.missing.append((name, "see log", "?"))
     if a.cmd != "status":
         pl.write()
+        if a.mi and ("macos" in only):
+            a.mi.write()
     for what, src, size in pl.missing:
         say(f"MISSING {what} | {src} | {size}")
     sys.exit(2 if pl.missing else 0)

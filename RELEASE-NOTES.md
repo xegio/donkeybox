@@ -31,6 +31,15 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   that's where the Claude installers live now. Windows: at each logon until it works, MAME (official build from
   GitHub) goes to %LOCALAPPDATA%\DonkeyBox\MAME and a "Donkey Kong" shortcut onto the desktop. macOS: double-click
   `install-donkey-kong-macos.command` (Homebrew MAME, "Donkey Kong" app in Applications and on the Desktop).
+- macOS installs straight from the stick: new sticks get a third partition, DBXMACINST (exFAT, 24 GB,
+  `-MacInstSizeGB`), holding the full installer and install.sh. The Mac VM reads it read-only from the stick, so the
+  17 GB copy inside Ubuntu is gone, and nothing else on the stick (msdm.bin, the answer file) is visible to the Mac.
+  It's checked against its own SHA256SUMS before anything is wiped. The stick stays in until macOS is installed
+  (DonkeyBox waits for it). Typed line in Recovery unchanged: `bash /Volumes/DBXMACINST/install.sh`. Older sticks
+  keep the copy path. `-Refresh` moves an installer already in the payload over.
+- Practice VM: AC97 sound instead of HDA. VirtualBox's HDA chip damaged big copies inside the VM (21 of 25 18 GB
+  copies), which is what broke the macOS installer; see [docs/known-issues.md](docs/known-issues.md) and
+  [VirtualBox issue #1057](https://github.com/VirtualBox/virtualbox/issues/1057).
 - Claude on every OS (`ENABLE_CLAUDE=yes`, `CLAUDE_DESKTOP=yes`). Ubuntu: new phase "claude" installs Claude Code
   and the Claude desktop app (beta) from Anthropic's apt repos (signing key checked against its fingerprint; Cowork's
   QEMU/virtiofsd/kvm/vhost_vsock bits too), then checks `claude --version` in a brand-new login shell. Windows VM:
