@@ -1162,7 +1162,8 @@ p_launcher() {
   local mirrors=("deb http://archive.ubuntu.com/ubuntu noble main restricted universe"
                  "deb http://archive.ubuntu.com/ubuntu noble-updates main restricted universe"
                  "deb http://security.ubuntu.com/ubuntu noble-security main restricted universe")
-  [[ $OFFLINE == yes ]] && mirrors=("deb [trusted=yes] file:$(pl apt) ./")   # the stick's repo (checked in payload_check)
+  # The stick's repo (checked in payload_check). copy:, not file: mmdebstrap's chroot can't see the stick's path (run 24).
+  [[ $OFFLINE == yes ]] && mirrors=("deb [trusted=yes] copy:$(pl apt) ./")
   run_metered "Launcher OS (stripped-down Ubuntu)" $((2600 * 1024**2)) "du -sbx $r | cut -f1" -- \
     mmdebstrap --variant=apt --components=main,restricted,universe --include="$pkgs" \
       --customize-hook='chroot "$1" systemctl enable systemd-networkd systemd-resolved' \
