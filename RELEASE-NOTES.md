@@ -24,6 +24,13 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   saved Wi-Fi networks are copied (as iwd files) onto each VM's encrypted volume, again whenever they change
   (donkeybox-wifi-sync.path); the launcher joins them with iwd after it unlocks that volume. Nothing about Wi-Fi
   is stored on the launcher's own unencrypted partition. WPA-Enterprise networks are left out.
+- Donkey Kong in one click on the installed Ubuntu: a desktop icon, a dock pin and an app-grid entry run
+  `donkey-kong` (MAME, your ROM in /opt/donkeybox/roms, game only). Added at the end of the install, and on the next run of a finished one.
+- Donkey Kong in the VMs too, via a read-only "DonkeyBox Extras" disc (DBXEXTRAS: your ROM + the Donkey Kong and
+  Claude installers) that each VM gets on its encrypted state volume. The VMs never saw the exchange partition, so
+  that's where the Claude installers live now. Windows: at each logon until it works, MAME (official build from
+  GitHub) goes to %LOCALAPPDATA%\DonkeyBox\MAME and a "Donkey Kong" shortcut onto the desktop. macOS: double-click
+  `install-donkey-kong-macos.command` (Homebrew MAME, "Donkey Kong" app in Applications and on the Desktop).
 - Claude on every OS (`ENABLE_CLAUDE=yes`, `CLAUDE_DESKTOP=yes`). Ubuntu: new phase "claude" installs Claude Code
   and the Claude desktop app (beta) from Anthropic's apt repos (signing key checked against its fingerprint; Cowork's
   QEMU/virtiofsd/kvm/vhost_vsock bits too), then checks `claude --version` in a brand-new login shell. Windows VM:
@@ -31,7 +38,7 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   until it has worked it runs Anthropic's `install.ps1`, adds `%USERPROFILE%\.local\bin` to the user PATH (the
   step that had to be done by hand on the real laptop), installs the desktop app (winget `Anthropic.Claude`, else
   the official download) and checks `claude --version` with the PATH a new shell gets. macOS VM: Setup Assistant
-  needs a person, so `EXCHANGE/DonkeyBox/install-claude-macos.command` does the same with a double-click
+  needs a person, so `install-claude-macos.command` on the DonkeyBox Extras disc does the same with a double-click
   (install.sh, `~/.zprofile`, Claude.app into /Applications, check). Finished installs get the phase on the next run.
 
 ## 0.4.0-alpha (2026-12-10) – All-in-one window

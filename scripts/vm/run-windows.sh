@@ -63,6 +63,8 @@ elif [[ ${1:-} == --install ]]; then
          -drive "file=$3,media=cdrom,if=none,id=cd1,readonly=on" -device ide-cd,drive=cd1,bus=ide.1)
 else
   args+=(-nic user,model=virtio-net-pci)
+  # DonkeyBox Extras disc (ROM + Donkey Kong/Claude installers), read-only.
+  [[ -f $STATE/extras.iso ]] && args+=(-drive "file=$STATE/extras.iso,media=cdrom,if=none,id=cdx,readonly=on" -device ide-cd,drive=cdx,bus=ide.2)
 fi
 # Crash counter: hv_crash makes Windows report each real crash (blue screen) to QEMU with its stop code;
 # planned restarts during setup report nothing, so they don't count. 3 crashes in one run = boot loop: stop.
