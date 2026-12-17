@@ -866,16 +866,18 @@ p_mac_prep() {
     local img=$s/dbxmacinst.img m=/mnt/donkeybox-macinst
     rm -f "$img"; fallocate -l $(( $(stat -c %s "$pkg") + 1024**3 )) "$img"   # reserved up front: no room fails here, not later in the copy
     mkfs.exfat -L DBXMACINST "$img" >>"$LOG_FILE"; mkdir -p "$m"; mount -o loop "$img" "$m"
-    run_metered "macOS full installer onto its install disk" "$(stat -c %s "$pkg")" "du -sb '$m' | cut -f1" -- cp "$pkg" "$m/InstallAssistant.pkg"
-    # Read the copy back. Run 24's copy had 8 bytes changed (same size), and macOS only said "the installer is
-    # damaged" at 85% of its install, almost 2 hours in. Catch that here and copy again once.
-    sync; echo 3 >/proc/sys/vm/drop_caches
-    if ! cmp -s "$pkg" "$m/InstallAssistant.pkg"; then
-      warn "The installer copy doesn't match the stick: copying it again"
-      run_metered "macOS full installer onto its install disk (again)" "$(stat -c %s "$pkg")" "du -sb '$m' | cut -f1" -- cp "$pkg" "$m/InstallAssistant.pkg"
+    # Copy, then read the copy back. Run 24's copy had 8 bytes changed (same size), and macOS only said "the
+    # installer is damaged" at 85% of its install, almost 2 hours in. On the test PC about half the 18 GB copies
+    # came out damaged at random (a few bytes, 32 bytes into a 4 KB page), so try up to 3 times.
+    local try good=no
+    for try in 1 2 3; do
+      run_metered "macOS full installer onto its install disk$( ((try > 1)) && echo " (try $try)")" "$(stat -c %s "$pkg")" \
+        "du -sb '$m' | cut -f1" -- cp "$pkg" "$m/InstallAssistant.pkg"
       sync; echo 3 >/proc/sys/vm/drop_caches
-      cmp -s "$pkg" "$m/InstallAssistant.pkg" || die "The macOS installer copy came out different twice: this PC's memory or disk may be faulty"
-    fi
+      if cmp -s "$pkg" "$m/InstallAssistant.pkg"; then good=yes; break; fi
+      warn "The installer copy doesn't match the stick (try $try of 3)"
+    done
+    [[ $good == yes ]] || die "The macOS installer copy came out different 3 times: this PC's memory or disk may be faulty"
     ok "macOS installer copy checked against the stick (identical)"
     cat >"$m/install.sh" <<'MAC'
 #!/bin/bash
