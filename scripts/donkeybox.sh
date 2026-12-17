@@ -919,8 +919,7 @@ p_mac_install() {
     info "  3. Menu Utilities → Terminal, type:  bash /Volumes/DBXMACINST/install.sh   and press Return."
     info "  4. It restarts several times: pick macOS Installer, then Macintosh HD in OpenCore each time."
     info "  5. Setup Assistant: create your account. At the macOS desktop, shut macOS down."
-    run_metered "macOS install (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- \
-      "$REPO/scripts/vm/run-macos.sh" --install
+    mac_install_checked
     return 0
   fi
   info "macOS installs by hand in the window that opens:"
@@ -929,8 +928,20 @@ p_mac_install() {
   info "  2. Disk Utility → the big QEMU HARDDISK → Erase as APFS → quit Disk Utility."
   info "  3. Reinstall macOS onto it. It reboots several times: pick the disk in OpenCore each time."
   info "  4. When you reach the macOS desktop, shut macOS down."
+  mac_install_checked
+}
+
+# Run the install VM, then make sure macOS really went onto the disk. In run 24 the VM was shut down after the
+# installer failed ("installer is damaged") and the step still counted as done. A finished macOS install
+# writes well over 10 GiB to its disk; less than that means it didn't install.
+mac_install_checked() {
+  local before after
+  before=$(dev_written /dev/vg_mac/disk)
   run_metered "macOS install (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- \
     "$REPO/scripts/vm/run-macos.sh" --install
+  after=$(dev_written /dev/vg_mac/disk)
+  (( after - before >= 10 * 1024**3 )) || \
+    die "macOS doesn't look installed: the VM wrote only $(human $((after - before))) to its disk. Run DonkeyBox again to retry the macOS install."
 }
 
 # ------------------------------ AI workbench ------------------------------
