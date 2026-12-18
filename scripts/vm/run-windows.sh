@@ -79,6 +79,7 @@ else
   say "Windows VM: NO KVM (/dev/kvm missing): no hardware speed-up, Windows will not install in reasonable time."
 fi
 QMP=$STATE/qmp.sock; rm -f "$QMP"; args+=(-qmp "unix:$QMP,server=on,wait=off")
+[[ -n $FULL ]] && args+=(-qmp "tcp:127.0.0.1:4444,server=on,wait=off")   # launcher: the power button (donkeybox-launch)
 qemu-system-x86_64 "${args[@]}" & QPID=$!
 trap 'kill "$QPID" 2>/dev/null || true' EXIT INT TERM
 seen=0; tick=0

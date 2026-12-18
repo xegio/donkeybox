@@ -1253,6 +1253,9 @@ FSTAB
   echo donkeybox-launcher >"$r/etc/hostname"; : >"$r/etc/machine-id"
   mkdir -p "$r/etc/systemd/journald.conf.d" "$r/etc/systemd/network" "$r/var/lib/donkeybox/win" "$r/var/lib/donkeybox/mac" "$r/etc/donkeybox"
   printf '[Journal]\nStorage=volatile\n' >"$r/etc/systemd/journald.conf.d/volatile.conf"
+  # Power button: a short press goes to the running VM (donkeybox-launch); a long press still powers off.
+  mkdir -p "$r/etc/systemd/logind.conf.d"
+  printf '[Login]\nHandlePowerKey=ignore\nHandlePowerKeyLongPress=poweroff\n' >"$r/etc/systemd/logind.conf.d/donkeybox.conf"
   printf '[Match]\nType=ether\n\n[Network]\nDHCP=yes\n' >"$r/etc/systemd/network/20-wired.network"
   printf '[Match]\nType=wlan\n\n[Network]\nDHCP=yes\nIgnoreCarrierLoss=3s\n' >"$r/etc/systemd/network/25-wireless.network"
   mkdir -p "$r/etc/iwd" "$r/var/lib/iwd"

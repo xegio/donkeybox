@@ -26,10 +26,32 @@ if compgen -G "/var/lib/donkeybox/$v/wifi/*" >/dev/null; then
   cp /var/lib/donkeybox/$v/wifi/* /var/lib/iwd/ 2>/dev/null && chmod 600 /var/lib/iwd/* && systemctl start iwd
 fi
 fake=(); [[ -f /etc/donkeybox/launcher.conf ]] && grep -q '^FAKE=1' /etc/donkeybox/launcher.conf && fake=(--fake)
+# Power button: a clean Windows/macOS shutdown, not a pulled plug. logind ignores a short press here (p_launcher's
+# logind.conf.d; a long press still powers off). Each press goes to the VM as its own ACPI power button, through the
+# QMP port run-*.sh opens on 127.0.0.1 in --fullscreen mode. The VM then shuts down, and this script powers off.
+qmp_port=4444; [[ $vm == macos ]] && qmp_port=4445
+LLOG=/var/lib/donkeybox/$v/launcher.log   # on the VM's own encrypted volume (the launcher's disk is read-only)
+lsay() { echo "$(date '+%F %T') $*" >>"$LLOG" 2>/dev/null || true; }
+qmp_powerdown() {
+  local r=""
+  { exec 5<>"/dev/tcp/127.0.0.1/$qmp_port" && read -r -t 5 _ <&5 && echo '{"execute":"qmp_capabilities"}' >&5 &&
+    read -r -t 5 _ <&5 && echo '{"execute":"system_powerdown"}' >&5 && read -r -t 5 r <&5; exec 5>&-; } 2>/dev/null
+  lsay "power button -> ${vm^} asked to shut down (QMP: ${r:-no answer})"
+}
+for e in /sys/class/input/event*; do
+  [[ $(cat "$e/device/name" 2>/dev/null) == "Power Button" ]] || continue
+  ( d=/dev/input/${e##*/}
+    # One struct input_event per read (24 bytes on x86_64): 8 words of time, then type, code, value. KEY_POWER = 116.
+    while ev=$(dd if="$d" bs=24 count=1 status=none | od -An -tu2 -v) && [[ -n $ev ]]; do
+      set -- $ev; [[ ${9:-} == 1 && ${10:-} == 116 && ${11:-} == 1 ]] && qmp_powerdown
+    done ) &
+done
 # cage: a bare Wayland compositor that shows exactly one app full screen. Nothing else runs.
 # Inside another VM (practice runs) there's no 3D: draw in software. Real hardware keeps the GPU.
 v_hw=$(systemd-detect-virt -v 2>/dev/null || true)
 [[ $v_hw =~ ^(none|)$ ]] || export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
+lsay "${vm^} VM starting"
 cage -s -- "/opt/donkeybox/scripts/vm/run-$vm.sh" --fullscreen "${fake[@]}" || fail "the ${vm^} VM stopped with an error."
+lsay "${vm^} VM shut down: powering off"
 umount "/var/lib/donkeybox/$v"; vgchange -q -an "vg_$v" >/dev/null; cryptsetup close "donkeybox-$v"
 off

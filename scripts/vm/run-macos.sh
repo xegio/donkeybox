@@ -70,4 +70,5 @@ fi
 if [[ ${1:-} != --install && ${FAKE:-0} != 1 && ${1:-} != --fake && -f $STATE/extras.iso ]]; then
   args+=(-drive "id=Extras,if=none,file=$STATE/extras.iso,media=cdrom,readonly=on" -device ide-cd,bus=sata.5,drive=Extras)
 fi
+[[ -n $FULL ]] && args+=(-qmp "tcp:127.0.0.1:4445,server=on,wait=off")   # launcher: the power button (donkeybox-launch)
 exec qemu-system-x86_64 "${args[@]}"
