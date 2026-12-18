@@ -719,7 +719,7 @@ VM_DIR=/var/lib/donkeybox
 KEYS=/etc/donkeybox/keys
 
 p_deps_host() {
-  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode
+  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode xorriso   # xorriso: the Extras disc (extras_iso)
 }
 
 make_volume() { # make_volume win|mac STATE_GIB
@@ -1019,7 +1019,11 @@ dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast:
 
 extras_iso() { # "DonkeyBox Extras" disc for the VMs: your ROM + the Donkey Kong and Claude installers.
   # A read-only CD on each VM's encrypted state volume (the launcher sees it too); never shared writable.
-  local tree v; tree=$(mktemp -d)
+  local tree v
+  # Installs from before xorriso was in "VM packages": add it now (payload or network), or say why there's no disc.
+  command -v xorriso >/dev/null || apt-get install -y -q xorriso >>"$LOG_FILE" 2>&1 ||
+    { warn "No DonkeyBox Extras disc for the VMs: xorriso isn't installed and couldn't be (see $LOG_FILE)"; return 0; }
+  tree=$(mktemp -d)
   [[ -f $REPO/roms/dkong.zip ]] && install -D -m 644 "$REPO/roms/dkong.zip" "$tree/roms/dkong.zip"
   cp "$REPO"/scripts/vm-extras/install-donkey-kong{.ps1,-macos.command} "$tree/"
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && cp "$REPO"/scripts/vm-extras/install-claude{.ps1,-macos.command} "$tree/"
@@ -1028,7 +1032,8 @@ extras_iso() { # "DonkeyBox Extras" disc for the VMs: your ROM + the Donkey Kong
   for v in win mac; do
     mountpoint -q "/var/lib/donkeybox/$v" || [[ -f /var/lib/donkeybox/$v/vm.conf ]] || continue
     xorriso -as mkisofs -quiet -R -J -joliet-long -V DBXEXTRAS -o "/var/lib/donkeybox/$v/extras.iso" "$tree" >>"$LOG_FILE" 2>&1 \
-      && ok "DonkeyBox Extras disc for the $v VM (Donkey Kong$([[ ${ENABLE_CLAUDE:-yes} == yes ]] && echo ', Claude'))"
+      && ok "DonkeyBox Extras disc for the $v VM (Donkey Kong$([[ ${ENABLE_CLAUDE:-yes} == yes ]] && echo ', Claude'))" \
+      || warn "Couldn't make the DonkeyBox Extras disc for the $v VM (see $LOG_FILE)"
   done
   rm -rf "$tree"
 }
