@@ -759,7 +759,7 @@ dmi() { dmidecode -s "$1" 2>/dev/null | head -1 | tr -d ',' ; }
 fake_guest() {
   local d=$VM_DIR/fake
   [[ -f $d/initrd.gz ]] && return 0
-  command -v busybox >/dev/null && file -L "$(command -v busybox)" | grep -q static ||
+  command -v busybox >/dev/null && grep -q static <<<"$(file -L "$(command -v busybox)")" ||
     run_apt "busybox (stand-in guests)" install -y busybox-static
   rm -rf "$d/root"; mkdir -p "$d/root"/{bin,dev,proc,sys}
   cp "$(command -v busybox)" "$d/root/bin/busybox"
@@ -963,7 +963,7 @@ CLAUDE_FPR=31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE   # Anthropic's apt signing 
 claude_key() { # URL FILE: fetch a signing key, refuse it unless the fingerprint matches
   local tmp; tmp=$(mktemp)
   curl -fsSL "$1" -o "$tmp" || { rm -f "$tmp"; return 1; }
-  if ! gpg --show-keys --with-colons "$tmp" 2>/dev/null | grep -q "^fpr:::::::::$CLAUDE_FPR:"; then
+  if ! grep -q "^fpr:::::::::$CLAUDE_FPR:" <<<"$(gpg --show-keys --with-colons "$tmp" 2>/dev/null)"; then
     rm -f "$tmp"; warn "Signing key from $1 has the wrong fingerprint: not trusting it"; return 1
   fi
   install -D -m 644 "$tmp" "$2"; rm -f "$tmp"
@@ -1046,7 +1046,7 @@ claude_check() { # the check step: a brand-new login shell of the desktop user m
     die "claude --version failed in a fresh login shell for $LIVE_USER (see $LOG_FILE)"
   fi
   if [[ ${CLAUDE_DESKTOP:-yes} == yes ]]; then
-    if dpkg-query -W -f='${Status} ${Version}\n' claude-desktop 2>/dev/null | grep -q '^install ok installed'; then
+    if grep -q '^install ok installed' <<<"$(dpkg-query -W -f='${Status} ${Version}\n' claude-desktop 2>/dev/null)"; then
       ok "Claude desktop app installed: $(dpkg-query -W -f='${Version}' claude-desktop) (Applications > Claude; sign in on first start)"
     else warn "Claude desktop app is not installed (Linux build is a beta)"; fi
   fi
@@ -1118,7 +1118,7 @@ p_ai() {
     else
       warn "No FastFlowLM build for Ubuntu 24.04 found: Lemonade runs on the GPU only for now."
     fi
-    if ! systemctl list-unit-files | grep -q '^lemonade'; then
+    if ! grep -q '^lemonade' <<<"$(systemctl list-unit-files)"; then
       cat >/etc/systemd/system/lemonade.service <<'UNIT'
 [Unit]
 Description=Lemonade LLM server (DonkeyBox)
