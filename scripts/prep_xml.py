@@ -66,6 +66,12 @@ SDR = r'reg.exe add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Reliability" /v
 if "ShutdownReasonOn" not in s:
     s = add_specialize(s, SDR)
     print("Shutdown reason prompt turned off")
+# QEMU's clock runs in UTC (as Ubuntu keeps it), but Windows reads the clock as local time: the lock screen showed
+# 7:08 at 00:08 Mountain time (practice VM, 2026-12-18). Tell Windows the clock is UTC.
+RTU = r'reg.exe add "HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation" /v RealTimeIsUniversal /t REG_DWORD /d 1 /f'
+if "RealTimeIsUniversal" not in s:
+    s = add_specialize(s, RTU)
+    print("Windows reads the VM's clock as UTC (right time from the first boot)")
 # Logon helpers (Donkey Kong from the Extras disc, Claude): they need the signed-in user, so they start at logon.
 LOGON = (r'cmd.exe /c for %d in (C D E F G H I J) do if exist "%d:\donkeybox\DonkeyBox-Logon.cmd" '
          r'(mkdir C:\ProgramData\DonkeyBox &amp; copy /y "%d:\donkeybox\*.*" C:\ProgramData\DonkeyBox\ '
