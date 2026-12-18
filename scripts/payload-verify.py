@@ -47,14 +47,21 @@ for s in sources:
     if not os.path.exists(kr):
         fail(f"{s['id']}: no keyring {kr}")
         continue
-    if not os.path.exists(inrel):   # repo signs Release + detached Release.gpg instead of InRelease
-        inrel = os.path.join(up, "Release")
-        r = subprocess.run(["gpgv", "--keyring", kr, inrel + ".gpg", inrel], capture_output=True, text=True)
-    else:
-        r = subprocess.run(["gpgv", "--keyring", kr, inrel], capture_output=True, text=True)
-    if r.returncode:
-        fail(f"{s['id']}: InRelease signature does not verify")
+    # InRelease, or Release + detached Release.gpg: either is fine if its signature verifies (run 23: claude-desktop's
+    # InRelease had a BAD signature, its Release.gpg was good; apt itself would also fall back to that pair).
+    rel = os.path.join(up, "Release")
+    tries = []
+    if os.path.exists(inrel):
+        tries.append((inrel, ["gpgv", "--keyring", kr, inrel]))
+    if os.path.exists(rel) and os.path.exists(rel + ".gpg"):
+        tries.append((rel, ["gpgv", "--keyring", kr, rel + ".gpg", rel]))
+    good = next((f for f, cmd in tries if subprocess.run(cmd, capture_output=True, text=True).returncode == 0), None)
+    if not good:
+        fail(f"{s['id']}: no index signature verifies ({', '.join(os.path.basename(f) for f, _ in tries) or 'none cached'})")
         continue
+    if good == rel and os.path.exists(inrel):
+        print(f"OK {s['id']}: InRelease signature is bad, the detached Release.gpg verifies: using Release", flush=True)
+    inrel = good
     text = open(inrel, encoding="utf-8", errors="replace").read()
     sums, insha = {}, False
     for line in text.splitlines():

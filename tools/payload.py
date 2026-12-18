@@ -623,16 +623,25 @@ def load_sources(pl, a):
         up = f"apt/upstream/{sid}"
         os.makedirs(pl.p(up), exist_ok=True)
         if not a.no_fetch:
-            try:
-                files = {"InRelease": get_bytes(f"{base}/dists/{suite}/InRelease")}
-            except urllib.error.HTTPError as e:   # some repos (claude-desktop) only sign Release + Release.gpg
-                if e.code != 404:
-                    raise
-                files = {n: get_bytes(f"{base}/dists/{suite}/{n}") for n in ("Release", "Release.gpg")}
-            for n, b in files.items():
-                with open(pl.p(f"{up}/{n}"), "wb") as f:
-                    f.write(b)
-        idx = "InRelease" if pl.have(f"{up}/InRelease") else "Release"
+            # Both signed forms when the repo has them: payload-verify.py accepts whichever one verifies. Run 23
+            # (2026-12-18): claude-desktop's new InRelease had a BAD signature while its Release.gpg was good.
+            files = {}
+            for n in ("InRelease", "Release", "Release.gpg"):
+                try:
+                    files[n] = get_bytes(f"{base}/dists/{suite}/{n}")
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:
+                        raise
+            if "InRelease" not in files and not ("Release" in files and "Release.gpg" in files):
+                raise IOError(f"{sid}: no signed apt index (InRelease, or Release + Release.gpg)")
+            for n in ("InRelease", "Release", "Release.gpg"):
+                if n in files:
+                    with open(pl.p(f"{up}/{n}"), "wb") as f:
+                        f.write(files[n])
+                elif os.path.exists(pl.p(f"{up}/{n}")):
+                    os.remove(pl.p(f"{up}/{n}"))   # an older copy would no longer match the repo
+        # The detached pair first when it's there, else InRelease (both list the same index hashes).
+        idx = "Release" if pl.have(f"{up}/Release") and pl.have(f"{up}/Release.gpg") else "InRelease"
         if not pl.have(f"{up}/{idx}"):
             raise IOError(f"no apt index for {sid} (offline and none cached)")
         text = open(pl.p(f"{up}/{idx}"), encoding="utf-8", errors="replace").read()
