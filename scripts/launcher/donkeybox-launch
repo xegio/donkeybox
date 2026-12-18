@@ -2,6 +2,8 @@
 # DonkeyBox launcher: the only job of this stripped-down Ubuntu. Unlock the picked VM's volume (TPM first,
 # else its recovery passphrase), run that VM full screen, power off when it shuts down. No desktop, no login.
 set -uo pipefail
+off() { systemctl --no-block poweroff; sleep 30; poweroff -f; }   # -f: never hang on the way out
+fail() { echo; echo "DonkeyBox launcher: $*"; echo "Powering off in 60 seconds (Ctrl+Alt+Del reboots now)."; sleep 60; off; exit 1; }
 vm=$(grep -o 'donkeybox\.vm=[a-z]*' /proc/cmdline | cut -d= -f2)
 case $vm in
   windows) v=win ;;
@@ -9,8 +11,6 @@ case $vm in
   *) echo "No VM picked on the kernel command line (donkeybox.vm=windows|macos). Powering off."; sleep 10; off; exit 0 ;;
 esac
 dev=/dev/disk/by-partlabel/donkeybox-$v
-off() { systemctl --no-block poweroff; sleep 30; poweroff -f; }   # -f: never hang on the way out
-fail() { echo; echo "DonkeyBox launcher: $*"; echo "Powering off in 60 seconds (Ctrl+Alt+Del reboots now)."; sleep 60; off; exit 1; }
 clear; echo "DonkeyBox: starting ${vm^}..."
 for _ in $(seq 20); do [[ -e $dev ]] && break; sleep 0.5; done
 [[ -e $dev ]] || fail "no $dev on this disk."
