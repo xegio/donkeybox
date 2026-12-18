@@ -37,10 +37,10 @@
 #   -Kick                type the start command into the running VM (if DonkeyBox didn't start by itself)
 param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record,
       [string]$TargetImage = '', [int]$StickDisk = -1, [switch]$Offline, [ValidateSet('real','fake')][string]$Guests = 'real',
-      [switch]$NoMacOS, [string]$SerialLog = '', [switch]$Kick)
+      [switch]$NoMacOS, [string]$SerialLog = '', [switch]$Kick,
+      [string]$Name = 'donkeybox-test')   # -Name: a second practice VM next to a kept one (own folder and disk)
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'
-$Name  = 'donkeybox-test'
 $Dir   = Join-Path $env:LOCALAPPDATA 'DonkeyBox\test'
 $VBox  = Join-Path $env:ProgramFiles 'Oracle\VirtualBox\VBoxManage.exe'
 function Say($m, $c = 'Cyan') { Write-Host ("[{0}] {1}" -f (Get-Date -f HH:mm:ss), $m) -ForegroundColor $c }
@@ -363,7 +363,7 @@ VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Stan
 # The stick sits on SATA: VirtualBox's EFI boots from that reliably (the live session sees it as /dev/sda).
 VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 3 --hostiocache on
 # The SSD too (port 2), not VirtualBox's NVMe: with NVMe the practice VM corrupted 4 bytes of big files in memory now and then.
-VBM storageattach $Name --storagectl SATA --port 2 --device 0 --type hdd --medium $ssd --nonrotational on
+VBM storageattach $Name --storagectl SATA --port 2 --device 0 --type hdd --medium $ssd --nonrotational on --discard on   # TRIM inside the VM shrinks the disk file
 VBM storageattach $Name --storagectl SATA --port 0 --device 0 --type hdd --medium $rawVmdk
 if (-not (Test-Path $Cache)) { VBM createmedium disk --filename $Cache --size 65536 --format VDI --variant Standard | Out-Null }   # exactly 64 GiB: DonkeyBox formats it as DBXCACHE
 VBM storageattach $Name --storagectl SATA --port 1 --device 0 --type hdd --medium $Cache --nonrotational on
