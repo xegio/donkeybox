@@ -285,7 +285,9 @@ function Find-Python {
 }
 function Invoke-Payload([string[]]$PArgs) {   # payload.py with its PROGRESS lines turned into the girder meter
     $psi = New-Object Diagnostics.ProcessStartInfo $script:Py
-    $psi.Arguments = (@('-I', '-u', "`"$KitDir\tools\payload.py`"") + ($PArgs | ForEach-Object { "`"$_`"" })) -join ' '
+    # Quoted for Windows' argument rules: a trailing backslash ("E:\", a stick's root) must be doubled, or it escapes the
+    # closing quote and glues the next arguments onto this one (run 23: -From G:\ was silently ignored, all downloaded).
+    $psi.Arguments = (@('-I', '-u', "`"$KitDir\tools\payload.py`"") + ($PArgs | ForEach-Object { '"' + ($_ -replace '(\\+)$', '$1$1') + '"' })) -join ' '
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
     $p = [Diagnostics.Process]::Start($psi); $err = $p.StandardError.ReadToEndAsync()
     $lbl = ''; $ema = 0.0; $last = @{ t = Get-Date; b = 0 }
