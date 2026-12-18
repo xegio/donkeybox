@@ -607,7 +607,8 @@ ${PKG_YAML}
     - ln -sf /opt/donkeybox/scripts/donkeybox.sh /target/usr/local/sbin/donkeybox
     - cp /target/opt/donkeybox/scripts/donkeybox-autostart.desktop /target/etc/xdg/autostart/donkeybox.desktop
     - sed -i 's/^Prompt=.*/Prompt=never/' /target/etc/update-manager/release-upgrades
-${SOURCES_BACK}${TEST_LATE}    - bash /target/opt/donkeybox/scripts/late-install.sh /target $user
+${SOURCES_BACK}${TEST_LATE}    - sed -i -E '/^[^#]/ s/(\sluks)(\s|\$)/\1,discard\2/' /target/etc/crypttab && curtin in-target -- update-initramfs -u -k all
+    - bash /target/opt/donkeybox/scripts/late-install.sh /target $user
     - shred -u $ai/autoinstall.yaml /autoinstall.yaml || true
     - touch $STATE_DIR/ubuntu-installed
 EOF
