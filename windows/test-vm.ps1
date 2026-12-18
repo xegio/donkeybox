@@ -153,6 +153,9 @@ if ($Remove) {
     return
 }
 $free = (Get-PSDrive ($Dir.Substring(0,1))).Free
+# a rerun replaces this VM's own SSD disk: count the space it frees
+$oldSsd = Join-Path (Join-Path $Dir $Name) 'donkeybox-ssd.vdi'
+if (Test-Path $oldSsd) { $free += (Get-Item $oldSsd).Length }
 if ($free -lt 250GB) { throw ("Only {0:N0} GB free on {1}: the practice run needs about 150-250 GB. Free some space first." -f ($free/1GB), $Dir.Substring(0,2)) }
 
 # ---- 1. VirtualBox needs the CPU's virtualization to itself for nested VMs ----
