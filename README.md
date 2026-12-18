@@ -137,6 +137,8 @@ One command on the factory Windows, and the machine rebuilds itself into:
 - **macOS** as a VM (OSX-KVM).
 - Each VM on its own encrypted volume, plus a shared exFAT exchange partition.
 - A local AI workbench at `http://localhost:3000` (Open WebUI + Ollama + Lemonade) with models preloaded.
+- **Battery that lasts:** charging stops at 60% (best when it's mostly plugged in), with a window that explains why and a
+  one-click "Charge to 100% once" for trips. Change it any time in Apps > Battery charge limit.
 - **Donkey Kong in one click** after the install: desktop icon, dock and app grid on Ubuntu; a desktop shortcut in the
   Windows VM (set up by itself at logon) and a Donkey Kong app in the macOS VM (double-click `install-donkey-kong-macos.command` on the DonkeyBox Extras disc).
 - **Claude** everywhere: Claude Code (`claude` works in any new terminal) and the Claude desktop app on Ubuntu

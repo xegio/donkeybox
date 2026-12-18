@@ -1003,6 +1003,31 @@ p_claude() {
   claude_check
 }
 
+p_battery() { # last step: battery charge limit (default 60%), with a window that says why and lets you change it
+  local lim=${BATTERY_LIMIT:-60} b=$REPO/scripts/battery choice
+  install -m 755 "$b/donkeybox-battery" /usr/local/sbin/donkeybox-battery
+  install -m 755 "$b/donkeybox-battery-dialog" /usr/local/bin/donkeybox-battery-dialog
+  install -m 644 "$b/donkeybox-battery.service" /etc/systemd/system/donkeybox-battery.service
+  printf '[Desktop Entry]\nType=Application\nName=Battery charge limit\nComment=Stop charging at 60%% (or what you pick); charge to 100%% once for a trip\nExec=/usr/local/bin/donkeybox-battery-dialog\nIcon=battery-good-charging\nCategories=Settings;\nTerminal=false\n' \
+    >/usr/share/applications/donkeybox-battery.desktop
+  if [[ $lim == no || $lim == 0 ]]; then info "Battery charge limit: off (BATTERY_LIMIT=no)"; return 0; fi
+  if ! donkeybox-battery supported; then info "No battery charge limit on this machine (no battery, or the driver has none): skipped"; return 0; fi
+  systemctl enable donkeybox-battery.service >>"$LOG_FILE" 2>&1 || true
+  donkeybox-battery set "$lim" | tee -a "$LOG_FILE"
+  if tm; then ok "Battery stops charging at $lim% (test run: no window)"; return 0; fi
+  # A notification that stays until clicked, then the window with the limit preselected (it waits for you).
+  as_user notify-send -u critical -i battery-good-charging "Battery: charging stops at $lim%" \
+    "DonkeyBox set this to make your battery last longer. A window explains why and lets you change it." 2>/dev/null || true
+  _ui_state vmhands   # the DonkeyBox window steps aside so this one is on top
+  choice=$(as_user /usr/local/bin/donkeybox-battery-dialog --print 2>>"$LOG_FILE") || choice=$lim
+  _ui_state working
+  case $choice in
+    full) donkeybox-battery full | tee -a "$LOG_FILE" ;;
+    ''|"$lim") ok "Battery stops charging at $lim%" ;;
+    *) donkeybox-battery set "$choice" | tee -a "$LOG_FILE" ;;
+  esac
+}
+
 dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast: "that's all this is about")
   install -m 755 "$REPO/scripts/donkey-kong" /usr/local/bin/donkey-kong
   local d=/usr/share/applications/donkey-kong.desktop home; home=$(eval echo "~$LIVE_USER")
@@ -1447,6 +1472,7 @@ installed_main() {
     # Finished before Claude was part of DonkeyBox: add it now.
     if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; fi
     dk_shortcut; extras_iso
+    phase battery "Battery charge limit" p_battery
     # Finished before the boot menu existed: add it now.
     if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
       phase launcher  "Launcher OS"  p_launcher
@@ -1458,6 +1484,7 @@ installed_main() {
   if [[ ! -e $(bylabel donkeybox-staging) && -f /var/lib/donkeybox/state ]]; then   # stopped halfway through cleanup
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log
     phase cleanup "Delete staging, create exchange" p_cleanup
+    phase battery "Battery charge limit" p_battery
     banner "Done"; play "done"; exit 0
   fi
   mount_staging
@@ -1472,7 +1499,7 @@ installed_main() {
   [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Windows VM volume + config" "Install Windows (unattended)")
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
   [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu" "Boot picker")
-  FLOORS+=("Delete staging, create exchange")
+  FLOORS+=("Delete staging, create exchange" "Battery charge limit")
   phase deps_host    "VM packages"                p_deps_host
   p_donkey_kong   # mandatory here too: the VM installs are the long part
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && phase claude "Claude Code + desktop app" p_claude
@@ -1494,6 +1521,7 @@ installed_main() {
     phase bootpicker "Boot picker" p_bootpicker
   fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
+  phase battery      "Battery charge limit"           p_battery   # the very last step: its window waits for you
   banner "Done"; play "done"
   ok "DonkeyBox finished. Windows: /opt/donkeybox/scripts/vm/run-windows.sh  macOS: /opt/donkeybox/scripts/vm/run-macos.sh"
 }

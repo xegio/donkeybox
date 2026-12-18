@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# DonkeyBox battery charge limit (ThinkPad and other laptops whose kernel driver exposes
+# /sys/class/power_supply/BAT*/charge_control_end_threshold). Keeping a battery at 60% most of the time makes it last longer.
+#   donkeybox-battery status        what the battery is set to
+#   donkeybox-battery set N         stop charging at N% (50-100), kept across restarts (/etc/donkeybox/battery.conf)
+#   donkeybox-battery full          charge to 100% once (trip mode); the limit comes back at the next restart
+#   donkeybox-battery apply         at boot (donkeybox-battery.service): the saved limit
+#   donkeybox-battery supported     exit 0 if this machine has a settable charge limit
+set -euo pipefail
+CONF=/etc/donkeybox/battery.conf
+bats() { local b; for b in /sys/class/power_supply/BAT*; do [[ -w $b/charge_control_end_threshold || ( $EUID -ne 0 && -e $b/charge_control_end_threshold ) ]] && echo "$b"; done; }
+write_limit() { # N: end threshold N, start a little lower (ThinkPads need start < end; set in an order that's always valid)
+  local n=$1 b
+  for b in $(bats); do
+    echo 100 >"$b/charge_control_end_threshold" 2>/dev/null || true
+    [[ -e $b/charge_control_start_threshold ]] && echo $(( n >= 100 ? 0 : (n > 5 ? n - 5 : 0) )) >"$b/charge_control_start_threshold" 2>/dev/null || true
+    echo "$n" >"$b/charge_control_end_threshold"
+  done
+}
+saved() { local CHARGE_LIMIT=60; # shellcheck source=/dev/null
+  [[ -f $CONF ]] && . "$CONF"; echo "$CHARGE_LIMIT"; }
+case ${1:-status} in
+  supported) [[ -n $(bats) ]] ;;
+  status)
+    [[ -n $(bats) ]] || { echo "No battery charge limit on this machine."; exit 0; }
+    for b in $(bats); do echo "$(basename "$b"): stops charging at $(cat "$b/charge_control_end_threshold")% (now $(cat "$b/capacity" 2>/dev/null || echo ?)%)"; done
+    echo "Saved limit: $(saved)%" ;;
+  set)
+    n=${2:-}; [[ $n =~ ^[0-9]+$ ]] && (( n >= 50 && n <= 100 )) || { echo "Usage: donkeybox-battery set 50..100" >&2; exit 2; }
+    [[ -n $(bats) ]] || { echo "No battery charge limit on this machine." >&2; exit 1; }
+    install -d /etc/donkeybox; printf '# Battery stops charging at this percent (donkeybox-battery set N)\nCHARGE_LIMIT=%s\n' "$n" >"$CONF"
+    write_limit "$n"; echo "Battery stops charging at $n% (kept across restarts)." ;;
+  full)
+    [[ -n $(bats) ]] || { echo "No battery charge limit on this machine." >&2; exit 1; }
+    write_limit 100; echo "Charging to 100% this time. The $(saved)% limit comes back at the next restart." ;;
+  apply) [[ -n $(bats) ]] && write_limit "$(saved)" || true ;;
+  *) sed -n '2,9p' "$0"; exit 2 ;;
+esac

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# The battery charge limit window: a slider, current limit preselected, plus "Charge to 100% once".
+#   donkeybox-battery-dialog            from the app grid (asks for your password to change it)
+#   donkeybox-battery-dialog --print    DonkeyBox's last install step: prints the choice, DonkeyBox (root) applies it
+set -uo pipefail
+cur=$(/usr/local/sbin/donkeybox-battery status 2>/dev/null | sed -n 's/^Saved limit: \([0-9]*\)%.*/\1/p'); cur=${cur:-60}
+text="<b>Your battery now stops charging at ${cur}%.</b>
+
+This isn't to hold you back. Laptop batteries wear out fastest when they sit full
+(and warm) for hours, which is what happens when a laptop stays plugged in all day.
+Stopping at about 60% is the sweet spot if you're mostly on the charger: the battery
+can last years longer, and you still have plenty for a meeting or the couch.
+
+Mostly unplugged? Slide it up to 80% or 100%. You can change it any time:
+Apps > <b>Battery charge limit</b>.
+
+Going on a trip? <b>Charge to 100% once</b> fills it up this time only;
+the limit comes back at the next restart. (Terminal: <tt>sudo donkeybox-battery full</tt>)"
+out=$(zenity --scale --title="Battery charge limit" --text="$text" --min-value=50 --max-value=100 --step=5 \
+  --value="$cur" --ok-label="Keep this limit" --extra-button="Charge to 100% once" --width=520 2>/dev/null); rc=$?
+if [[ $out == "Charge to 100% once" ]]; then choice=full
+elif (( rc == 0 )) && [[ $out =~ ^[0-9]+$ ]]; then choice=$out
+else choice=$cur; fi
+if [[ ${1:-} == --print ]]; then echo "$choice"; exit 0; fi
+if [[ $choice == full ]]; then pkexec /usr/local/sbin/donkeybox-battery full
+elif [[ $choice != "$cur" ]]; then pkexec /usr/local/sbin/donkeybox-battery set "$choice"; fi

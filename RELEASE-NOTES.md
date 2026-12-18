@@ -31,6 +31,11 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   that's where the Claude installers live now. Windows: at each logon until it works, MAME (official build from
   GitHub) goes to %LOCALAPPDATA%\DonkeyBox\MAME and a "Donkey Kong" shortcut onto the desktop. macOS: double-click
   `install-donkey-kong-macos.command` (Homebrew MAME, "Donkey Kong" app in Applications and on the Desktop).
+- Battery charge limit, the install's very last step (`BATTERY_LIMIT=60`, `no` to skip): Ubuntu stops charging at
+  60%, kept across restarts (donkeybox-battery.service). A notification that stays until clicked, then a window with
+  60% preselected explains why in plain words (a battery sitting full all day on the charger wears out fastest) and
+  lets you pick another limit or **Charge to 100% once** for a trip. Later: Apps > Battery charge limit, or
+  `sudo donkeybox-battery set N` / `full` / `status`. Skipped where the kernel offers no limit (VMs, desktops).
 - macOS installs straight from the stick: new sticks get a third partition, DBXMACINST (exFAT, 24 GB,
   `-MacInstSizeGB`), holding the full installer and install.sh. The Mac VM reads it read-only from the stick, so the
   17 GB copy inside Ubuntu is gone, and nothing else on the stick (msdm.bin, the answer file) is visible to the Mac.

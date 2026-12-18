@@ -1,0 +1,11 @@
+[Unit]
+Description=DonkeyBox battery charge limit
+After=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/donkeybox-battery apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
