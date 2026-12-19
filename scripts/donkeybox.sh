@@ -487,7 +487,7 @@ p_winiso() {
   umount "$vio"; ok "VirtIO disk + network drivers added to \$WinPEDriver\$"
 
   # Started at each logon (All Users Startup): Donkey Kong from the Extras disc, Claude (see prep_xml.py).
-  mkdir -p "$tree/donkeybox"; cp "$REPO/scripts/vm-extras/DonkeyBox-Logon.cmd" "$tree/donkeybox/"
+  mkdir -p "$tree/donkeybox"; cp "$REPO"/scripts/vm-extras/DonkeyBox-{Logon,Setup}.cmd "$tree/donkeybox/"
   if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then
     cp "$REPO/scripts/vm-extras/install-claude.ps1" "$tree/donkeybox/"
     [[ ${CLAUDE_DESKTOP:-yes} == yes ]] || : >"$tree/donkeybox/claude-nodesktop"

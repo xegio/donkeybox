@@ -38,6 +38,8 @@ if "@@DONKEYBOX_PASSWORD_B64@@" in s:
 
 def add_specialize(s, path):
     """Append a RunSynchronousCommand to the specialize pass (creating the pass/component if needed)."""
+    if len(path.replace("&amp;", "&")) > 259:  # Windows setup fails in specialize on a longer Path
+        sys.exit(f"REFUSED: answer-file command over 259 characters: {path[:60]}...")
     m = re.search(r'<settings pass="specialize">.*?</settings>', s, flags=re.S)
     block = m.group(0) if m else None
     orders = [int(o) for o in re.findall(r"<Order>(\d+)</Order>", block or "")]
@@ -73,10 +75,11 @@ if "RealTimeIsUniversal" not in s:
     s = add_specialize(s, RTU)
     print("Windows reads the VM's clock as UTC (right time from the first boot)")
 # Logon helpers (Donkey Kong from the Extras disc, Claude): they need the signed-in user, so they start at logon.
-LOGON = (r'cmd.exe /c for %d in (C D E F G H I J) do if exist "%d:\donkeybox\DonkeyBox-Logon.cmd" '
-         r'(mkdir C:\ProgramData\DonkeyBox &amp; copy /y "%d:\donkeybox\*.*" C:\ProgramData\DonkeyBox\ '
-         r'&amp; copy /y "%d:\donkeybox\DonkeyBox-Logon.cmd" "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\")')
-if "DonkeyBox-Logon.cmd" not in s:
+# DonkeyBox-Setup.cmd on the install disc does the copying: the one-line version was 285 characters, over the
+# 259 a specialize command may have, and Windows setup stopped with "The computer restarted unexpectedly".
+LOGON = (r'cmd.exe /c for %d in (D E F G H I J) do if exist %d:\donkeybox\DonkeyBox-Setup.cmd '
+         r'call %d:\donkeybox\DonkeyBox-Setup.cmd')
+if "DonkeyBox-Setup.cmd" not in s:
     s = add_specialize(s, LOGON)
     print("Donkey Kong and Claude get installed at logon (each retries at the next logon until it works)")
 
