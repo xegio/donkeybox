@@ -16,7 +16,7 @@ Layout of ROOT (the DBXPAYLOAD partition):
   claude/   windows/claude.exe  windows/Claude-Setup.exe  macos/claude  macos/Claude.dmg  (Linux: apt/)
   apt/      flat apt repo (pool/*.deb, Packages, Packages.gz) + upstream/ (signed InRelease + indexes) + keys/
   roms/     dkong.zip
-  ai/       optional: ollama-linux-amd64.tgz, ollama-models/, open-webui.tar
+  ai/       optional: ollama-linux-amd64.tar.zst, ollama-models/, open-webui.tar
   private/  msdm.bin copy (NOT in SHA256SUMS, never touched by refresh)
   SHA256SUMS   payload.json
 
@@ -39,7 +39,8 @@ VIRTIO_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/s
 OSXKVM_TAR = "https://github.com/kholia/OSX-KVM/archive/refs/heads/master.tar.gz"
 CLAUDE_INSTALL_SH = "https://claude.ai/install.sh"
 CLAUDE_DESKTOP = {}   # Claude lives on the Ubuntu host only (desktop app: Anthropic's apt repo, see APT_SOURCES)
-OLLAMA_TGZ = "https://ollama.com/download/ollama-linux-amd64.tgz"
+# Ollama ships Linux builds as .tar.zst only (the .tgz asset is gone since late 2025: 404).
+OLLAMA_TAR = "https://ollama.com/download/ollama-linux-amd64.tar.zst"
 OLLAMA_REG = "https://registry.ollama.ai"
 # macOS: the FULL installer (InstallAssistant.pkg) from Apple's software update catalog, newest of this major
 # version unless DONKEYBOX_MACOS_BUILD names one; the recovery image comes from OSX-KVM's fetch-macOS-v2.py.
@@ -68,7 +69,7 @@ PKG_HOST = ("mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-to
             "git curl python3 openssh-server busybox-static mmdebstrap refind grub-efi-amd64-bin tpm2-tools jq 7zip "
             "dmg2img wimtools xorriso").split()
 PKG_CLAUDE = "claude-code claude-desktop virtiofsd".split()
-PKG_AI = "mesa-vulkan-drivers vulkan-tools docker.io".split()
+PKG_AI = "mesa-vulkan-drivers vulkan-tools docker.io zstd".split()
 PKG_LAUNCHER = ("linux-image-generic-hwe-24.04 linux-firmware initramfs-tools systemd-sysv systemd-resolved udev kmod "
                 "cryptsetup lvm2 qemu-system-x86 qemu-system-gui ovmf swtpm swtpm-tools cage dbus libpam-systemd "
                 "tpm2-tools fonts-dejavu-core iwd wireless-regdb apt").split()
@@ -546,13 +547,13 @@ def item_ai(pl, a):
     if not a.ai:
         return
     if a.no_fetch:
-        if not pl.have("ai/ollama-linux-amd64.tgz"):
+        if not pl.have("ai/ollama-linux-amd64.tar.zst"):
             pl.missing.append(("Ollama + models + Open WebUI (optional AI stack)", "ollama.com / ghcr.io", "~8 GB"))
         return
-    rel = "ai/ollama-linux-amd64.tgz"
-    size = int(http(OLLAMA_TGZ).headers.get("Content-Length") or 0)
+    rel = "ai/ollama-linux-amd64.tar.zst"
+    size = int(http(OLLAMA_TAR).headers.get("Content-Length") or 0)
     if not (pl.have(rel) and os.path.getsize(pl.p(rel)) == size):
-        pl.record(rel, fetch(OLLAMA_TGZ, pl.p(rel), size=size or None), OLLAMA_TGZ)
+        pl.record(rel, fetch(OLLAMA_TAR, pl.p(rel), size=size or None), OLLAMA_TAR)
     for model in AI_MODELS:  # ollama's own layout: manifests/... + blobs/sha256-...
         name, tag = (model.split(":") + ["latest"])[:2]
         mrel = f"ai/ollama-models/manifests/registry.ollama.ai/library/{name}/{tag}"

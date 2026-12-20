@@ -1085,13 +1085,16 @@ claude_check() { # the check step: a brand-new login shell of the desktop user m
 }
 
 p_ai_offline() {   # ready-to-go stick: Ollama + models from the payload; the rest needs the network later
-  local a; a=$(pl ai)
-  if [[ ! -f $a/ollama-linux-amd64.tgz ]]; then   # checked first: a payload without --ai has no Vulkan/Docker packages either
+  local a t; a=$(pl ai)
+  # Ollama's Linux build is a .tar.zst now; sticks made before that carry the old .tgz.
+  for t in "$a/ollama-linux-amd64.tar.zst" "$a/ollama-linux-amd64.tgz" ""; do [[ -f $t ]] && break; done
+  if [[ -z $t ]]; then   # checked first: a payload without --ai has no Vulkan/Docker packages either
     warn "No AI stack on the stick (payload built without --ai): Ollama and models come later, online (sudo donkeybox)."; return 0
   fi
-  run_apt "Vulkan + Docker packages (from the stick)" install -y mesa-vulkan-drivers vulkan-tools docker.io
-  run_metered "Ollama (from the stick)" "$(stat -c %s "$a/ollama-linux-amd64.tgz")" "du -sb /usr/local/lib/ollama 2>/dev/null | cut -f1" -- \
-    tar -C /usr/local -xzf "$a/ollama-linux-amd64.tgz"
+  local pk=(mesa-vulkan-drivers vulkan-tools docker.io); [[ $t == *.zst ]] && pk+=(zstd)
+  run_apt "Vulkan + Docker packages (from the stick)" install -y "${pk[@]}"
+  run_metered "Ollama (from the stick)" "$(stat -c %s "$t")" "du -sb /usr/local/lib/ollama 2>/dev/null | cut -f1" -- \
+    tar -C /usr/local -xaf "$t"
   id ollama >/dev/null 2>&1 || useradd -r -s /bin/false -U -m -d /usr/share/ollama ollama
   cat >/etc/systemd/system/ollama.service <<'UNIT'
 [Unit]
@@ -1106,6 +1109,10 @@ Environment=OLLAMA_HOST=127.0.0.1:11434
 [Install]
 WantedBy=multi-user.target
 UNIT
+  if [[ $GPU_VENDOR == amd || $GPU_VENDOR == intel ]]; then   # same as online: Vulkan on the Radeon/Intel iGPU
+    mkdir -p /etc/systemd/system/ollama.service.d
+    printf '[Service]\nEnvironment=OLLAMA_VULKAN=1\n' >/etc/systemd/system/ollama.service.d/donkeybox.conf
+  fi
   local mdir=/usr/share/ollama/.ollama/models
   if [[ -d $a/ollama-models ]]; then
     mkdir -p "$mdir"
@@ -1130,7 +1137,7 @@ p_ai() {
     echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT iommu=pt"' >/etc/default/grub.d/donkeybox.cfg
   fi
   update-grub >>"$LOG_FILE" 2>&1
-  run_apt "Vulkan + Docker packages" install -y mesa-vulkan-drivers vulkan-tools docker.io curl jq
+  run_apt "Vulkan + Docker packages" install -y mesa-vulkan-drivers vulkan-tools docker.io curl jq zstd   # zstd: Ollama's installer needs it
   if [[ $GPU_VENDOR == nvidia ]]; then   # proprietary driver for CUDA; Ollama finds it by itself
     run_apt "NVIDIA driver tools" install -y ubuntu-drivers-common
     run_metered "NVIDIA driver" 0 "du -sb /usr/lib/x86_64-linux-gnu 2>/dev/null | cut -f1" -- ubuntu-drivers install
