@@ -122,7 +122,9 @@ def fetch(url, dest, label=None, size=None, sha256=None, headers=None, quiet=Fal
             with http(url, headers=h, timeout=120) as r:
                 if have and r.status != 206:
                     have = 0
-                total = size or (have + int(r.headers.get("Content-Length") or 0))
+                cl = int(r.headers.get("Content-Length") or 0)
+                total = size or (have + cl)
+                expect = size or (have + cl if cl else 0)   # urllib's read(n) just stops if the server hangs up early
                 last = 0
                 with open(part, "ab" if have else "wb") as f:
                     while True:
@@ -132,8 +134,8 @@ def fetch(url, dest, label=None, size=None, sha256=None, headers=None, quiet=Fal
                         f.write(b); have += len(b)
                         if not quiet and time.time() - last > 1:
                             progress(label, have, total); last = time.time()
-            if size and have != size:
-                raise IOError(f"short read {have}/{size}")
+            if expect and have != expect:
+                raise IOError(f"short read {have}/{expect}")
             break
         except Exception as e:  # noqa: BLE001 - retry anything network-ish
             if attempt == 8:

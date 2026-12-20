@@ -121,6 +121,8 @@ function Get-Download($Url, $Out) {
             while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) { $fs.Write($buf, 0, $n); $done += $n; Show-Meter $label $done $total ([ref]$ema) ([ref]$last) }
             Show-Meter $label $done $total ([ref]$ema) ([ref]$last) -Force; Write-Host ''
         } finally { $fs.Dispose(); $in.Dispose() }
+        # A dropped connection ends the stream like a finished file: a cut-off MAME installer then waits behind a hidden error box forever
+        if ($total -gt 0 -and $done -ne $total) { throw "Download of $label stopped early ($(Human $done) of $(Human $total)). Run DonkeyBox again: it picks up where it stopped." }
     } finally { $h.Dispose() }
 }
 # Chunked copy that feeds one overall meter across many files.
