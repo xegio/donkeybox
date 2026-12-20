@@ -193,9 +193,13 @@ launch_window() {
   [[ -S /run/user/$uid/bus ]] || return 1   # nobody logged in to a desktop
   # One window only: a second start (autostart after a reboot, a hand-started copy) must not open another
   # window and wipe the running one's ui folder (run 21 ended with five stacked windows).
-  if pgrep -f 'scripts/window/donkeybox-window\.py' >/dev/null || ! flock -n /run/donkeybox.lock true 2>/dev/null; then
+  local win='scripts/window/donkeybox-window\.py'
+  if ! flock -n /run/donkeybox.lock true 2>/dev/null || { pgrep -f "$win" >/dev/null && ! pgrep -O 30 -f "$win" >/dev/null; }; then
     ok "DonkeyBox is already running in its window. Nothing more to start here."; return 0
   fi
+  # A window with no DonkeyBox run behind it is left over from a run that stopped ("Close this window when you're
+  # done"): close it and open a fresh one, or "run DonkeyBox again" would do nothing (run 26).
+  if pgrep -f "$win" >/dev/null; then info "Closing the window of the run that stopped"; pkill -f "$win"; sleep 2; fi
   /usr/bin/python3 -c 'import gi; gi.require_version("Vte", "2.91"); gi.require_version("WebKit2", "4.1")' 2>/dev/null ||
     need+=(python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 gir1.2-webkit2-4.1)
   /usr/bin/python3 -c 'import gi; gi.require_version("Keybinder", "3.0")' 2>/dev/null || need+=(gir1.2-keybinder-3.0)
