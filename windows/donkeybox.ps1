@@ -380,7 +380,7 @@ function Restore-Msdm($P1, $P2) {
 # ---- What is about to happen ----
 $what = if ($LiveOnly) { "rebuilds ONLY the live partition (DONKEYBOX) on disk $num; the payload partition is not touched" }
         elseif ($Refresh) { "refreshes the payload partition (DBXPAYLOAD) on disk $num; the live partition is not touched" }
-        else { "ERASES disk $num and makes the two partitions" }
+        else { "ERASES disk $num and makes the three partitions (live, macOS installer, payload)" }
 Write-Host "This $what ($($disk.FriendlyName), $(Human $disk.Size))." -ForegroundColor Red
 if (-not $Yes -and -not $Refresh) { if ((Ask 'Type ERASE to continue') -cne 'ERASE') { throw 'Stopped. Nothing changed.' } }
 $script:Py = Find-Python

@@ -5,7 +5,7 @@
 #   One-liner:   curl -fsSL https://raw.githubusercontent.com/xegio/donkeybox/main/install.sh | bash
 #   From a kit:  sudo ./scripts/make-stick.sh [options] [path/to/dkong.zip]
 #
-# Ready-to-go stick, two partitions:
+# Ready-to-go stick, three partitions:
 #   1  DONKEYBOX   FAT32 8 GB: Ubuntu live + kit + cloud-init seed (DonkeyBox starts by itself), no persistence
 #   2  DBXMACINST  exFAT, MACINST_GIB (24): the macOS FULL installer + install.sh; the Mac VM reads it straight from the
 #                  stick, read-only (no 17 GB copy, and nothing else of the stick is visible to the Mac)
