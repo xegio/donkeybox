@@ -1077,7 +1077,8 @@ extras_iso() { # "DonkeyBox Extras" disc for the VMs: your ROM + the Donkey Kong
   [[ -f $REPO/roms/dkong.zip ]] && install -D -m 644 "$REPO/roms/dkong.zip" "$tree/roms/dkong.zip"
   cp "$REPO"/scripts/vm-extras/install-donkey-kong{.ps1,-macos.command} "$tree/"
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && cp "$REPO"/scripts/vm-extras/install-claude{.ps1,-macos.command} "$tree/"
-  printf 'DonkeyBox Extras\r\nWindows: runs by itself at logon.\r\nmacOS: double-click install-donkey-kong-macos.command and install-claude-macos.command.\r\n' >"$tree/DBXEXTRAS.txt"
+  printf 'DonkeyBox Extras\r\nWindows: runs by itself at logon.\r\nmacOS: double-click install-donkey-kong-macos.command%s.\r\n' \
+    "$([[ ${ENABLE_CLAUDE:-yes} == yes ]] && echo ' and install-claude-macos.command')" >"$tree/DBXEXTRAS.txt"
   chmod 755 "$tree"/*.command
   for v in win mac; do
     mountpoint -q "/var/lib/donkeybox/$v" || [[ -f /var/lib/donkeybox/$v/vm.conf ]] || continue
@@ -1266,7 +1267,8 @@ p_cleanup() {
     mkfs.exfat -L EXCHANGE "$(bylabel donkeybox-exchange)" >>"$LOG_FILE"
   fi
   mkdir -p /srv/exchange
-  grep -q donkeybox-exchange /etc/fstab || echo "PARTLABEL=donkeybox-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=1000,gid=1000,nofail 0 0" >>/etc/fstab
+  # exFAT has no owners: the mount gives every file to the desktop user (not always uid 1000)
+  grep -q donkeybox-exchange /etc/fstab || echo "PARTLABEL=donkeybox-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=$(id -u "$LIVE_USER"),gid=$(id -g "$LIVE_USER"),nofail 0 0" >>/etc/fstab
   mountpoint -q /srv/exchange || mount /srv/exchange
   grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
   dk_shortcut; extras_iso
