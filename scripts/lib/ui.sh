@@ -266,8 +266,10 @@ HTML
   # 8>&-: the server outlives a failed run, and must not keep DonkeyBox's run lock (fd 8) held, or a rerun says "already running".
   ( cd "$DASH_DIR" && exec python3 -m http.server "$port" >/dev/null 2>&1 8>&- ) &
   DASH_PID=$!
-  local ip; ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-  info "Live dashboard for your phone: http://${ip:-<this-ip>}:$port/"
+  # The address on the route out (Wi-Fi or Ethernet), not hostname -I's first one, which can be Docker's or libvirt's bridge (172.17.0.1, 192.168.122.1) that a phone can't reach
+  local ip; ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i+1); exit }}')
+  if [[ -n $ip ]]; then info "Live dashboard for your phone: http://$ip:$port/"
+  else info "Live dashboard: http://localhost:$port/ (no network yet; once connected, open http://<this-computer's-address>:$port/ on your phone)"; fi
 }
 _dash_status_txt=""
 # Log lines as a person reads them: no color/cursor codes, and of a line redrawn with \r only its last state.

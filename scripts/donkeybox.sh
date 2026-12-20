@@ -1555,7 +1555,10 @@ installed_main() {
   phase cleanup      "Delete staging, create exchange" p_cleanup
   phase battery      "Battery charge limit"           p_battery   # the very last step: its window waits for you
   banner "Done"; play "done"
-  ok "DonkeyBox finished. Windows: /opt/donkeybox/scripts/vm/run-windows.sh  macOS: /opt/donkeybox/scripts/vm/run-macos.sh"
+  local vms=""   # only the VMs this install set up
+  [[ $ENABLE_WINDOWS == yes ]] && vms+="  Windows: /opt/donkeybox/scripts/vm/run-windows.sh"
+  [[ $ENABLE_MACOS == yes ]] && vms+="  macOS: /opt/donkeybox/scripts/vm/run-macos.sh"
+  ok "DonkeyBox finished.$vms"
 }
 
 [[ $EUID -eq 0 ]] || exec sudo -E bash "$SELF" "$@"
