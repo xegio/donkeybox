@@ -720,7 +720,7 @@ VM_DIR=/var/lib/donkeybox
 KEYS=/etc/donkeybox/keys
 
 p_deps_host() {
-  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode xorriso   # xorriso: the Extras disc (extras_iso)
+  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode xorriso curl   # xorriso: the Extras disc (extras_iso); curl: an offline install has none (autoinstall packages need the network)
 }
 
 make_volume() { # make_volume win|mac STATE_GIB
