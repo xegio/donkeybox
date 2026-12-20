@@ -155,7 +155,8 @@ pause_for_owner() { # pause_for_owner "what to do (one line per step, | separate
   local rp=""   # a background job's stdin is /dev/null unless given explicitly: hand it the terminal on fd 3
   if [[ -t 0 ]]; then exec 3<&0; ( read -r _ <&3 && touch /tmp/donkeybox-continue ) & rp=$!; fi
   until [[ -f /tmp/donkeybox-continue ]]; do sleep 2; done
-  [[ -n $rp ]] && kill "$rp" 2>/dev/null; [[ -n $sp ]] && kill "$sp" 2>/dev/null; rm -f /tmp/donkeybox-continue
+  # The reader that got the answer has already exited: its kill fails, which must not trip the ERR trap.
+  [[ -n $rp ]] && { kill "$rp" 2>/dev/null || true; }; [[ -n $sp ]] && { kill "$sp" 2>/dev/null || true; }; rm -f /tmp/donkeybox-continue
   _resumed; _logfile "RESUMED after: ${_steps[0]}"
   [[ -n ${DBX_SERIAL:-} ]] && printf 'DBX-RESUMED\n' >"$DBX_SERIAL" 2>/dev/null || true; return 0
 }

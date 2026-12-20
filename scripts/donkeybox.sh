@@ -932,6 +932,12 @@ p_mac_install() {
     info "  3. Menu Utilities → Terminal, type:  bash /Volumes/DBXMACINST/install.sh   and press Return."
     info "  4. It restarts several times: pick macOS Installer, then Macintosh HD in OpenCore each time."
     info "  5. Setup Assistant: create your account. At the macOS desktop, shut macOS down."
+    # A restart after the prep step (a crash, a power cut) can find the stick out again: ask for it, don't fail.
+    if grep -q '^MAC_INST_LABEL=.' "$VM_DIR/mac/vm.conf" 2>/dev/null; then
+      until macinst_ok; do
+        pause_for_owner "Plug the DonkeyBox stick back in.|The Mac VM installs macOS straight from it (its DBXMACINST partition), so it stays in until macOS is installed."
+      done
+    fi
     mac_install_checked
     return 0
   fi
