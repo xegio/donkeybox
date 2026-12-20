@@ -54,7 +54,8 @@ if [[ ${1:-} == --install ]]; then
   inst=""
   if [[ -n ${MAC_INST_LABEL:-} ]]; then   # the stick's DBXMACINST partition, read-only: no copy of the installer
     inst=$(blkid -L "$MAC_INST_LABEL" 2>/dev/null) || { echo "Plug in the DonkeyBox stick: the macOS installer is on it ($MAC_INST_LABEL)." >&2; exit 1; }
-    findmnt -rno TARGET -S "$inst" | while read -r t; do umount "$t"; done   # the desktop may have mounted it read-write
+    # The desktop may have mounted it read-write. findmnt exits 1 when it isn't mounted: under pipefail that ended the script.
+    { findmnt -rno TARGET -S "$inst" || true; } | while read -r t; do umount "$t"; done
     # snapshot=on, not readonly=on: QEMU refuses a read-only ide-hd ("Can't use a read-only drive"). snapshot opens the
     # stick read-only and sends macOS's own small writes (.fseventsd, Spotlight) to a throwaway overlay in /var/tmp.
     args+=(-drive "id=MacInst,if=none,file=$inst,format=raw,snapshot=on,cache=none" -device ide-hd,bus=sata.5,drive=MacInst)
