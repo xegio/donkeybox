@@ -156,7 +156,9 @@ $free = (Get-PSDrive ($Dir.Substring(0,1))).Free
 # a rerun replaces this VM's own SSD disk: count the space it frees
 $oldSsd = Join-Path (Join-Path $Dir $Name) 'donkeybox-ssd.vdi'
 if (Test-Path $oldSsd) { $free += (Get-Item $oldSsd).Length }
-if ($free -lt 250GB) { throw ("Only {0:N0} GB free on {1}: the practice run needs about 150-250 GB. Free some space first." -f ($free/1GB), $Dir.Substring(0,2)) }
+# Run 25 (Windows + macOS + AI) grew the SSD disk to 121 GB, the stick image is ~45 GB more; without macOS (the biggest guest) 150 GB leaves a wide margin.
+$need = if ($NoMacOS) { 150GB } else { 250GB }
+if ($free -lt $need) { throw ("Only {0:N0} GB free on {1}: this practice run needs about {2:N0} GB. Free some space first, or leave macOS out (-NoMacOS)." -f ($free/1GB), $Dir.Substring(0,2), ($need/1GB)) }
 
 # ---- 1. VirtualBox needs the CPU's virtualization to itself for nested VMs ----
 $hvOn = (Get-CimInstance Win32_ComputerSystem).HypervisorPresent
