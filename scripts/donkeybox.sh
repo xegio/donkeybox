@@ -1424,7 +1424,7 @@ GRUBCFG
       cp /boot/efi/EFI/ubuntu/shimx64.efi "$t/shimx64.efi"; loaders+=("$id=/EFI/donkeybox-$id/shimx64.efi")
     else loaders+=("$id=/EFI/donkeybox-$id/grubx64.efi"); fi
   done
-  loader_for() { local l; for l in "${loaders[@]}"; do [[ ${l%%=*} == "$1" ]] && { echo "${l#*=}"; return; }; done; }
+  loader_for() { local l; for l in "${loaders[@]}"; do [[ ${l%%=*} == "$1" ]] && { echo "${l#*=}"; return; }; done; return 0; }   # no loader (VM switched off): empty, not an error
   # Our own icons (Ubuntu's rEFInd 0.13 has no apple: os_mac.png is an X; its Tux has a see-through belly).
   install -d "$esp/donkeybox-icons"; cp "$REPO/scripts/refind-icons/"*.png "$esp/donkeybox-icons/"
   icon() {   # first icon of the list that exists (ours first, then what this rEFInd version ships)
