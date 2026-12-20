@@ -43,9 +43,18 @@ if ($desktop) {
     $desktopOk = ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq -1978335189)   # 0x8A15002B: already installed
   }
   if (-not $desktopOk) {
+    # The MSIX link redirects to downloads.claude.ai; claude.ai's .exe link answers scripts with a browser check (403).
+    $msix = Join-Path $env:TEMP 'Claude.msix'
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri 'https://claude.ai/api/desktop/win32/x64/msix/latest/redirect' -OutFile $msix
+      Add-AppxPackage -Path $msix -ErrorAction Stop
+      $desktopOk = $true
+    } catch { Write-Warning "Claude desktop (MSIX) install failed: $_" }
+  }
+  if (-not $desktopOk) {
     $setup = Join-Path $env:TEMP 'Claude-Setup.exe'
     try {
-      Invoke-WebRequest -UseBasicParsing -Uri 'https://claude.ai/claude-code/desktop-download?platform=win' -OutFile $setup
+      Invoke-WebRequest -UseBasicParsing -Uri 'https://claude.ai/api/desktop/win32/x64/exe/latest/redirect' -OutFile $setup
       $p = Start-Process -FilePath $setup -ArgumentList '--silent' -PassThru -Wait
       $desktopOk = ($p.ExitCode -eq 0)
     } catch { Write-Warning "Claude desktop download failed: $_" }
