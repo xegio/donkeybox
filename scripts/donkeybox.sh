@@ -1508,15 +1508,14 @@ installed_main() {
   dash_start "$STAGING/dash" 8080
   FLOORS=("VM packages")
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && FLOORS+=("Claude Code + desktop app")
-  [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
   [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Windows VM volume + config" "Install Windows (unattended)")
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
+  [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
   [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu" "Boot picker")
   FLOORS+=("Delete staging, create exchange" "Battery charge limit")
   phase deps_host    "VM packages"                p_deps_host
   p_donkey_kong   # mandatory here too: the VM installs are the long part
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && phase claude "Claude Code + desktop app" p_claude
-  [[ $ENABLE_AI == yes ]] && phase ai          "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
   if [[ $ENABLE_WINDOWS == yes ]]; then
     E2E_GUEST=windows
     phase win_prep     "Windows VM volume + config"   p_win_prep
@@ -1528,6 +1527,8 @@ installed_main() {
     phase mac_install  "Install macOS"              p_mac_install
   fi
   E2E_GUEST=linux
+  # Beast (Dec 15): the AI workbench goes last, after the Windows and macOS VMs (big model downloads wait).
+  [[ $ENABLE_AI == yes ]] && phase ai          "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
   if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
     phase launcher  "Launcher OS"  p_launcher
     phase bootmenu2 "Boot menu"    p_bootmenu

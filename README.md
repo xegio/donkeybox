@@ -109,7 +109,7 @@ DonkeyBox does it differently: **it's all Linux underneath, and it still feels l
 flowchart LR
   A["Factory Windows<br/>one PowerShell line"] -->|"builds the stick,<br/>reboots"| B["Ubuntu live stick<br/>🦍 Donkey Kong starts"]
   B -->|"saves firmware key,<br/>wipes + partitions SSD,<br/>downloads, installs Ubuntu"| C["Installed Ubuntu<br/>🦍 still playing"]
-  C -->|"AI workbench,<br/>Windows + macOS VMs,<br/>launcher, boot menu"| D["Done:<br/>pick an OS at power-on"]
+  C -->|"Windows + macOS VMs,<br/>AI workbench,<br/>launcher, boot menu"| D["Done:<br/>pick an OS at power-on"]
 ```
 
 ```mermaid
