@@ -4,6 +4,7 @@
 # Log: %LOCALAPPDATA%\DonkeyBox\claude-install.log   Done marker: %LOCALAPPDATA%\DonkeyBox\claude-ok
 param([switch]$NoDesktop)
 $ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'   # Windows PowerShell 5.1 downloads crawl while drawing a progress bar
 $dir  = Join-Path $env:LOCALAPPDATA 'DonkeyBox'
 $done = Join-Path $dir 'claude-ok'
 $log  = Join-Path $dir 'claude-install.log'

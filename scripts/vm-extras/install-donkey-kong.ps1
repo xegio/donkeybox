@@ -3,6 +3,7 @@
 # github.com/mamedev/mame), copies your dkong.zip from the disc, puts "Donkey Kong" on the desktop.
 # Log: %LOCALAPPDATA%\DonkeyBox\donkey-kong.log   Done marker: %LOCALAPPDATA%\DonkeyBox\dk-ok
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'   # Windows PowerShell 5.1 downloads crawl while drawing a progress bar
 $dir  = Join-Path $env:LOCALAPPDATA 'DonkeyBox'
 $mame = Join-Path $dir 'MAME'
 $done = Join-Path $dir 'dk-ok'
