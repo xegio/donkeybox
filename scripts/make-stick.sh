@@ -145,7 +145,10 @@ if [[ $MODE != refresh ]]; then
   src=$(mktemp -d); mount -o loop,ro "$iso" "$src"
   big=$(find "$src" -type f -size +4095M | head -1)
   [[ -z $big ]] || die "File over 4 GB in the ISO ($big); FAT32 can't hold it."
-  run_metered "Live partition (Ubuntu)" "$(du -sb "$src" | cut -f1)" "du -sb '$M1' | cut -f1" -- cp -rT "$src" "$M1"
+  # Files only: FAT32 can't hold the ISO's symlinks (ubuntu -> ., dists/stable and dists/unstable -> noble), and plain
+  # cp -r stops on them. Nothing boots through them; the Windows builder never sees them either.
+  run_metered "Live partition (Ubuntu)" "$(du -sb "$src" | cut -f1)" "du -sb '$M1' | cut -f1" -- \
+    bash -c 'cd "$1" && find . -type f -print0 | xargs -0 cp --parents -t "$2"' _ "$src" "$M1"
   umount "$src"; rmdir "$src"
   for c in "$M1/boot/grub/grub.cfg" "$M1/boot/grub/loopback.cfg"; do
     [[ -f $c ]] && ! grep -q ds=nocloud "$c" &&
