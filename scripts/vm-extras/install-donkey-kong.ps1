@@ -21,6 +21,10 @@ try {
     $sfx = Join-Path $env:TEMP $asset.name
     Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)"
     Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $sfx
+    # A dropped connection can end the download early without an error. A cut-off self-extractor then shows a
+    # "Can not open the file" box and waits for a click forever (seen in the practice VM), so check the size first.
+    $got = (Get-Item $sfx).Length
+    if ($got -ne $asset.size) { Remove-Item $sfx -Force; throw "MAME download stopped early ($got of $($asset.size) bytes)" }
     New-Item -ItemType Directory -Force -Path $mame | Out-Null
     $p = Start-Process -FilePath $sfx -ArgumentList "-o`"$mame`"", '-y' -Wait -PassThru   # 7-Zip self-extractor
     if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $mame 'mame.exe'))) { throw "MAME didn't unpack (exit $($p.ExitCode))" }
