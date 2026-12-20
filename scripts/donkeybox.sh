@@ -875,6 +875,7 @@ p_mac_prep() {
   local sgib=8; [[ -n $pkg ]] && sgib=$(( 8 + $(stat -c %s "$pkg") / 1024**3 + 2 ))
   make_volume mac "$sgib"
   local s=$VM_DIR/mac
+  rm -f "$s/install-writes"   # a new Mac disk: the install's write count starts over (mac_install_checked)
   if fake; then
     cp /usr/share/OVMF/OVMF_VARS_4M.fd "$s/OVMF_VARS.fd"
     printf 'VCPUS=%s\nMEM=%s\nDISK=/dev/vg_mac/disk\nMAC_CPU=host\nOVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd\nFAKE=1\n' \
@@ -953,16 +954,29 @@ p_mac_install() {
 # Run the install VM, then make sure macOS really went onto the disk. In run 24 the VM was shut down after the
 # installer failed ("installer is damaged") and the step still counted as done. A finished macOS install
 # writes well over 10 GiB to its disk; less than that means it didn't install.
+# The count is kept in the Mac state volume across restarts: in run 25 the PC reset during the install, and after
+# the resume this session alone saw only 5 GiB written although macOS was installed (false "doesn't look installed").
+# A sampler notes "boot session-start bytes-now" every 30 s, so even a session cut short by a crash still counts.
 mac_install_checked() {
-  local before after
+  local f=$VM_DIR/mac/install-writes boot before after total sampler
+  boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo boot)
   before=$(dev_written /dev/vg_mac/disk)
+  ( trap - ERR EXIT; set +e   # a plain note-taker: never DonkeyBox's error handling
+    while sleep 30; do printf '%s %s %s\n' "$boot" "$before" "$(dev_written /dev/vg_mac/disk)" >>"$f"; done ) &
+  sampler=$!
   _ui_state vmhands   # the DonkeyBox window steps aside: the macOS window needs the keyboard and mouse
-  run_metered "macOS install (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- \
-    "$REPO/scripts/vm/run-macos.sh" --install
+  local rc=0
+  run_metered_ok "macOS install (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- \
+    "$REPO/scripts/vm/run-macos.sh" --install || rc=$?
+  kill "$sampler" 2>/dev/null; wait "$sampler" 2>/dev/null || true   # stopped before any die: no orphan left writing
   _ui_state working
+  ((rc == 0)) || die "The macOS VM stopped with an error (exit $rc). See $LOG_FILE, then run DonkeyBox again."
   after=$(dev_written /dev/vg_mac/disk)
-  (( after - before >= 10 * 1024**3 )) || \
-    die "macOS doesn't look installed: the VM wrote only $(human $((after - before))) to its disk. Run DonkeyBox again to retry the macOS install."
+  printf '%s %s %s\n' "$boot" "$before" "$after" >>"$f"
+  # Per session (boot + its start count) the newest sample wins; the sessions add up.
+  total=$(awk '{d[$1" "$2]=$3-$2} END{s=0; for(k in d) s+=d[k]; printf "%d", s}' "$f")
+  (( total >= 10 * 1024**3 )) || \
+    die "macOS doesn't look installed: the VM wrote only $(human "$total") to its disk. Run DonkeyBox again to retry the macOS install."
 }
 
 # ------------------------------ AI workbench ------------------------------
