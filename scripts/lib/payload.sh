@@ -30,7 +30,7 @@ payload_check() {
   if tm; then   # test runs boot a fake stick: an image file on the host PC, nothing a real USB stick could mangle
     info "Test run (fake stick image): payload checksums skipped"
   else          # a real USB stick can mangle big files: check once, and ask before carrying on with a bad one
-    local total; total=$(awk '{print $2}' "$(pl SHA256SUMS)" | (cd "$PAYLOAD" && xargs -d '\n' stat -c %s 2>/dev/null) | awk '{s+=$1} END{print s+0}')
+    local total; total=$(awk '{print substr($0, 67)}' "$(pl SHA256SUMS)" | (cd "$PAYLOAD" && xargs -d '\n' stat -c %s 2>/dev/null || true) | awk '{s+=$1} END{print s+0}')
     info "Checking every payload file against SHA256SUMS ($(human "$total")) before anything is wiped"
     : >/tmp/donkeybox-payload-check.txt
     run_metered_ok "Payload checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
@@ -46,7 +46,7 @@ payload_check() {
   payload_check_macinst
   # The offline apt repo must trace back to Ubuntu's and Anthropic's signatures.
   if ! python3 -I "$REPO/scripts/payload-verify.py" "$PAYLOAD" "$CLAUDE_FPR" >/tmp/donkeybox-apt-check.txt 2>&1; then
-    grep FAIL /tmp/donkeybox-apt-check.txt | head -10 | sed 's/^/    /'
+    { grep FAIL /tmp/donkeybox-apt-check.txt || tail -n 5 /tmp/donkeybox-apt-check.txt; } | head -10 | sed 's/^/    /'
     die "The payload's apt repo doesn't trace back to Ubuntu's/Anthropic's signatures (above). Nothing was wiped."
   fi
   cat /tmp/donkeybox-apt-check.txt >>"$LOG_FILE"; ok "$(tail -n 1 /tmp/donkeybox-apt-check.txt | cut -d' ' -f2-)"
@@ -131,7 +131,7 @@ payload_stage() {
   mkdir -p "$dst"
   local total=0 p; for p in "${sel[@]}"; do [[ -e $(pl "$p") ]] && total=$(( total + $(du -sb "$(pl "$p")" | cut -f1) )); done
   run_metered "Copy the payload onto staging" "$total" "du -sb '$dst' | cut -f1" -- \
-    bash -c "cd '$PAYLOAD' && for p in ${sel[*]}; do [[ -e \$p ]] && cp -r --parents \"\$p\" '$dst/'; done; cp SHA256SUMS '$dst/'"
+    bash -c "cd '$PAYLOAD' && for p in ${sel[*]}; do if [[ -e \$p ]]; then cp -r --parents \"\$p\" '$dst/' || exit 1; fi; done; cp SHA256SUMS '$dst/'"
   # No checksum pass on this copy: the stick was checked before the wipe, and a plain copy just runs (owner's call).
   touch "$dst/.staged"
   ok "Payload copied to staging ($(human "$total"))"

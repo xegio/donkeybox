@@ -292,12 +292,13 @@ p_msdm() {
   local t=/sys/firmware/acpi/tables/MSDM
   [[ -w $REPO ]] || mount -o remount,rw "$(findmnt -no TARGET -T "$REPO")" || warn "Stick is read-only; MSDM copy not saved." 
   if [[ ! -r $t ]]; then warn "No MSDM table in firmware: Windows will need a key later."; return; fi
-  mkdir -p "$PRIVATE"
+  mkdir -p "$PRIVATE" 2>/dev/null || true   # a read-only stick: warned above, no copy, carry on
   if [[ -f $PRIVATE/msdm.bin ]]; then   # the stick's copy survives every rebuild: never overwritten, only compared
     if cmp -s "$t" "$PRIVATE/msdm.bin"; then ok "Stick's msdm.bin vs firmware MSDM: SHA256 MATCH"
     else warn "Stick's msdm.bin vs firmware MSDM: SHA256 MISMATCH (kept the stick's copy; the Windows step will stop)"; fi
   else
-    cp "$t" "$PRIVATE/msdm.bin"; ok "Saved firmware MSDM table to the stick (private/, never committed)"
+    if cp "$t" "$PRIVATE/msdm.bin" 2>>"$LOG_FILE"; then ok "Saved firmware MSDM table to the stick (private/, never committed)"
+    else warn "Couldn't save the MSDM copy to the stick (carrying on: the Windows VM reads the firmware itself)."; fi
   fi
   ok "OEM Windows key found in the firmware (never shown: screenshots and logs would keep it)"
 }
@@ -316,11 +317,24 @@ msdm_verify() {
   else die "msdm.bin vs firmware MSDM: SHA256 MISMATCH. The stick's key table is not this machine's. Stopped before the Windows step."; fi
 }
 
+# Nothing may still use the disk we're about to wipe, or sfdisk refuses it: an earlier try's staging or half-done
+# Ubuntu install, swap, or an old Linux's LVM volumes that the live session switched on by itself.
+release_disk() { # release_disk /dev/DISK
+  local p t
+  umount -R /target 2>/dev/null || true
+  while read -r p t; do   # innermost first
+    swapoff "$p" 2>/dev/null || true
+    if findmnt -rn -S "$p" >/dev/null; then fuser -km "$p" >/dev/null 2>&1 || true; sleep 1; umount -A "$p" 2>>"$LOG_FILE" || true; fi
+    case $t in lvm|crypt) dmsetup remove --retry "$p" >>"$LOG_FILE" 2>&1 || true ;; esac
+  done < <(lsblk -lnpo NAME,TYPE "$1" | tac)
+}
+
 p_partition() {
   pick_disk
   printf '\n%sThis ERASES EVERYTHING on %s (%s %s).%s\n' "$C_BOLD$C_R" "$TARGET" \
     "$(lsblk -dno MODEL "$TARGET")" "$(lsblk -dno SERIAL "$TARGET")" "$C_0"
   tm || ask_exact "Last chance." ERASE || die "Stopped. Nothing was changed."
+  release_disk "$TARGET"
   wipefs -a "$TARGET" >>"$LOG_FILE"
   sfdisk --wipe always --wipe-partitions always "$TARGET" >>"$LOG_FILE" <<EOF
 label: gpt
