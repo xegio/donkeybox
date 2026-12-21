@@ -518,7 +518,7 @@ p_winiso() {
     local pw; if tm; then pw=$TEST_PASSWORD; else ask_secret pw "Windows account password"; fi
     export DONKEYBOX_WIN_PASSWORD=$pw
   fi
-  DONKEYBOX_TEST_SHUTDOWN=$(tm && echo yes || echo no) \
+  DONKEYBOX_WIN_SHUTDOWN=yes \
   DONKEYBOX_WIN_AUTO_ACTIVATE=${WIN_AUTO_ACTIVATE:-no} python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
   unset DONKEYBOX_WIN_PASSWORD
 
@@ -858,7 +858,7 @@ p_win_install() {
   allow_root_display
   swtpm_apparmor
   info "Windows installs by itself in the window that opens (wipes only the VM's own disk)."
-  info "When you reach the Windows desktop, shut Windows down. DonkeyBox continues after that."
+  info "It shuts itself down half a minute after its first desktop, and DonkeyBox continues. Nothing to do here."
   if fake; then
     fake_guest
     run_metered "Windows stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- "$REPO/scripts/vm/run-windows.sh" --fake
@@ -869,11 +869,14 @@ p_win_install() {
     "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_donkeybox_autounattend.iso" "$STAGING/downloads/virtio-win.iso" || rc=$?
   [[ -f $VM_DIR/win/bootloop ]] && die "Windows boot loop: crashed 3 times, stop code $(cat "$VM_DIR/win/bootloop"). Crashes: $VM_DIR/win/crash.log"
   (( rc == 0 )) || die "Windows install (GiB written to VM disk) failed (exit $rc). See $LOG_FILE"
-  if tm; then   # practice run: the answer file powers Windows off after its first logon (Claude installed by then)
-    local w=$(( $(dev_written /dev/vg_win/disk) - w0 ))
-    (( w > 10 * 1024**3 )) || die "Windows VM stopped after writing only $(human "$w") (an install writes over 10 GiB)."
-    e2e_result windows PASS "installed, first logon ran, powered off ($(human "$w") written)"
+  # The answer file powers Windows off after its first logon. A VM closed before that wrote far less.
+  local w=$(( $(dev_written /dev/vg_win/disk) - w0 ))
+  if (( w <= 10 * 1024**3 )); then   # a resumed run (crash, power cut) may write less although Windows is installed: ask
+    tm && die "Windows VM stopped after writing only $(human "$w") (an install writes over 10 GiB)."
+    ask_yes "The Windows VM stopped after writing only $(human "$w"); a full install writes over 10 GiB. Did you see the Windows desktop?" n ||
+      die "Windows isn't installed yet. Run DonkeyBox again to retry."
   fi
+  if tm; then e2e_result windows PASS "installed, first logon ran, powered off ($(human "$w") written)"; fi
 }
 
 macinst_ok() { # the stick's DBXMACINST partition is here and holds the full installer + install.sh

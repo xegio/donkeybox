@@ -130,12 +130,12 @@ if "DonkeyBox: Windows Update back on" not in s:
     s = add_firstlogon(s, rf'reg.exe delete "{WUP}" /f', "DonkeyBox: Windows Update back on")
     print("Windows Update off during setup, back on at the first logon")
 
-# Practice runs only (DonkeyBox test mode): power off after the first logon, so DonkeyBox sees the Windows
-# install finish without anyone clicking Shut down.
-if os.environ.get("DONKEYBOX_TEST_SHUTDOWN", "no") == "yes" and "DonkeyBox test: power off" not in s:
+# Power off after the first logon, so DonkeyBox sees the Windows install finish without anyone clicking Shut down
+# (its own window covers the VM and takes the keyboard back, so clicking it is not easy either).
+if os.environ.get("DONKEYBOX_WIN_SHUTDOWN", "no") == "yes" and "DonkeyBox: power off" not in s:
     s = add_firstlogon(s, r'shutdown.exe /s /t 30',
-                       "DonkeyBox test: power off")
-    print("test run: Windows powers off after the first logon")
+                       "DonkeyBox: power off")
+    print("Windows powers off after the first logon")
 
 if os.environ.get("DONKEYBOX_WIN_AUTO_ACTIVATE", "no") != "yes" and "SkipAutoActivation" not in s:
     spp = ('<component name="Microsoft-Windows-Security-SPP-UX" processorArchitecture="amd64" '
