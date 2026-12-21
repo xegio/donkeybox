@@ -69,7 +69,15 @@ class DonkeyBoxWindow(Gtk.Window):
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=350)
         self.game = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.placeholder = Gtk.Label(label="Donkey Kong is on its way...")
-        self.placeholder.get_style_context().add_class("dim-label")
+        self.placeholder.set_justify(Gtk.Justification.CENTER)
+        self.placeholder.set_line_wrap(True)
+        # Without the game this area is one big empty page: dark, with readable text, like the game's own.
+        css = Gtk.CssProvider()
+        css.load_from_data(b"#dbx-game { background-color: #08080f; } #dbx-wait { color: #ffcc1a; font-size: 24px; }")
+        self.game.set_name("dbx-game")
+        self.placeholder.set_name("dbx-wait")
+        for w in (self.game, self.placeholder):
+            w.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.game.pack_start(self.placeholder, True, True, 0)
         self.socket = None      # the area Donkey Kong's own window is put into
         self.game_xid = None
@@ -227,7 +235,9 @@ class DonkeyBoxWindow(Gtk.Window):
         if self.socket is not None:
             self.game.remove(self.socket)
             self.socket = None
-        self.placeholder.set_text("Donkey Kong is taking a break (it comes back with the next long step).")
+        if not self.child_done:
+            self.placeholder.set_text("Donkey Kong is taking a break. DonkeyBox is still working: see the terminal below.")
+            self.term_rev.set_reveal_child(True)   # the game's side panel is gone, so progress shows here
         self.game.pack_start(self.placeholder, True, True, 0)
         self.placeholder.show()
 
@@ -391,7 +401,13 @@ class DonkeyBoxWindow(Gtk.Window):
             self.present()
         self.resume()
         self.term_rev.set_reveal_child(True)
-        self.status.set_text(f"DonkeyBox stopped (exit {status >> 8 if status > 255 else status}). Close this window when you're done.")
+        code = status >> 8 if status > 255 else status
+        if code == 0:
+            self.placeholder.set_text("DonkeyBox is finished.\nClose this window and enjoy the best laptop ever.")
+            self.status.set_text("DonkeyBox is finished. Close this window when you're done.")
+        else:
+            self.placeholder.set_text("DonkeyBox stopped before the end.\nThe terminal below says why.")
+            self.status.set_text(f"DonkeyBox stopped (exit {code}). Close this window when you're done.")
 
     def on_close(self, *_):
         if not self.child_done:

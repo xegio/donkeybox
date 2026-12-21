@@ -58,7 +58,7 @@ BalenaEtcher also works on both systems if you prefer a GUI.
 
 1. Update the BIOS first if the machine is still on its factory version. Easiest is from Windows or via Lenovo Vantage before the disk swap, otherwise later through `fwupd` (section 4).
 2. Confirm SVM Mode (AMD virtualization) is Enabled under Security, Virtualization. It is normally on by default; the VMs need it.
-3. Leave Secure Boot enabled. Ubuntu supports it, and it keeps the encrypted-boot chain trustworthy. If a later driver install complains, you can revisit this.
+3. Leave Secure Boot enabled. Ubuntu supports it, and it keeps the encrypted-boot chain trustworthy. If a later driver install complains, you can revisit this. (This is for the by-hand setup in this guide. For the DonkeyBox installer, turn Secure Boot off before you start: its boot picker's Windows and macOS entries aren't signed yet.)
 4. Set a supervisor password if you want to protect these settings.
 5. Insert the USB and choose it from the F12 menu.
 

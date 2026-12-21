@@ -14,8 +14,12 @@ function db.startplugin()
   local pause_why = nil
   local st = { status = "starting...", label = "", pct = 0, detail = "", floor = "-", log = {} }
   local tick = 0
-  local X0, X1 = 0.505, 0.975          -- panel, as a fraction of the whole cabinet width
-
+  -- draw_* uses fractions of the whole window, but the cabinet (1600 x 1000) keeps its shape: in a wider or taller
+  -- window it sits between black bars. CX/CY turn a place in the cabinet into a place in the window.
+  local OX, SX, OY, SY = 0, 1, 0, 1
+  local function CX(f) return OX + SX * f end
+  local function CY(f) return OY + SY * f end
+  local X0, X1 = 0.505, 0.975          -- panel text, left and right edge (set for real in fit())
 
   local function read()
     if not path then return end
@@ -75,8 +79,23 @@ function db.startplugin()
     cache[key] = out
     return out
   end
+  local fitted = 0
+  local function fit()
+    local ok, w, h, pa = pcall(function()
+      local t = manager.machine.render.ui_target
+      return t.width, t.height, t.pixel_aspect
+    end)
+    OX, SX, OY, SY = 0, 1, 0, 1
+    if ok and type(w) == "number" and type(h) == "number" and w > 0 and h > 0 then
+      if type(pa) ~= "number" or pa <= 0 then pa = 1 end
+      local a = (w * pa / h) / 1.6      -- window shape against cabinet shape
+      if a > 1 then SX = 1 / a; OX = (1 - SX) / 2 else SY = a; OY = (1 - SY) / 2 end
+    end
+    X0, X1 = CX(0.505), CX(0.975)
+    if fitted ~= X1 - X0 then fitted = X1 - X0; cache = {} end   -- other width, other line breaks
+  end
   local c_text
-  local LH = 0.035                     -- line height
+  local LH = 0.035                     -- line height (the font follows the window, not the cabinet)
   local function lines(y, t, color, maxl)
     local w = wrap(t)
     for i = 1, math.min(#w, maxl or #w) do c_text(y, w[i], color); y = y + LH end
@@ -101,8 +120,8 @@ function db.startplugin()
     end
     if waiting then
       local cc = m.render.ui_container
-      cc:draw_box(0.04, 0.44, 0.44, 0.56, 0xffffcc00, 0xdd000000)
-      local gx = 0.24   -- middle of the game screen
+      cc:draw_box(CX(0.04), 0.44, CX(0.44), 0.56, 0xffffcc00, 0xdd000000)
+      local gx = CX(0.24)   -- middle of the game screen
       if tick % 60 < 40 then cc:draw_text(gx - width("PAUSED") / 2, 0.46, "PAUSED", 0xffffcc00) end
       cc:draw_text(gx - width(why) / 2, 0.50, why, 0xffffffff)
     end
@@ -112,10 +131,11 @@ function db.startplugin()
     tick = tick + 1
     if tick % 30 == 1 then pcall(read); cache = {} end
     if tick % 10 == 1 then pcall(read_pause) end
+    pcall(fit)
     pcall(auto_pause)
     if not panel_showing() then return end
     local c = manager.machine.render.ui_container
-    local y = 0.09
+    local y = CY(0.09)
     c_text(y, "ELEVATOR: FLOOR " .. st.floor, 0xffffcc00); y = y + 0.05
     y = lines(y, st.status, 0xffffffff, 3) + 0.01
     y = lines(y, st.label, 0xffffcc00, 2) + 0.005
@@ -128,16 +148,18 @@ function db.startplugin()
     else
       p = (tick % 240) / 120; if p > 1 then p = 2 - p end
     end
-    local bx = X0 + (X1 - X0 - 0.02) * p
-    c:draw_box(bx, y - 0.005, bx + 0.02, y + 0.035, 0xffffcc00, (tick % 20 < 10) and 0xff8b4513 or 0xffa0522d)
+    local bw = 0.02 * SX
+    local bx = X0 + (X1 - X0 - bw) * p
+    c:draw_box(bx, y - 0.005, bx + bw, y + 0.035, 0xffffcc00, (tick % 20 < 10) and 0xff8b4513 or 0xffa0522d)
     y = y + 0.05
     local d = st.detail
     if st.pct >= 0 then d = string.format("%d%%  %s", st.pct, st.detail) end
     y = lines(y, d, 0xffdddddd, 2) + 0.03
     -- recent log in a little terminal window, newest at the bottom, wrapped to fit
-    local ty, bottom = y, 0.875
-    c:draw_box(X0 - 0.008, ty, X1 + 0.006, bottom, 0xff33cc33, 0xff000000)
-    c:draw_box(X0 - 0.008, ty, X1 + 0.006, ty + 0.032, 0xff33cc33, 0xff123012)
+    local ty, bottom = y, CY(0.875)
+    local L, R = X0 - 0.008 * SX, X1 + 0.006 * SX
+    c:draw_box(L, ty, R, bottom, 0xff33cc33, 0xff000000)
+    c:draw_box(L, ty, R, ty + 0.032, 0xff33cc33, 0xff123012)
     c_text(ty + 0.002, "donkeybox@laptop: tail -f donkeybox.log", 0xffbbffbb)
     y = ty + 0.04
     local rows = {}
@@ -149,7 +171,9 @@ function db.startplugin()
     while #rows > 0 and y + #rows * LH > bottom - 0.005 do table.remove(rows, 1) end
     for _, r in ipairs(rows) do c_text(y, r, 0xff33ff33); y = y + LH end
     if tick % 60 < 30 then c_text(y, "_", 0xff33ff33) end   -- blinking cursor
-    c_text(0.90, "5 = COIN   1 = START   ARROWS + CTRL = JUMP", 0xff8888aa)
+    local keys = "5 = COIN   1 = START   ARROWS + CTRL = JUMP"
+    if width(keys) > X1 - X0 then keys = "5=COIN 1=START ARROWS+CTRL=JUMP" end
+    c_text(CY(0.90), keys, 0xff8888aa)
   end
 
   if emu.register_frame_done then

@@ -268,6 +268,11 @@ plan_sizes() { # plan_sizes DISK_BYTES
   info "Plan for $total GiB: Ubuntu $SZ_UBUNTU, Windows $SZ_WIN, macOS $SZ_MAC, exchange about $(( rest - SZ_UBUNTU + SZ_STAGING )) GiB"
 }
 
+secure_boot_on() { # the firmware's own SecureBoot variable: 4 attribute bytes, then 1 = on
+  local v=${1:-/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c}
+  [[ -r $v ]] && [[ $(od -An -tu1 -j4 -N1 "$v" 2>/dev/null | tr -d ' ') == 1 ]]
+}
+
 p_preflight() {
   info "Machine: $(cat /sys/class/dmi/id/sys_vendor 2>/dev/null) $(cat /sys/class/dmi/id/product_version 2>/dev/null)"
   info "CPU:$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2) ($THREADS threads)  RAM: $RAM_GIB GiB  AI GPU: $GPU_VENDOR"
@@ -275,6 +280,11 @@ p_preflight() {
   (( RAM_GIB >= 15 )) || warn "Only $RAM_GIB GiB RAM: Windows + macOS VMs want 16 GiB or more."
   (( THREADS >= 4 )) || warn "Only $THREADS CPU threads: the VMs will be slow."
   [[ -e /dev/kvm ]] || warn "/dev/kvm missing: turn on SVM/virtualization in the BIOS before the VM phases."
+  # The picker's Windows/macOS entries use an unsigned GRUB, and the TPM unlock is sealed to PCR 7 (it changes with Secure
+  # Boot): so the setting has to be right before the install, not after.
+  if secure_boot_on; then
+    warn "Secure Boot is ON: Ubuntu will start, but the boot menu's Windows and macOS entries won't. Turn it off in the BIOS (F1 on a ThinkPad) before you install."
+  fi
   if [[ $OFFLINE == yes ]]; then ok "Preflight passed (offline: everything comes from the stick's payload)"; return 0; fi
   local u net=no   # any one answering is enough (some sites refuse wget's quick checks)
   for u in https://github.com https://releases.ubuntu.com https://www.google.com; do
@@ -400,10 +410,12 @@ p_donkey_kong() {
     win_env+=(PULSE_LATENCY_MSEC=120 PIPEWIRE_LATENCY=4096/48000 SDL_AUDIO_SAMPLES=4096)
     snd=(-samplerate 48000 -audio_latency 4)
   fi
+  # By name alone MAME picked the slanted face of this font: give it the upright file.
+  local font=/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; [[ -f $font ]] || font="DejaVu Sans Mono"
   as_user env DONKEYBOX_STATUS=/tmp/donkeybox-status.txt DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" "${win_env[@]}" \
     "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
     -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
-    -view "$view" -uifont "DejaVu Sans Mono" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
+    -view "$view" -uifont "$font" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
   ok "Donkey Kong is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
 }
 
@@ -856,6 +868,10 @@ swtpm_apparmor() {
   apparmor_parser -r /etc/apparmor.d/usr.bin.swtpm >>"$LOG_FILE" 2>&1 || warn "Couldn't reload the swtpm AppArmor profile."
 }
 
+need_kvm() { # NAME: stop before anything is wiped when the processor's virtualization is off (opening the device is the real test)
+  [[ -c /dev/kvm ]] && ( : </dev/kvm ) 2>/dev/null && return 0
+  die "$1 needs the processor's virtualization, and it is off. Restart, open the BIOS (F1 on a ThinkPad), turn on Virtualization (AMD-V, SVM or VT-x), save, and start Ubuntu: DonkeyBox carries on here."
+}
 p_win_install() {
   allow_root_display
   swtpm_apparmor
@@ -866,6 +882,7 @@ p_win_install() {
     run_metered "Windows stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- "$REPO/scripts/vm/run-windows.sh" --fake
     return 0
   fi
+  need_kvm Windows
   # An install cut short (power cut, crash, closed window) starts over on an empty disk: Windows can't be trusted to carry
   # on. In run 27 the PC reset during Windows' last setup steps, and Windows then sat at "Why did my PC restart?"
   # waiting for a click, behind the game. Only an unfinished install has this marker, so nobody's files are in there.

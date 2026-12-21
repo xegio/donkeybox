@@ -18,19 +18,11 @@ and a USB stick that can rebuild the whole thing.</b></p>
 > (ThinkPad P14s Gen 6 AMD). Don't run it on a computer whose data you want to keep. Try the
 > [practice run](#practice-run) first.
 
-<!-- Screenshots: placeholders from early tests. Replace with shots from the next recorded practice run
-     (all-in-one window with Donkey Kong playing and the log panel running, terminal slid up, phone dashboard). -->
-<table>
-  <tr>
-    <td width="50%"><img alt="The DonkeyBox window: game area on top, the terminal slid up below it asking to type ERASE" src="docs/media/window.png"></td>
-    <td width="50%"><img alt="Grafana dashboard: progress, failures, phases and the live log" src="docs/media/log-dashboard.png"></td>
-  </tr>
-  <tr>
-    <td><sub>The all-in-one window: the game on top, the real terminal sliding up when DonkeyBox needs you to type.
-    (Early window test with a clock standing in for Donkey Kong; real screenshots come from the next practice run.)</sub></td>
-    <td><sub>Optional log dashboard (Loki + Grafana): progress, failures and the live log, from a demo run.</sub></td>
-  </tr>
-</table>
+<p align="center">
+  <img alt="The DonkeyBox window: Donkey Kong on the left, install progress and the live log on the right" src="docs/media/donkeybox-window.png" width="900">
+</p>
+<p align="center"><sub>The DonkeyBox window during a practice run: Donkey Kong on the left, the current step, its
+progress bar and the live log on the right. The real terminal slides up when DonkeyBox needs you to type.</sub></p>
 
 ## What it does
 You run one command on a new laptop's factory Windows. DonkeyBox builds a USB stick, reboots into it, and from
@@ -81,14 +73,16 @@ tested in VirtualBox practice runs on the target laptop, not yet on the real har
 | Windows one-liner builds the stick | Anything on real laptop hardware |
 | Partitioning, click-free Ubuntu install | Windows activation in the VM |
 | Unattended Windows 11 install in the VM, to the desktop | macOS install end to end without a person (Setup Assistant needs one) |
-| Launcher OS, TPM unlock, icon boot picker, cleanup | Secure Boot |
+| Launcher OS, TPM unlock, icon boot picker, cleanup | Secure Boot (must be off for now) |
 | All-in-one window and Donkey Kong cabinet | Laptops other than the ThinkPad P14s Gen 6 AMD |
 
 Known issues: [docs/known-issues.md](docs/known-issues.md).
 
 ## Start
 You need: the new laptop, a USB stick of 64 GB or more, internet on the machine that builds the stick, and your
-`dkong.zip`.
+`dkong.zip`. Before you boot the stick, go into the firmware setup (F1 at the Lenovo logo on a ThinkPad) and turn
+**Secure Boot off** and **virtualization on**: the boot picker's Windows and macOS entries aren't signed yet, and
+DonkeyBox stops before wiping anything if virtualization is off.
 
 Open PowerShell **as Administrator** on the new laptop and paste:
 
@@ -141,7 +135,8 @@ Add them after `--` in the Linux one-liner, e.g. `... | bash -s -- -t`: `-t` tes
 to a Grafana Loki server, `-n` plain terminal instead of the window, `-h` list them all. Test switches only work
 inside a VM.
 
-Logs go to a JSON-lines file and the system journal (`journalctl -t donkeybox`). For the dashboard above,
+Logs go to a JSON-lines file and the system journal (`journalctl -t donkeybox`). For a Grafana dashboard
+(progress, failures, the live log),
 `cd tools/logstack && docker compose up -d` on any box with Docker, open `http://<box>:3001`, and run DonkeyBox
 with `-l http://<box>:3100`.
 
