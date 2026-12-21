@@ -267,7 +267,7 @@ HTML
   ( cd "$DASH_DIR" && exec python3 -m http.server "$port" >/dev/null 2>&1 8>&- ) &
   DASH_PID=$!
   # The address on the route out (Wi-Fi or Ethernet), not hostname -I's first one, which can be Docker's or libvirt's bridge (172.17.0.1, 192.168.122.1) that a phone can't reach
-  local ip; ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i+1); exit }}')
+  local ip; ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") { print $(i+1); exit }}' || true)   # no network: "ip" fails, and that's fine (run 27)
   if [[ -n $ip ]]; then info "Live dashboard for your phone: http://$ip:$port/"
   else info "Live dashboard: http://localhost:$port/ (no network yet; once connected, open http://<this-computer's-address>:$port/ on your phone)"; fi
 }
