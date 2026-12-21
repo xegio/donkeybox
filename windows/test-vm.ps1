@@ -34,10 +34,12 @@
 #   -NoMacOS             leave the macOS VM out of this run
 #   -SerialLog F         the VM's first serial port goes to this file (DonkeyBox writes DBX / DBX-PAUSE / DBX-RESULT
 #                        lines there); the second is the pipe \\.\pipe\donkeybox-com2, where the host answers "continue"
+#   -AskMe               normal mode: DonkeyBox asks every question, as on the real laptop, and someone types the
+#                        answers in the VM's window. No TEST_ lines and no SSH key go on the stick; implies real guests.
 #   -Kick                type the start command into the running VM (if DonkeyBox didn't start by itself)
 param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record,
       [string]$TargetImage = '', [int]$StickDisk = -1, [switch]$Offline, [ValidateSet('real','fake')][string]$Guests = 'real',
-      [switch]$NoMacOS, [string]$SerialLog = '', [switch]$Kick,
+      [switch]$NoMacOS, [string]$SerialLog = '', [switch]$Kick, [switch]$AskMe,
       [string]$Name = 'donkeybox-test',   # -Name: a second practice VM next to a kept one (own folder and disk)
       [ValidateRange(8,64)][int]$MemoryGB = 32)   # -MemoryGB 16: leave the host room when other heavy work runs
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
@@ -275,6 +277,7 @@ TEST_USER=beast
 $conf = ($conf -replace "`r", '') + "`nTEST_GUESTS=$Guests   # real = the actual installers; fake = tiny stand-ins (minutes)`nMACOS_VERSION=tahoe`n"
 if ($NoMacOS) { $conf += "ENABLE_MACOS=no`n" }
 $conf += "TEST_PASSWORD=$testPw`n"
+if ($AskMe) { $conf = (($conf -split "`n") -notmatch '^TEST_|^# Hands-off' -replace 'practice run', 'practice run in normal mode') -join "`n" }
 [IO.File]::WriteAllText("$($vol.DriveLetter):\donkeybox.conf", $conf, (New-Object Text.ASCIIEncoding))
 # VirtualBox's EFI ignores a custom logo and Ubuntu's boot splash repeats the firmware logo (BGRT):
 # tell the stick's Linux not to (bgrt_disable). The installed system gets the same through test mode.
@@ -287,9 +290,15 @@ foreach ($cfg in @("$($vol.DriveLetter):\boot\grub\grub.cfg", "$($vol.DriveLette
         }
     }
 }
-if (Test-Path "$sshKey.pub") { Copy-Item "$sshKey.pub" "$($vol.DriveLetter):\donkeybox-test.pub" -Force }
-Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green
-Say "Test password (Ubuntu user, LUKS, macOS test user): kept in $pwFile (not shown)." Yellow
+$stickPub = "$($vol.DriveLetter):\donkeybox-test.pub"
+if ($AskMe) {
+    Remove-Item $stickPub -Force -ErrorAction SilentlyContinue   # left by an earlier hands-off run
+    Say 'Practice settings written to the stick (smaller VMs, one small model). Normal mode: DonkeyBox asks its questions in the VM window.' Green
+} else {
+    if (Test-Path "$sshKey.pub") { Copy-Item "$sshKey.pub" $stickPub -Force }
+    Say 'Test settings written to the stick (smaller VMs, one small model, hands-off test mode).' Green
+    Say "Test password (Ubuntu user, LUKS, macOS test user): kept in $pwFile (not shown)." Yellow
+}
 
 # Windows must let go of the stick before the VM can own it, without blocking the VM's writes to it.
 # Fixed disks can go offline. Removable sticks can't, and "mountvol /p" makes Windows refuse the VM's raw writes
