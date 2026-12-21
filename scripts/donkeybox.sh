@@ -1142,9 +1142,7 @@ UNIT
   ok "Ollama on http://localhost:11434 with the stick's models. Open WebUI and Lemonade need the network: run sudo donkeybox online later."
 }
 
-p_ai() {
-  info "AI stack for this machine's GPU: $GPU_VENDOR"
-  [[ $OFFLINE == yes ]] && { p_ai_offline; return 0; }
+ai_gpu_memory() { # GPU memory + IOMMU settings for the models: no network needed, so offline installs get them too
   mkdir -p /etc/default/grub.d
   if [[ $GPU_VENDOR == amd ]]; then
     # iGPU memory: let the Radeon map up to AI_GTT_GIB of system RAM for models (active after a reboot).
@@ -1156,12 +1154,18 @@ p_ai() {
     echo 'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT iommu=pt"' >/etc/default/grub.d/donkeybox.cfg
   fi
   update-grub >>"$LOG_FILE" 2>&1
+  if [[ $GPU_VENDOR == amd ]]; then ok "iGPU may use ${AI_GTT_GIB} GiB for models after the next reboot"; fi
+}
+
+p_ai() {
+  info "AI stack for this machine's GPU: $GPU_VENDOR"
+  ai_gpu_memory
+  if [[ $OFFLINE == yes ]]; then p_ai_offline; mark ai_offline; return 0; fi   # ai_offline: p_ai_later adds the rest
   run_apt "Vulkan + Docker packages" install -y mesa-vulkan-drivers vulkan-tools docker.io curl jq zstd   # zstd: Ollama's installer needs it
   if [[ $GPU_VENDOR == nvidia ]]; then   # proprietary driver for CUDA; Ollama finds it by itself
     run_apt "NVIDIA driver tools" install -y ubuntu-drivers-common
     run_metered "NVIDIA driver" 0 "du -sb /usr/lib/x86_64-linux-gnu 2>/dev/null | cut -f1" -- ubuntu-drivers install
   fi
-  [[ $GPU_VENDOR == amd ]] && ok "iGPU may use ${AI_GTT_GIB} GiB for models after the next reboot"
 
   if [[ $ENABLE_LEMONADE == yes ]]; then
     info "Installing Lemonade from ppa:lemonade-team/stable (apt shows its own progress)"
@@ -1225,6 +1229,14 @@ Icon=applications-science
 DESK
     ok "Open WebUI on http://localhost:3000 (app menu: AI Workbench). First account you create is the admin."
   fi
+}
+
+p_ai_later() { # after an offline install: "sudo donkeybox" with a network adds what the stick couldn't carry
+  [[ $ENABLE_AI == yes ]] && done_phase ai_offline && ! done_phase ai_online || return 0
+  if ! curl -fsI --max-time 15 https://ollama.com >/dev/null 2>&1; then
+    warn "The rest of the AI workbench (Open WebUI, Lemonade, more models) needs the network: connect, then run sudo donkeybox again."; return 0
+  fi
+  phase ai_online "AI workbench: the parts that need the network" p_ai
 }
 
 p_cleanup() {
@@ -1512,6 +1524,7 @@ installed_main() {
       phase bootmenu2 "Boot menu"    p_bootmenu
       phase bootpicker "Boot picker" p_bootpicker
     fi
+    p_ai_later
     ok "DonkeyBox already finished. Pick Windows or macOS in the boot menu, or run /opt/donkeybox/scripts/vm/run-*.sh"; exit 0
   fi
   if [[ ! -e $(bylabel donkeybox-staging) && -f /var/lib/donkeybox/state ]]; then   # stopped halfway through cleanup
