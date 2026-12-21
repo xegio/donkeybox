@@ -994,6 +994,11 @@ claude_key() { # URL FILE: fetch a signing key, refuse it unless the fingerprint
   install -D -m 644 "$tmp" "$2"; rm -f "$tmp"
 }
 
+claude_code_source() {
+  echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main" \
+    >/etc/apt/sources.list.d/claude-code.list
+}
+
 p_claude() {
   # Claude Code (claude on PATH for everyone: /usr/bin/claude) and the Claude desktop app, from Anthropic's apt repos.
   local u=$LIVE_USER
@@ -1003,12 +1008,14 @@ p_claude() {
     if [[ ${CLAUDE_DESKTOP:-yes} == yes ]]; then
       usermod -aG kvm "$u"; echo vhost_vsock >/etc/modules-load.d/donkeybox-claude.conf; modprobe vhost_vsock 2>/dev/null || true
     fi
+    # Updates later, once online: the desktop app's package adds its own apt source, claude-code's doesn't.
+    if claude_key "file://$(pl apt/keys/claude-code.asc)" /etc/apt/keyrings/claude-code.asc; then claude_code_source
+    else warn "Claude Code won't update by itself (no trusted signing key on the stick)."; fi
     claude_check; return 0
   fi
   claude_key https://downloads.claude.ai/keys/claude-code.asc /etc/apt/keyrings/claude-code.asc \
     || die "Couldn't get Anthropic's Claude Code signing key. Check the network and rerun: it picks up here."
-  echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main" \
-    >/etc/apt/sources.list.d/claude-code.list
+  claude_code_source
   local cpk=(claude-code)
   if [[ ${CLAUDE_DESKTOP:-yes} == yes ]]; then
     if claude_key https://downloads.claude.ai/claude-desktop/key.asc /usr/share/keyrings/claude-desktop-archive-keyring.asc; then
