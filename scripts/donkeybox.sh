@@ -533,6 +533,8 @@ p_winiso() {
 }
 
 p_ubuntu_install() {
+  # The stick was left in and booted again after Ubuntu went on: never install over it (--fresh wipes this marker).
+  if [[ -f $STATE_DIR/ubuntu-installed ]]; then ok "Ubuntu is already installed on this disk: leaving it alone"; return 0; fi
   # Copy the kit onto the SSD so the installed system can pick it up after the reboot.
   rm -rf "$STATE_DIR/repo"; mkdir -p "$STATE_DIR/repo"
   # Your ROM comes along (it's yours, on your own disk) so Donkey Kong plays during the VM builds too.
