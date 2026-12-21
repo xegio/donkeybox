@@ -16,6 +16,10 @@
 
 <p align="center"><b>Turns a brand-new laptop into the best laptop ever, and lets you play Donkey Kong while it does.</b></p>
 
+<p align="center">
+  <img alt="The DonkeyBox window: Donkey Kong on the left, install progress and the live log on the right" src="docs/media/donkeybox-window.png" width="900">
+</p>
+
 > [!CAUTION]
 > **DonkeyBox erases the entire disk it installs to.** Everything on it is gone, no undo.
 > It's **alpha**: so far it has only run in VirtualBox practice runs, built for one laptop (ThinkPad P14s Gen 6 AMD).
