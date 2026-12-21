@@ -866,6 +866,18 @@ p_win_install() {
     run_metered "Windows stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- "$REPO/scripts/vm/run-windows.sh" --fake
     return 0
   fi
+  # An install cut short (power cut, crash, closed window) starts over on an empty disk: Windows can't be trusted to carry
+  # on. In run 27 the PC reset during Windows' last setup steps, and Windows then sat at "Why did my PC restart?"
+  # waiting for a click, behind the game. Only an unfinished install has this marker, so nobody's files are in there.
+  local mk=$VM_DIR/win/installing
+  if [[ -f $mk ]]; then
+    warn "The last Windows install was cut short: starting it over on an empty disk"
+    blkdiscard -f /dev/vg_win/disk >>"$LOG_FILE" 2>&1 || true
+    wipefs -a -f /dev/vg_win/disk >>"$LOG_FILE" 2>&1 || true
+    dd if=/dev/zero of=/dev/vg_win/disk bs=1M count=1024 conv=fsync status=none   # boot partition gone for sure: the install disc starts
+    ( . "$VM_DIR/win/vm.conf"; cp "${OVMF_CODE/OVMF_CODE/OVMF_VARS}" "$VM_DIR/win/OVMF_VARS.fd" )   # firmware settings as new too
+  fi
+  touch "$mk"; sync "$mk"
   local w0 rc=0; w0=$(dev_written /dev/vg_win/disk)
   run_metered_ok "Windows install (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- \
     "$REPO/scripts/vm/run-windows.sh" --install "$STAGING/downloads/Win11_donkeybox_autounattend.iso" "$STAGING/downloads/virtio-win.iso" || rc=$?
@@ -873,11 +885,8 @@ p_win_install() {
   (( rc == 0 )) || die "Windows install (GiB written to VM disk) failed (exit $rc). See $LOG_FILE"
   # The answer file powers Windows off after its first logon. A VM closed before that wrote far less.
   local w=$(( $(dev_written /dev/vg_win/disk) - w0 ))
-  if (( w <= 10 * 1024**3 )); then   # a resumed run (crash, power cut) may write less although Windows is installed: ask
-    tm && die "Windows VM stopped after writing only $(human "$w") (an install writes over 10 GiB)."
-    ask_yes "The Windows VM stopped after writing only $(human "$w"); a full install writes over 10 GiB. Did you see the Windows desktop?" n ||
-      die "Windows isn't installed yet. Run DonkeyBox again to retry."
-  fi
+  (( w > 10 * 1024**3 )) || die "Windows VM stopped after writing only $(human "$w") (an install writes over 10 GiB). Run DonkeyBox again: it starts Windows over."
+  rm -f "$mk"
   if tm; then e2e_result windows PASS "installed, first logon ran, powered off ($(human "$w") written)"; fi
 }
 
