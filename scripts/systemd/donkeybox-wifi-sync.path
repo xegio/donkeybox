@@ -2,6 +2,8 @@
 Description=DonkeyBox: watch Ubuntu's saved Wi-Fi networks
 
 [Path]
+# Ubuntu 24.04: netplan makes the connection files in /run (see wifi-sync.py)
+PathChanged=/run/NetworkManager/system-connections
 PathChanged=/etc/NetworkManager/system-connections
 
 [Install]

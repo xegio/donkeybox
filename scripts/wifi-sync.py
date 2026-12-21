@@ -15,7 +15,9 @@ import os
 import re
 import sys
 
-NM = "/etc/NetworkManager/system-connections"
+# Ubuntu 24.04 saves networks through netplan (/etc/netplan/90-NM-*.yaml): the connection files NetworkManager really
+# uses are then made in /run. The /etc folder holds only ones written there by hand or by an older system.
+NM = ["/run/NetworkManager/system-connections", "/etc/NetworkManager/system-connections"]
 STATES = ["/var/lib/donkeybox/win", "/var/lib/donkeybox/mac"]
 
 
@@ -26,8 +28,14 @@ def iwd_name(ssid, kind):
     return "=" + ssid.encode().hex() + f".{kind}"
 
 
-def networks(nm_dir):
-    for path in sorted(glob.glob(os.path.join(nm_dir, "*.nmconnection"))):
+def unescape(s):
+    # Key files write some characters as \s, \t, \;, \\ ... iwd reads the same escapes, so passwords go over as they are;
+    # the network name becomes a file name and needs the real characters.
+    return re.sub(r"\\(.)", lambda m: {"s": " ", "t": "\t", "n": "\n", "r": "\r"}.get(m[1], m[1]), s)
+
+
+def networks(nm_dirs):
+    for path in sorted(p for d in nm_dirs for p in glob.glob(os.path.join(d, "*.nmconnection"))):
         c = configparser.ConfigParser(interpolation=None, strict=False)
         try:
             c.read(path, encoding="utf-8")
@@ -35,7 +43,7 @@ def networks(nm_dir):
             continue
         if c.get("connection", "type", fallback="") not in ("wifi", "802-11-wireless"):
             continue
-        ssid = c.get("wifi", "ssid", fallback="")
+        ssid = unescape(c.get("wifi", "ssid", fallback=""))
         if not ssid or c.get("wifi", "mode", fallback="infrastructure") != "infrastructure":
             continue
         auto = c.get("connection", "autoconnect", fallback="true").lower() != "false"
@@ -44,7 +52,8 @@ def networks(nm_dir):
             psk = c.get("wifi-security", "psk", fallback="")
             if not psk:
                 continue   # password kept in the user's keyring, not on disk: nothing to copy
-            yield iwd_name(ssid, "psk"), f"[Security]\nPassphrase={psk}\n\n[Settings]\nAutoConnect={str(auto).lower()}\n"
+            key = "PreSharedKey" if re.fullmatch(r"[0-9a-fA-F]{64}", psk) else "Passphrase"
+            yield iwd_name(ssid, "psk"), f"[Security]\n{key}={psk}\n\n[Settings]\nAutoConnect={str(auto).lower()}\n"
         elif mgmt == "":
             yield iwd_name(ssid, "open"), f"[Settings]\nAutoConnect={str(auto).lower()}\n"
         # WPA-Enterprise (certificates) is left out on purpose.
@@ -52,11 +61,11 @@ def networks(nm_dir):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--nm", default=NM)
+    ap.add_argument("--nm", action="append")
     ap.add_argument("--out", action="append")
     a = ap.parse_args()
     outs = a.out or [s for s in STATES if os.path.ismount(s)]
-    nets = list(networks(a.nm))
+    nets = list(networks(a.nm or NM))
     for state in outs:
         d = os.path.join(state, "wifi")
         os.makedirs(d, mode=0o700, exist_ok=True)

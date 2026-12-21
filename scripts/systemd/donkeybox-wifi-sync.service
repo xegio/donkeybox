@@ -4,4 +4,6 @@ After=local-fs.target
 
 [Service]
 Type=oneshot
+# netplan removes and rewrites all its files on a change: let it finish first
+ExecStartPre=/usr/bin/sleep 3
 ExecStart=/usr/bin/python3 -I /opt/donkeybox/scripts/wifi-sync.py

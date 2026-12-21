@@ -531,7 +531,13 @@ p_ubuntu_install() {
   local user pw pass hash disk
   if tm; then user=$TEST_USER pw=$TEST_PASSWORD pass=$TEST_PASSWORD
   else
-    _waiting; read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}
+    # Ubuntu takes only small letters, digits, - and _ here; anything else would stop its installer after the wipe.
+    while :; do
+      _waiting; read -r -p "Ubuntu user name [beast]: " user; user=${user:-beast}; user=${user,,}
+      if [[ ! $user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then warn "Use small letters, digits, - or _ (starting with a letter, 32 at most)."
+      elif [[ $user != "$LIVE_USER" ]] && { getent passwd "$user" || getent group "$user"; } >/dev/null; then warn "Ubuntu uses the name $user itself: pick another."
+      else break; fi
+    done
     ask_secret pw "Ubuntu login password for $user"
     ask_secret pass "Ubuntu disk encryption passphrase (LUKS, asked at every boot)"
   fi
