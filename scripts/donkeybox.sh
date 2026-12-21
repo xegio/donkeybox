@@ -1299,7 +1299,8 @@ p_cleanup() {
   dk_shortcut; extras_iso
   rm -f /etc/xdg/autostart/donkeybox.desktop
   # Test runs: the test password stays nowhere once the install is done.
-  grep -rlZ '^TEST_PASSWORD=' /opt/donkeybox /var/lib/donkeybox /etc/donkeybox 2>/dev/null | xargs -0r sed -i '/^TEST_PASSWORD=/d'
+  # (|| true: a real install has no such line, and "nothing found" must not count as a failure)
+  { grep -rlZ '^TEST_PASSWORD=' /opt/donkeybox /var/lib/donkeybox /etc/donkeybox 2>/dev/null || true; } | xargs -0r sed -i '/^TEST_PASSWORD=/d'
   # Back to Ubuntu's normal Wayland desktop from the next login.
   [[ -f /etc/gdm3/custom.conf ]] && sed -i '/^# DonkeyBox: X11 while installing/{N;d}' /etc/gdm3/custom.conf
   ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
