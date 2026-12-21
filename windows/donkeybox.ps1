@@ -548,6 +548,7 @@ if ($entry) {
 } else {
     Say 'No USB boot entry found in firmware. At the Lenovo logo press F12 and pick the stick.' Yellow
 }
-Say 'Turn off Secure Boot only if the stick refuses to start (Ubuntu normally boots with it on).'
+Say 'Before you start the stick: in the BIOS (F1 at the Lenovo logo) turn Secure Boot OFF and Virtualization ON.' Yellow
+Say 'The Windows and macOS entries in the boot menu are not signed yet, so they do not start with Secure Boot on.'
 Ask 'Press Enter to reboot' | Out-Null
 shutdown /r /t 5
