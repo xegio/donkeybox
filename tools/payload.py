@@ -580,7 +580,7 @@ def item_ai(pl, a):
 def vercmp(a, b):
     """Debian version comparison (dpkg's algorithm)."""
     def split(v):
-        e, _, rest = v.rpartition(":") if ":" in v else ("0", "", v)
+        e, _, rest = v.partition(":") if ":" in v else ("0", "", v)   # the epoch ends at the FIRST colon (upstream may hold more)
         u, _, r = rest.rpartition("-") if "-" in rest else (rest, "", "0")
         return int(e or 0), u, r
 

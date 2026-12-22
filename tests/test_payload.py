@@ -164,5 +164,44 @@ class TestMain(Tmp):
         self.assertIn("MISSING Windows 11 ISO", out)
 
 
+class TestApt(unittest.TestCase):
+    ORDER = ["1.0~~", "1.0~", "1.0~rc1", "1.0", "1.0-0ubuntu1", "1.0-1", "1.0-1ubuntu1", "1.0-1.9", "1.0-1.10",
+             "1.0a", "1.0+b1", "1.0+dfsg-2", "1.0.1", "9.2p1-2", "9.2p1-2ubuntu0.1", "20240101", "1:0.9",
+             "1:2.3:4-1", "1:2.3:5-1", "2:1.0~beta", "2:1.0"]   # dpkg's own order (letters sort before "+" and ".")
+
+    def test_version_order_matches_dpkg(self):
+        for i, a in enumerate(self.ORDER):
+            for b in self.ORDER[i + 1:]:
+                self.assertEqual(pay.vercmp(a, b), -1, f"{a} < {b}"); self.assertEqual(pay.vercmp(b, a), 1, f"{b} > {a}")
+        self.assertEqual(pay.vercmp("1.0", "1.00"), 0); self.assertEqual(pay.vercmp("0:1.0", "1.0"), 0)
+        if shutil.which("dpkg"):   # the same answers as dpkg itself, where dpkg is there
+            import subprocess
+            for a, b in zip(self.ORDER, self.ORDER[1:]):
+                self.assertEqual(subprocess.run(["dpkg", "--compare-versions", a, "lt", b]).returncode, 0, f"dpkg: {a} < {b}")
+
+    def st(self, name, ver="1.0", **f):
+        return {"Package": name, "Version": ver, "Architecture": f.pop("arch", "amd64"), **{k.replace("_", "-"): v for k, v in f.items()}}
+
+    def test_resolve_follows_depends_alternatives_provides_and_newest(self):
+        # a real package in the alternatives is taken before a provider of a virtual one: either satisfies apt offline
+        idx = [self.st("app", Depends="libfoo (>= 1.0), mail-transport-agent | postfix, python3:any, editor | vim-nox", Pre_Depends="dpkg"),
+               self.st("libfoo", "1.0"), self.st("libfoo", "1.2~beta"), self.st("libfoo", "1.1"),
+               self.st("exim4", Provides="mail-transport-agent"), self.st("postfix"), self.st("nano", Provides="editor"),
+               self.st("python3", arch="all"), self.st("dpkg"), self.st("other-arch", arch="arm64"),
+               self.st("base-files", Essential="yes"), self.st("never-wanted")]
+        chosen, unresolved = pay.resolve(idx, ["app"])
+        self.assertEqual(set(chosen), {"app", "libfoo", "postfix", "nano", "python3", "dpkg", "base-files"})
+        self.assertEqual(chosen["libfoo"]["Version"], "1.2~beta")   # newest: 1.1 < 1.2~beta < 1.2
+        self.assertEqual(unresolved, [])
+        chosen, _ = pay.resolve(idx, ["app"], with_required=False)
+        self.assertNotIn("base-files", chosen)
+
+    def test_resolve_lists_what_it_cannot_find(self):
+        chosen, unresolved = pay.resolve([self.st("app", Depends="libgone, libok"), self.st("libok"), self.st("other-arch", arch="arm64")],
+                                         ["app", "missing-pkg", "other-arch"], with_required=False)
+        self.assertEqual(set(chosen), {"app", "libok"})
+        self.assertIn("missing-pkg", unresolved); self.assertIn("other-arch", unresolved); self.assertIn("app -> libgone", unresolved)
+
+
 if __name__ == "__main__":
     unittest.main()
