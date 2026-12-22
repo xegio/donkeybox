@@ -23,7 +23,7 @@ function Get-DbxMenuMarks  { @('# ---- from the Windows setup menu ----', '# ---
 function Get-DbxMenuOptions([string]$Key) {   # choices per key, first one is the default
     switch ($Key) {
         'MACOS_VERSION' { return @('tahoe', 'sequoia') }
-        'AI_MODELS'     { return @('load-it-up', 'medium', 'small') }
+        'AI_MODELS'     { if ($script:DbxMenuCustom) { return @('load-it-up', 'medium', 'small', 'custom') }; return @('load-it-up', 'medium', 'small') }
         default         { return @('yes', 'no') }
     }
 }
@@ -38,6 +38,7 @@ function Get-DbxMenuHint([string]$Key, [string]$Value) {
         'AI_MODELS:load-it-up'  { return '6 models, about 80 GB' }
         'AI_MODELS:medium'      { return '3 models, about 20 GB' }
         'AI_MODELS:small'       { return '2 small models, about 3 GB' }
+        'AI_MODELS:custom'      { $m = [string]$script:DbxMenuCustom; return "your list from donkeybox.conf: $($m.Substring(0, [Math]::Min(40, $m.Length)))" }
         'CABINET_PANEL:yes'     { return 'install progress next to the game' }
     }
     if ($Value -eq 'no') { return 'skipped' }
@@ -48,13 +49,18 @@ function Get-DbxMenuModels([string]$Preset) {   # preset -> OLLAMA_MODELS, the s
     switch ($Preset) {
         'small'  { return 'llama3.2:3b nomic-embed-text' }
         'medium' { return 'gpt-oss:20b llama3.1:8b nomic-embed-text' }
+        'custom' { if ($script:DbxMenuCustom) { return [string]$script:DbxMenuCustom }; return 'gpt-oss:20b qwen3:30b qwen3-coder:30b gemma3:27b llama3.1:8b nomic-embed-text' }
         default  { return 'gpt-oss:20b qwen3:30b qwen3-coder:30b gemma3:27b llama3.1:8b nomic-embed-text' }
     }
 }
 
-function Get-DbxMenuPreset([string]$Models) {   # OLLAMA_MODELS -> preset; anything hand-made counts as load-it-up, like menu.sh
-    foreach ($p in 'small', 'medium') { if ($Models -eq (Get-DbxMenuModels $p)) { return $p } }
-    return 'load-it-up'
+# A model list of your own in donkeybox.conf (not one of the presets): the menu shows it as "custom" and keeps it,
+# like menu.sh. (It used to count as load-it-up and was replaced with 6 models, about 80 GB.) Set by Get-DbxMenuDefaults.
+$script:DbxMenuCustom = ''
+function Get-DbxMenuPreset([string]$Models) {   # OLLAMA_MODELS -> preset, or 'custom' for a list of your own
+    foreach ($p in 'small', 'medium', 'load-it-up') { if ($Models -eq (Get-DbxMenuModels $p)) { return $p } }
+    if (-not $Models.Trim()) { return 'load-it-up' }
+    return 'custom'
 }
 
 # KEY=VALUE lines (bash syntax, as donkeybox.conf writes them) -> ordered table. Later lines win, like sourcing.
@@ -99,6 +105,7 @@ function Get-DbxMenuSkip([switch]$Yes, [switch]$NoMenu, [string]$StickConf = '')
 # Starting choices: the kit's donkeybox.conf, then the stick's own conf (an earlier menu block included).
 function Get-DbxMenuDefaults([string]$KitConf = '', [string]$StickConf = '') {
     $all = ConvertFrom-DbxConf $KitConf
+    $script:DbxMenuCustom = ''
     $stick = ConvertFrom-DbxConf $StickConf
     foreach ($k in $stick.Keys) { $all[$k] = $stick[$k] }
     $c = [ordered]@{}
@@ -110,6 +117,7 @@ function Get-DbxMenuDefaults([string]$KitConf = '', [string]$StickConf = '') {
     }
     $c['AI_MODELS'] = if ($all.Contains('AI_MODELS') -and ((Get-DbxMenuOptions 'AI_MODELS') -contains $all['AI_MODELS'])) { $all['AI_MODELS'] }
                       elseif ($all.Contains('OLLAMA_MODELS')) { Get-DbxMenuPreset $all['OLLAMA_MODELS'] } else { 'load-it-up' }
+    if ($c['AI_MODELS'] -eq 'custom') { $script:DbxMenuCustom = ([string]$all['OLLAMA_MODELS']).Trim() }
     $ordered = [ordered]@{}; foreach ($k in $keys) { $ordered[$k] = $c[$k] }
     return $ordered
 }

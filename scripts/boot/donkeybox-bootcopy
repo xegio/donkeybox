@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Keep the Windows/macOS boot entries' copies of shim and GRUB the same as Ubuntu's own (/EFI/ubuntu).
+# Runs after every apt/dpkg run (/etc/apt/apt.conf.d/99donkeybox-bootcopy) and is safe to run by hand.
+# Why: Ubuntu updates its shim and GRUB together; Secure Boot revocations (SBAT/dbx) can later block an old GRUB.
+# A copy left behind would stop Windows/macOS from booting while Ubuntu still boots fine.
+set -u
+quiet=no; [[ ${1:-} == --quiet ]] && quiet=yes
+esp=/boot/efi/EFI; src=$esp/ubuntu
+[[ -f $src/shimx64.efi && -f $src/grubx64.efi ]] || exit 0
+for d in "$esp"/donkeybox-*/; do
+  [[ -f $d/grub.cfg ]] || continue   # only entries that use Ubuntu's signed GRUB + grub.cfg
+  for f in shimx64.efi grubx64.efi mmx64.efi; do
+    [[ -f $src/$f ]] || continue
+    if ! cmp -s "$src/$f" "$d/$f"; then
+      cp "$src/$f" "$d/$f.new" && sync && mv "$d/$f.new" "$d/$f" && [[ $quiet == no ]] && echo "Updated $d$f"
+    fi
+  done
+done
+[[ $quiet == no ]] && echo "Boot entries match Ubuntu's shim and GRUB."
+exit 0

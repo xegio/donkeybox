@@ -16,7 +16,9 @@ DonkeyBox talks to this window through files in $DONKEYBOX_UI_DIR:
 
 bigsad (DONKEYBOX_BIGSAD=yes): Pac-Man instead of Donkey Kong, same window.
 """
+import ctypes
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -106,6 +108,8 @@ class DonkeyBoxWindow(Gtk.Window):
         self.game_xid = None
         self.moving_xid = None  # MAME's window while it is being moved in
         self.on_top = True
+        self._x = self._xd = None   # Xlib, for x_parent
+        self.reembeds = 0
         self.vm_hands = False   # a VM window has the person's hands: we stay out of the way
         self.stack.add_named(self.game, "game")
 
@@ -170,9 +174,38 @@ class DonkeyBoxWindow(Gtk.Window):
         try:
             out = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", MAME_TITLE], capture_output=True,
                                  text=True, timeout=2).stdout.split()
+            pids = set(subprocess.run(["pgrep", "-x", "mame"], capture_output=True, text=True, timeout=2).stdout.split())
         except (OSError, subprocess.SubprocessError):
             return None
-        return int(out[-1]) if out else None
+        # Only MAME's own window: a terminal whose title mentions MAME (a command typed in it) matches the name too,
+        # and pulling that in instead left the game floating on top of the window (practice run 28).
+        for xid in reversed(out):
+            pid = self.xdo("getwindowpid", xid).strip()
+            if pid in pids or (not pid and re.search(r"\[dkong\].* - MAME", self.xdo("getwindowname", xid))):
+                return int(xid)
+        return None
+
+    def x_parent(self, xid):
+        """The X window that holds xid, or None if it can't be asked (Xlib straight, no extra package)."""
+        try:
+            if self._x is None:
+                self._x = ctypes.cdll.LoadLibrary("libX11.so.6")
+                self._x.XOpenDisplay.restype = ctypes.c_void_p
+                self._x.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                                               ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p),
+                                               ctypes.POINTER(ctypes.c_uint)]
+                self._x.XFree.argtypes = [ctypes.c_void_p]
+                self._xd = self._x.XOpenDisplay(None)
+            if not self._xd:
+                return None
+            root, parent, kids, n = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p(), ctypes.c_uint()
+            if not self._x.XQueryTree(self._xd, xid, ctypes.byref(root), ctypes.byref(parent), ctypes.byref(kids), ctypes.byref(n)):
+                return None
+            if kids.value:
+                self._x.XFree(kids)
+            return parent.value
+        except (OSError, AttributeError):
+            return None
 
     def embed_game(self):
         # Pulling another program's window in only works on X11 (GDK_BACKEND=x11; XWayland is fine).
@@ -183,6 +216,18 @@ class DonkeyBoxWindow(Gtk.Window):
             return
         if self.game_xid and not self.xdo("getwindowname", str(self.game_xid)):
             self.on_game_gone()   # MAME closed (e.g. before a reboot)
+        elif self.game_xid and self.socket is not None and self.socket.get_window() is not None:
+            # Taken back out by the window manager (it floated on top in practice run 28): pull it in again.
+            p = self.x_parent(self.game_xid)
+            if p is not None and p != self.socket.get_window().get_xid() and self.reembeds < 5:
+                self.reembeds += 1   # at most 5 times: a window manager that keeps it out wins (no endless flicker)
+                if DEBUG:
+                    print("game window left us (parent", hex(p), "): pulling it in again", file=sys.stderr)
+                xid, self.game_xid = self.game_xid, None
+                self.moving_xid = xid
+                self.xdo("windowunmap", str(xid))
+                GLib.timeout_add(1000, self.finish_embed, xid, self.socket.get_window().get_xid())
+                return
         if self.game_xid or self.moving_xid:
             return
         xid = self.find_mame()
@@ -224,7 +269,12 @@ class DonkeyBoxWindow(Gtk.Window):
         self.xdo("windowmove", str(xid), "0", "0")
         self.fit_game()
         self.xdo("windowmap", str(xid))
-        if self.state != "waiting" and not self.term_pinned:
+        if self.state == "waiting":
+            # A question is open: the keyboard stays in the terminal. The game took it, and the answers were typed
+            # into Donkey Kong instead (practice run 29: the user name question came just as the game came in).
+            self.show_terminal()
+            return False
+        if not self.term_pinned:
             self.term_rev.set_reveal_child(False)
         self.focus_game()
         return False
@@ -400,6 +450,9 @@ class DonkeyBoxWindow(Gtk.Window):
                 self.show_terminal()
             elif self.stack.get_visible_child_name() == "game" and not self.term_pinned:
                 self.show_game()
+            elif self.term_pinned and self.stack.get_visible_child_name() == "game":
+                # Run 28: with the terminal pinned (F2) the game kept "ANSWER IN THE TERMINAL" after the answer.
+                self.pause("NO QUESTION - F1 PLAYS")
         if url != self.web_url:
             self.web_url = url
             if url:

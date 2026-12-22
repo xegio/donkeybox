@@ -34,6 +34,8 @@ for _c in "$(dirname "$REPO")/donkeybox.conf" /etc/donkeybox/donkeybox.conf; do
   # tr: a conf edited or written on Windows has CRLF line endings
   [[ -f $_c ]] && source <(tr -d '\r' < "$_c")
 done
+# a time zone name like Europe/Berlin, and one this system knows (else the log and the install fall back to Denver)
+[[ ${TIMEZONE:-} =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f /usr/share/zoneinfo/${TIMEZONE:-} ]] || TIMEZONE=America/Denver
 # ---- Command-line switches (DonkeyBox's "#ifdef DEBUG"): set once, remembered for the whole run ----
 usage() { cat <<'HELP'
 DonkeyBox: one stick rebuilds the whole laptop (Ubuntu + Windows/macOS VMs + AI workbench).
@@ -190,6 +192,27 @@ open_page() {
 }
 close_page() { [[ -n ${DONKEYBOX_UI_DIR:-} ]] && rm -f "$DONKEYBOX_UI_DIR/web"; return 0; }
 
+WIN_START=/run/donkeybox-window-start-$$ WIN_RULE=/etc/sudoers.d/zz-donkeybox-window-$$ WIN_BASH=bash
+window_handover() { # UI_DIR ARGS...: one password-free start of this run in the window's terminal (see launch_window)
+  local ui=$1 f; shift
+  command -v visudo >/dev/null || return 1
+  for f in /etc/sudoers.d/zz-donkeybox-window-*; do   # left over from a power cut: its starter in /run is gone
+    [[ -e $f && ! -e /run/donkeybox-window-start-${f##*-} ]] && rm -f "$f"
+  done
+  { printf '#!/bin/bash\n# One-time start of DonkeyBox in its window (deletes its own sudo rule first).\n'
+    printf 'rm -f %q %q\n' "$WIN_RULE" "$WIN_START"
+    printf 'exec env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR=%q bash %q' "$ui" "$SELF"; (($#)) && printf ' %q' "$@"; printf '\n'
+  } > "$WIN_START.tmp" && chmod 700 "$WIN_START.tmp" && mv -f "$WIN_START.tmp" "$WIN_START" || return 1
+  # The rule covers exactly "bash <this starter>", nothing else (bash: /run is mounted noexec, so the starter can't
+  # be run directly; practice run 29). zz-: read last, so it wins over the usual password rule.
+  WIN_BASH=$(command -v bash)
+  printf '%s ALL=(root) NOPASSWD: %s %s\n' "$LIVE_USER" "$WIN_BASH" "$WIN_START" > "$WIN_RULE.tmp"
+  if ! visudo -cqf "$WIN_RULE.tmp" >/dev/null 2>&1; then rm -f "$WIN_RULE.tmp" "$WIN_START"; return 1; fi
+  chmod 440 "$WIN_RULE.tmp"; mv -f "$WIN_RULE.tmp" "$WIN_RULE"
+  { sleep 120; rm -f "$WIN_RULE" "$WIN_START"; } 8>&- >/dev/null 2>&1 &   # the window never started: take it back
+  disown
+}
+
 # The all-in-one window: Donkey Kong, a real terminal running DonkeyBox, and web pages, in one window.
 # Opens on a desktop unless WINDOW=no / --no-window; DonkeyBox then carries on inside it (this terminal can close).
 launch_window() {
@@ -222,19 +245,46 @@ launch_window() {
     run_apt "Window parts" install -y "${need[@]}" || { warn "No all-in-one window (packages missing): carrying on here."; return 1; }
   fi
   rm -rf "$ui"; install -d -o "$LIVE_USER" -m 755 "$ui"
+  # The window's terminal is a new tty, and sudo remembers a password per tty: it asked a second time right after
+  # login (practice run 28). You already typed it for this run, so the window's terminal may start exactly this one
+  # command once, without a password: a root-only starter in /run, and a sudo rule for it that the starter deletes
+  # when it runs (or after 2 minutes, if the window never starts).
+  local cmd=(sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@")
+  if window_handover "$ui" "$@"; then cmd=(sudo "$WIN_BASH" "$WIN_START"); fi
   as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" DONKEYBOX_BIGSAD="$BIGSAD" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
-    sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@" >>/tmp/donkeybox-window.log 2>&1 &
+    "${cmd[@]}" >>/tmp/donkeybox-window.log 2>&1 &
   pid=$!; disown
   sleep 3; kill -0 "$pid" 2>/dev/null || { warn "The window didn't start (see /tmp/donkeybox-window.log): carrying on here."; return 1; }
   ok "DonkeyBox carries on in its own window: Donkey Kong, the terminal and web pages in one. You can close this one."
 }
 
+# The desktop's X display and its key (Xauthority), for windows opened from root. Not always :0: after a login by
+# hand (no auto-login) GDM puts the session on :1, and the X server lets nobody in without the key (practice run 28:
+# "xhost failed", then QEMU "gtk initialization failed" and no Windows install). Read them from the session itself.
+user_x_env() { # user_x_env USER -> sets X_DISPLAY and X_AUTH
+  local u=$1 uid pid e
+  uid=$(id -u "$u" 2>/dev/null) || uid=""
+  X_DISPLAY=${DISPLAY:-} X_AUTH=${XAUTHORITY:-}
+  if [[ -z $X_DISPLAY || -z $X_AUTH ]] && [[ -n $uid ]]; then
+    for pid in $(pgrep -u "$uid" -x gnome-shell) $(pgrep -u "$uid" -x gnome-session-b) $(pgrep -u "$uid" -x Xwayland); do   # -x sees 15 characters
+      e=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null) || continue
+      [[ -z $X_DISPLAY ]] && X_DISPLAY=$(sed -n 's/^DISPLAY=//p' <<<"$e" | head -1)
+      [[ -z $X_AUTH ]] && X_AUTH=$(sed -n 's/^XAUTHORITY=//p' <<<"$e" | head -1)
+      [[ -n $X_DISPLAY && -n $X_AUTH ]] && break
+    done
+  fi
+  [[ -z $X_AUTH && -n $uid && -f /run/user/$uid/gdm/Xauthority ]] && X_AUTH=/run/user/$uid/gdm/Xauthority
+  X_DISPLAY=${X_DISPLAY:-:0}
+  return 0
+}
+
 as_user() { # run a GUI program as the desktop user
-  local uid wl=(); uid=$(id -u "$LIVE_USER")
+  local uid wl=() xa=(); uid=$(id -u "$LIVE_USER")
   # Wayland only if the desktop really runs it (VMs without 3D often get an X11 session).
   [[ -S /run/user/$uid/${WAYLAND_DISPLAY:-wayland-0} ]] && wl=(WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}")
-  sudo -u "$LIVE_USER" env XDG_RUNTIME_DIR="/run/user/$uid" "${wl[@]}" \
-    DISPLAY="${DISPLAY:-:0}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+  user_x_env "$LIVE_USER"; [[ -n $X_AUTH ]] && xa=(XAUTHORITY="$X_AUTH")
+  sudo -u "$LIVE_USER" env XDG_RUNTIME_DIR="/run/user/$uid" "${wl[@]}" "${xa[@]}" \
+    DISPLAY="$X_DISPLAY" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
 }
 is_live() { [[ -d /cdrom/casper || -d /run/live || $(findmnt -no FSTYPE /) == overlay ]]; }
 
@@ -274,6 +324,7 @@ plan_sizes() { # plan_sizes DISK_BYTES
   info "Plan for $total GiB: Ubuntu $SZ_UBUNTU, Windows $SZ_WIN, macOS $SZ_MAC, exchange about $(( rest - SZ_UBUNTU + SZ_STAGING )) GiB"
 }
 
+# shellcheck disable=SC2120  # the optional path argument is only for the tests
 secure_boot_on() { # the firmware's own SecureBoot variable: 4 attribute bytes, then 1 = on
   local v=${1:-/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c}
   [[ -r $v ]] && [[ $(od -An -tu1 -j4 -N1 "$v" 2>/dev/null | tr -d ' ') == 1 ]]
@@ -431,10 +482,12 @@ p_donkey_kong() {
   fi
   # By name alone MAME picked the slanted face of this font: give it the upright file.
   local font=/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; [[ -f $font ]] || font="DejaVu Sans Mono"
-  as_user env DONKEYBOX_STATUS=/tmp/donkeybox-status.txt DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" DONKEYBOX_THEME="$(dbx_theme)" "${win_env[@]}" \
-    "$mame" "$game" -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
-    -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
-    -view "$view" -uifont "$font" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
+  # 8>&- on the whole background job: the game outlives a failed run, and the shell waiting on it must not keep
+  # DonkeyBox's run lock (fd 8), or a rerun says "already running in its window" (practice run 28).
+  { as_user env DONKEYBOX_STATUS=/tmp/donkeybox-status.txt DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" DONKEYBOX_THEME="$(dbx_theme)" "${win_env[@]}" \
+      "$mame" "$game" -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
+      -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
+      -view "$view" -uifont "$font" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true; } 8>&- &   # || true: closing MAME isn't a DonkeyBox failure
   ok "$title is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
 }
 # bigsad without a working Pac-Man: MAME stays installed, nothing is loaded, and the window shows a big frown.
@@ -641,7 +694,7 @@ autoinstall:
   interactive-sections: []
   locale: en_US.UTF-8
   keyboard: {layout: us}
-  timezone: America/Denver
+  timezone: ${TIMEZONE:-America/Denver}
   identity: {hostname: donkeybox, realname: '$user', username: '$user', password: '$hash'}
   storage:
     config:
@@ -656,7 +709,7 @@ autoinstall:
     - {type: partition, id: p8, device: disk0, number: $P_STAGING, size: $(psize donkeybox-staging), preserve: true}
     - {type: format, id: f1, volume: p1, fstype: fat32}
     - {type: format, id: f2, volume: p2, fstype: ext4}
-    - {type: dm_crypt, id: c5, volume: p5, key: '$q'}
+    - {type: dm_crypt, id: c5, dm_name: donkeybox-ubuntu, volume: p5, key: '$q'}
     - {type: format, id: f5, volume: c5, fstype: ext4}
     - {type: mount, id: m5, device: f5, path: /}
     - {type: mount, id: m2, device: f2, path: /boot}
@@ -877,8 +930,11 @@ EOF
 
 allow_root_display() { # QEMU runs as root (raw LVs) but shows its window on your desktop
   local u=${SUDO_USER:-}; [[ -n $u ]] || return 0
-  sudo -u "$u" env DISPLAY=:0 xhost +SI:localuser:root >/dev/null 2>&1 || warn "xhost failed; the VM window may not appear"
-  export DISPLAY=:0
+  user_x_env "$u"
+  sudo -u "$u" env DISPLAY="$X_DISPLAY" ${X_AUTH:+XAUTHORITY="$X_AUTH"} xhost +SI:localuser:root >/dev/null 2>&1 ||
+    warn "xhost failed on display $X_DISPLAY; the VM window may not appear"
+  export DISPLAY=$X_DISPLAY
+  [[ -n $X_AUTH ]] && export XAUTHORITY=$X_AUTH
 }
 
 # Ubuntu's AppArmor profile for swtpm only allows libvirt's folders: let it use ours too.
@@ -1135,21 +1191,28 @@ p_battery() { # last step: battery charge limit (default 60%), with a window tha
   esac
 }
 
+hwcheck() { # install the read-only hardware check and run it once (report in /var/log; it never stops DonkeyBox)
+  install -m 755 "$REPO/scripts/hwcheck/donkeybox-hwcheck" /usr/local/bin/donkeybox-hwcheck 2>>"$LOG_FILE" || return 0
+  tm && return 0   # a practice VM has no real hardware to check
+  info "Hardware check (Wi-Fi, graphics, sleep, battery): donkeybox-hwcheck"
+  donkeybox-hwcheck --no-net 2>&1 | tee -a "$LOG_FILE" || warn "Some hardware checks failed: see the list above (run donkeybox-hwcheck again any time)"
+}
+
 dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast: "that's all this is about")
   # bigsad: Pac-Man gets the icon instead (same places), when your pacman.zip came along.
-  local cmd=donkey-kong name="Donkey Kong"
-  [[ ${BIGSAD:-no} == yes && -f $REPO/roms/pacman.zip ]] && cmd=pac-man name=Pac-Man
-  install -m 755 "$REPO/scripts/$cmd" "/usr/local/bin/$cmd"
-  local d=/usr/share/applications/$cmd.desktop home; home=$(eval echo "~$LIVE_USER")
+  local app=donkey-kong name="Donkey Kong"
+  [[ ${BIGSAD:-no} == yes && -f $REPO/roms/pacman.zip ]] && app=pac-man name=Pac-Man
+  install -m 755 "$REPO/scripts/$app" "/usr/local/bin/$app"
+  local d=/usr/share/applications/$app.desktop home; home=$(eval echo "~$LIVE_USER")
   printf '[Desktop Entry]\nType=Application\nName=%s\nComment=Play %s (MAME)\nExec=/usr/local/bin/%s\nIcon=applications-games\nCategories=Game;ArcadeGame;\nTerminal=false\n' \
-    "$name" "$name" "$cmd" >"$d"
+    "$name" "$name" "$app" >"$d"
   install -d -o "$LIVE_USER" -g "$LIVE_USER" "$home/Desktop"
-  install -m 755 -o "$LIVE_USER" -g "$LIVE_USER" "$d" "$home/Desktop/$cmd.desktop"
+  install -m 755 -o "$LIVE_USER" -g "$LIVE_USER" "$d" "$home/Desktop/$app.desktop"
   # GNOME only launches desktop icons it trusts; pin it to the dock too. Both need the user's session (skip if none).
-  as_user gio set "$home/Desktop/$cmd.desktop" metadata::trusted true 2>/dev/null || true
+  as_user gio set "$home/Desktop/$app.desktop" metadata::trusted true 2>/dev/null || true
   local fav; fav=$(as_user gsettings get org.gnome.shell favorite-apps 2>/dev/null || true)
-  if [[ $fav == \[* && $fav != *"$cmd.desktop"* ]]; then
-    as_user gsettings set org.gnome.shell favorite-apps "${fav%]}${fav:+, }'$cmd.desktop']" 2>/dev/null || true
+  if [[ $fav == \[* && $fav != *"$app.desktop"* ]]; then
+    as_user gsettings set org.gnome.shell favorite-apps "${fav%]}${fav:+, }'$app.desktop']" 2>/dev/null || true
   fi
   ok "$name is one click away: desktop icon, dock and app grid"
 }
@@ -1471,6 +1534,17 @@ p_bootmenu() {
   ok "Boot menu: Ubuntu$([[ $ENABLE_WINDOWS == yes ]] && echo ', Windows 11')$([[ $ENABLE_MACOS == yes ]] && echo ', macOS') (5 seconds to pick at power-on)"
 }
 
+signed_grub() { # FILE: a GRUB with a Secure Boot signature (Ubuntu's signed GRUB also reads grub.cfg from its own folder)
+  python3 -I - "$1" <<'PE' 2>/dev/null
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+pe = struct.unpack_from("<I", d, 0x3c)[0]; opt = pe + 24
+dirs = opt + (112 if struct.unpack_from("<H", d, opt)[0] == 0x20b else 96)   # PE32+ or PE32
+off, size = struct.unpack_from("<II", d, dirs + 4 * 8)                       # data directory 4: certificate table
+sys.exit(0 if size > 0 and b"fw_path" in d else 1)
+PE
+}
+
 # No "Welcome to Ubuntu" window and no Software Updater pop-up over Donkey Kong (now and on later logins).
 # Icon-only boot picker (rEFInd): a penguin (or the Ubuntu logo), an apple and a Windows logo on black, nothing else.
 # GRUB stays installed underneath and boots Ubuntu straight through (hold Esc at power-on for its menu).
@@ -1503,8 +1577,12 @@ PY
   # Every entry goes through shim + GRUB, exactly like a plain Ubuntu boot. That matters: the VM volumes unlock
   # with the TPM sealed to PCR 7, and shim adds its SBAT entry to PCR 7. A path that skips shim (rEFInd straight
   # to the launcher kernel) changes PCR 7 and the TPM refuses (practice run 4).
-  # Windows/macOS: a copy of Ubuntu's shim next to a small GRUB with a built-in config that boots the launcher.
-  # (Secure Boot is off for now; with it on, that GRUB would have to be signed: see "Secure Boot" in the spec.)
+  # Windows/macOS: copies of Ubuntu's own shim and SIGNED GRUB, with a grub.cfg next to them that boots the launcher.
+  # Ubuntu's signed GRUB reads grub.cfg from its own folder first (fw_path), so no GRUB of our own is needed and
+  # these entries also pass Secure Boot (checked Dec 22 in a Secure Boot VM: Ubuntu's signed GRUB read the
+  # grub.cfg next to it; a grub-mkstandalone GRUB was refused with "Security Violation").
+  # donkeybox-bootcopy (apt hook) refreshes the copies whenever Ubuntu updates shim or GRUB, so an old copy is never
+  # left behind for a Secure Boot revocation (SBAT) to block. No signed GRUB: fall back to grub-mkstandalone.
   local ul=/EFI/ubuntu/shimx64.efi; [[ -f /boot/efi$ul ]] || ul=/EFI/ubuntu/grubx64.efi
   local cmd extra id t cfg loaders=()
   cmd=$(. /etc/default/grub 2>/dev/null; echo "${GRUB_CMDLINE_LINUX:-}")
@@ -1523,13 +1601,22 @@ linux /boot/vmlinuz root=LABEL=DBXLAUNCH ro quiet $cmd donkeybox.vm=$id $extra
 initrd /boot/initrd.img
 boot
 GRUBCFG
-    grub-mkstandalone -O x86_64-efi -o "$t/grubx64.efi" --modules="part_gpt part_msdos ext2 search search_label linux normal gzio" \
-      "boot/grub/grub.cfg=$cfg" >>"$LOG_FILE" 2>&1 || die "Couldn't build the $id boot loader (grub-mkstandalone, see $LOG_FILE)."
+    if [[ -f /boot/efi/EFI/ubuntu/shimx64.efi && -f /boot/efi/EFI/ubuntu/grubx64.efi ]] && signed_grub /boot/efi/EFI/ubuntu/grubx64.efi; then
+      cp /boot/efi/EFI/ubuntu/grubx64.efi "$t/grubx64.efi"; install -m 644 "$cfg" "$t/grub.cfg"
+      [[ -f /boot/efi/EFI/ubuntu/mmx64.efi ]] && cp /boot/efi/EFI/ubuntu/mmx64.efi "$t/"   # shim's key manager, if it needs it
+    else
+      grub-mkstandalone -O x86_64-efi -o "$t/grubx64.efi" --modules="part_gpt part_msdos ext2 search search_label linux normal gzio" \
+        "boot/grub/grub.cfg=$cfg" >>"$LOG_FILE" 2>&1 || die "Couldn't build the $id boot loader (grub-mkstandalone, see $LOG_FILE)."
+      warn "Ubuntu's signed GRUB not found: the $id entry uses an unsigned GRUB and needs Secure Boot off."
+    fi
     rm -f "$cfg"
     if [[ -f /boot/efi/EFI/ubuntu/shimx64.efi ]]; then
       cp /boot/efi/EFI/ubuntu/shimx64.efi "$t/shimx64.efi"; loaders+=("$id=/EFI/donkeybox-$id/shimx64.efi")
     else loaders+=("$id=/EFI/donkeybox-$id/grubx64.efi"); fi
   done
+  install -m 755 "$REPO/scripts/boot/donkeybox-bootcopy" /usr/local/sbin/donkeybox-bootcopy
+  printf '// DonkeyBox: keep the Windows/macOS boot entries'"'"' copies of shim and GRUB in step with Ubuntu'"'"'s\nDPkg::Post-Invoke { "[ -x /usr/local/sbin/donkeybox-bootcopy ] && /usr/local/sbin/donkeybox-bootcopy --quiet || true"; };\n' \
+    >/etc/apt/apt.conf.d/99donkeybox-bootcopy
   loader_for() { local l; for l in "${loaders[@]}"; do [[ ${l%%=*} == "$1" ]] && { echo "${l#*=}"; return; }; done; return 0; }   # no loader (VM switched off): empty, not an error
   # Our own icons (Ubuntu's rEFInd 0.13 has no apple: os_mac.png is an X; its Tux has a see-through belly).
   install -d "$esp/donkeybox-icons"; cp "$REPO/scripts/refind-icons/"*.png "$esp/donkeybox-icons/"
@@ -1606,6 +1693,7 @@ installed_main() {
     if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; fi
     dk_shortcut; extras_iso
     phase battery "Battery charge limit" p_battery
+    hwcheck
     # Finished before the boot menu existed: add it now.
     if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
       phase launcher  "Launcher OS"  p_launcher
@@ -1657,6 +1745,7 @@ installed_main() {
   fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
   phase battery      "Battery charge limit"           p_battery   # the very last step: its window waits for you
+  hwcheck
   banner "Done"; play "done"
   local vms=""   # only the VMs this install set up
   [[ $ENABLE_WINDOWS == yes ]] && vms+="  Windows: /opt/donkeybox/scripts/vm/run-windows.sh"

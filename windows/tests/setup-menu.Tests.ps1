@@ -92,8 +92,28 @@ Describe 'Get-DbxPayloadItems' {
         Get-DbxPayloadItems ([ordered]@{ ENABLE_WINDOWS = 'yes'; ENABLE_MACOS = 'yes' }) | Should -BeNullOrEmpty
     }
     It 'leaves out what a switched-off VM needs' {
-        Get-DbxPayloadItems ([ordered]@{ ENABLE_WINDOWS = 'no'; ENABLE_MACOS = 'yes' }) | Should -Be @('ubuntu', 'macos', 'mame', 'claude', 'apt', 'ai')
-        Get-DbxPayloadItems ([ordered]@{ ENABLE_WINDOWS = 'yes'; ENABLE_MACOS = 'no' }) | Should -Be @('ubuntu', 'windows', 'virtio', 'mame', 'claude', 'apt', 'ai')
+        # through a variable: the function returns the list as one object (for '$only = ...'), and Pester 6 compares
+        # piped input as given (Pester 5 unwrapped it)
+        $noWin = Get-DbxPayloadItems ([ordered]@{ ENABLE_WINDOWS = 'no'; ENABLE_MACOS = 'yes' })
+        $noWin | Should -Be @('ubuntu', 'macos', 'mame', 'claude', 'apt', 'ai')
+        $noMac = Get-DbxPayloadItems ([ordered]@{ ENABLE_WINDOWS = 'yes'; ENABLE_MACOS = 'no' })
+        $noMac | Should -Be @('ubuntu', 'windows', 'virtio', 'mame', 'claude', 'apt', 'ai')
+    }
+}
+
+Describe 'A model list of your own' {
+    AfterEach { $script:DbxMenuCustom = '' }
+    It 'shows as custom and is written back unchanged' {
+        $d = Get-DbxMenuDefaults "OLLAMA_MODELS=`"gpt-oss:20b`"`n" ''
+        $d['AI_MODELS'] | Should -Be 'custom'
+        (Get-DbxMenuOptions 'AI_MODELS') | Should -Contain 'custom'
+        Format-DbxMenuBlock $d | Should -Match ([regex]::Escape('OLLAMA_MODELS="gpt-oss:20b"'))
+    }
+    It 'keeps the presets one hop away, and shows them as presets' {
+        $d = Get-DbxMenuDefaults "OLLAMA_MODELS=`"gpt-oss:20b`"`n" ''
+        Step-DbxMenuChoice $d 'AI_MODELS'; $d['AI_MODELS'] | Should -Be 'load-it-up'
+        (Get-DbxMenuDefaults "OLLAMA_MODELS=`"$(Get-DbxMenuModels 'small')`"`n" '')['AI_MODELS'] | Should -Be 'small'
+        (Get-DbxMenuOptions 'AI_MODELS') | Should -Not -Contain 'custom'
     }
 }
 
@@ -104,6 +124,6 @@ Describe 'The live menu and this one agree' {
         foreach ($p in 'small', 'medium') { $sh | Should -Match ([regex]::Escape("$p) echo `"$(Get-DbxMenuModels $p)`"")) }
         $sh | Should -Match ([regex]::Escape("*) echo `"$(Get-DbxMenuModels 'load-it-up')`""))
         $sh | Should -Match ([regex]::Escape('MACOS_VERSION) echo "' + ((Get-DbxMenuOptions 'MACOS_VERSION') -join ' ') + '"'))
-        $sh | Should -Match ([regex]::Escape('AI_MODELS) echo "' + ((Get-DbxMenuOptions 'AI_MODELS') -join ' ') + '"'))
+        $sh | Should -Match ([regex]::Escape('AI_MODELS) echo "' + ((Get-DbxMenuOptions 'AI_MODELS') -join ' ') + '${_MENU_CUSTOM:+ custom}"'))
     }
 }

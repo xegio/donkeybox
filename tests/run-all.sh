@@ -25,7 +25,7 @@ step "apt signature check" python3 -I tests/test_payload_verify.py
 step "Ubuntu installer confirm" python3 -I tests/test_subiquity_confirm.py
 if command -v pwsh >/dev/null; then
   step "Windows setup menu (Pester)" pwsh -NoProfile -Command \
-    'if (-not (Get-Module -ListAvailable Pester | Where-Object Version -ge 5.0)) { Write-Host "Pester 5 missing: Install-Module Pester -MinimumVersion 5 -Scope CurrentUser"; exit 1 }; $r = Invoke-Pester ./windows/tests -Output Detailed -PassThru; exit $r.FailedCount'
+    'if (-not (Get-Module -ListAvailable Pester | Where-Object { $_.Version -ge [version]"5.0" })) { Write-Host "Pester 5 missing: Install-Module Pester -MinimumVersion 5 -Scope CurrentUser"; exit 1 }; $r = Invoke-Pester ./windows/tests -Output Detailed -PassThru; exit $r.FailedCount'
 else
   printf '\n== Windows setup menu (Pester): skipped, no pwsh here\n'
 fi
