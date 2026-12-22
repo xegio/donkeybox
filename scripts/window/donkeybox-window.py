@@ -364,6 +364,9 @@ class DonkeyBoxWindow(Gtk.Window):
                 self.show_terminal()
             elif self.stack.get_visible_child_name() == "game" and not self.term_pinned:
                 self.show_game()
+            elif self.term_pinned and self.stack.get_visible_child_name() == "game":
+                # Run 28: with the terminal pinned (F2) the game kept "ANSWER IN THE TERMINAL" after the answer.
+                self.pause("NO QUESTION - F1 PLAYS")
         if url != self.web_url:
             self.web_url = url
             if url:
