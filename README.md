@@ -76,7 +76,7 @@ tested in VirtualBox practice runs on the target laptop, not yet on the real har
 | Launcher OS, TPM unlock, icon boot picker, cleanup | Secure Boot (must be off for now) |
 | All-in-one window and Donkey Kong cabinet | Laptops other than the ThinkPad P14s Gen 6 AMD |
 
-Known issues: [docs/known-issues.md](docs/known-issues.md).
+Known issues: [docs/known-issues.md](docs/known-issues.md). Where it stands, decisions and plans: [docs/ROADMAP-AND-DECISIONS.md](docs/ROADMAP-AND-DECISIONS.md).
 
 ## Start
 You need: the new laptop, a USB stick of 64 GB or more, internet on the machine that builds the stick, and your
