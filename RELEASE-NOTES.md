@@ -4,6 +4,17 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- `bigsad` switch, first version (`donkeybox bigsad`, remembered for the run like the other switches): MAME is
+  installed as usual but nothing is put in it (no Donkey Kong ROM, artwork or plugin, and no ROM needed on the stick),
+  and the all-in-one window shows a big frown in the game's place, with the terminal kept up under it. Not run in
+  the real window yet. The Pac-Man theme from the ideas backlog is still to come.
+- Setup menu in the Windows stage too (windows/setup-menu.ps1): the same girder stage and choices as the live
+  session's, in the PowerShell console, after the stick is picked and before anything is erased (Q stops with nothing
+  changed). The choices go into the stick's donkeybox.conf as one marked block ending in `MENU=no`, so the live session
+  doesn't ask again, and a rebuild shows the menu again with them. Switching a VM off also keeps it off the stick:
+  no Windows ISO page, answer file, VirtIO or Windows ISO with Windows off, no macOS installer with macOS off
+  (`payload.py --only`). `-NoMenu`, `-Yes`, `-LiveOnly`, `-Refresh`, `TEST_MODE=yes` or a hand-written `MENU=no` in the
+  stick's conf skip it. Pester tests in windows/tests/setup-menu.Tests.ps1. Not yet run on Windows.
 - Power-on shows just three icons on black (rEFInd): a penguin for Linux (`BOOT_LINUX_ICON=ubuntu` for the Ubuntu logo), a Windows logo and an apple. No text,
   no tools row, 5 seconds, Ubuntu by default, touch works where the firmware allows. Windows and macOS boot the
   launcher's kernel (copied to the EFI partition, so no extra drivers); Ubuntu goes through its own GRUB, which

@@ -47,6 +47,19 @@ def ui_file(name):
     return os.path.join(UI, name)
 
 
+def bigsad_on(environ, ui_has_flag):
+    """bigsad switch (donkeybox bigsad): no Donkey Kong, a big frown where the game would be."""
+    return environ.get("DONKEYBOX_BIGSAD", "") in ("yes", "1") or ui_has_flag
+
+
+FROWN = "\u2639\ufe0f"   # frowning face emoji
+FROWN_CSS = b"#dbx-sad { color: #ffcc1a; font-size: 320px; }"
+
+
+def placeholder_text(bigsad):
+    return FROWN if bigsad else "Donkey Kong is on its way..."
+
+
 def read(name):
     try:
         with open(ui_file(name)) as f:
@@ -70,14 +83,16 @@ class DonkeyBoxWindow(Gtk.Window):
         # Main area: a stack that slides between the game and the web page.
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=350)
         self.game = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.placeholder = Gtk.Label(label="Donkey Kong is on its way...")
+        self.bigsad = bigsad_on(os.environ, os.path.exists(ui_file("bigsad")))
+        self.placeholder = Gtk.Label(label=placeholder_text(self.bigsad))
         self.placeholder.set_justify(Gtk.Justification.CENTER)
         self.placeholder.set_line_wrap(True)
         # Without the game this area is one big empty page: dark, with readable text, like the game's own.
         css = Gtk.CssProvider()
-        css.load_from_data(b"#dbx-game { background-color: #08080f; } #dbx-wait { color: #ffcc1a; font-size: 24px; }")
+        css.load_from_data(b"#dbx-game { background-color: #08080f; } #dbx-wait { color: #ffcc1a; font-size: 24px; } "
+                           + FROWN_CSS)
         self.game.set_name("dbx-game")
-        self.placeholder.set_name("dbx-wait")
+        self.placeholder.set_name("dbx-sad" if self.bigsad else "dbx-wait")
         for w in (self.game, self.placeholder):
             w.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.game.pack_start(self.placeholder, True, True, 0)
@@ -186,6 +201,8 @@ class DonkeyBoxWindow(Gtk.Window):
 
     def embed_game(self):
         # Pulling another program's window in only works on X11 (GDK_BACKEND=x11; XWayland is fine).
+        if self.bigsad:   # no game to pull in: the frown stays
+            return
         if not isinstance(Gdk.Display.get_default(), GdkX11.X11Display):
             return
         if self.game_xid and not self.xdo("getwindowname", str(self.game_xid)):
@@ -307,7 +324,8 @@ class DonkeyBoxWindow(Gtk.Window):
         if user:
             self.term_pinned = False
         if self.state != "waiting" or user:
-            self.term_rev.set_reveal_child(False if not self.child_done else True)
+            # bigsad: no cabinet side panel shows the progress, so the terminal stays up under the frown
+            self.term_rev.set_reveal_child(self.child_done or self.bigsad)
             self.resume()
         self.focus_game()
 
@@ -454,6 +472,7 @@ class DonkeyBoxWindow(Gtk.Window):
             self.present()
         self.resume()
         self.term_rev.set_reveal_child(True)
+        self.placeholder.set_name("dbx-wait")   # the end message in normal-size text, also after the bigsad frown
         code = status >> 8 if status > 255 else status
         if code == 0:
             self.placeholder.set_text("DonkeyBox is finished.\nClose this window and enjoy the best laptop ever.")

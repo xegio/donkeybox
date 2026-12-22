@@ -7,7 +7,7 @@
 set -euo pipefail
 # --fullscreen (boot menu): the VM fills the screen like a native OS.
 FULL=""; [[ ${1:-} == --fullscreen ]] && { FULL=",full-screen=on"; shift; }
-STATE=/var/lib/donkeybox/win
+STATE=${DONKEYBOX_WIN_STATE:-/var/lib/donkeybox/win}   # overridable for tests (tests/test-windows-watchdog.sh)
 # shellcheck source=/dev/null
 source "$STATE/vm.conf"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "Windows VM is already running." >&2; exit 1; }
@@ -114,11 +114,9 @@ while kill -0 "$QPID" 2>/dev/null; do
     wr=$(grep -oE '(^|; )d0 read [0-9]+ MB, wrote [0-9]+' <<<"$act" | grep -oE '[0-9]+$' || echo 0); wr=${wr:-0}
     if [[ $rd == "${last_rd:-x}" && $wr == 0 ]]; then still=$((${still:-0} + 1)); else still=0; fi; last_rd=$rd
     if [[ ${1:-} == --install ]] && (( still >= 15 && TRY < 2 )); then
-      if true; then
-        say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 15 minutes). Restarting it without the Hyper-V enlightenments."
-        kill "$QPID"; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
-        DONKEYBOX_WIN_TRY=2 exec "$0" "$@"
-      fi
+      say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 15 minutes). Restarting it without the Hyper-V enlightenments."
+      kill "$QPID"; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
+      DONKEYBOX_WIN_TRY=2 exec "$0" "$@"
     fi
   fi
   n=$(grep -c 'HV crash parameters' "$CRASHLOG" 2>/dev/null || true); n=${n:-0}
