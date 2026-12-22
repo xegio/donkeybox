@@ -16,7 +16,7 @@ Status is one of **idea**, **planned** or **done**.
 - **High-score leaderboard and install counter on GitHub** (2026-12-21, idea): a public scoreboard of Donkey Kong high scores and a count of DonkeyBox installs.
 - **Master log dashboard** (2026-12-09, planned): Loki and Grafana dashboard with lots of status meters, viewable from a phone during installs.
 - **macOS in one plain VM** (2026-12-21, planned): test the macOS install in a single non-nested VM.
-- **Secure Boot signing** (2026-12-21, idea): sign the boot chain so Secure Boot can stay on.
+- **Secure Boot signing** (2026-12-21, idea; groundwork 2026-12-22, see docs/secure-boot.md): sign the boot chain so Secure Boot can stay on. The Windows/macOS entries now pass; rEFInd and the TPM re-seal are left.
 - **Wi-Fi in the launcher** (2026-12-21, idea): the no-login launcher gets network without booting Ubuntu.
 - **Sound in the boot menu** (2026-12-21, idea): a sound when a boot menu entry is picked.
 - **Real hardware checks after the real install** (2026-12-21, planned; checker script built 2026-12-22): Wi-Fi, graphics, sleep and battery on the actual laptop. `donkeybox-hwcheck` does the checking; still to run on the real laptop.
