@@ -42,17 +42,26 @@ _menu_models() { # preset -> OLLAMA_MODELS
 }
 
 _menu_draw() { # _menu_draw CURSOR HOP
-  local cur=$1 hop=$2 i n=${#_MENU_KEYS[@]} key val who row
+  local cur=$1 hop=$2 i n=${#_MENU_KEYS[@]} key val who row lines compact=0
+  # The full menu needs 2 lines a row. In a short terminal (the DonkeyBox window's terminal panel is about 15 lines)
+  # its top was cut off (practice run 28): there it draws one line a row, with Jumpman on the row itself.
+  lines=$(tput lines 2>/dev/null) || lines=${LINES:-40}
+  ((lines < 2 * (n + 1) + 8)) && compact=1
   printf '\e[H\e[2J'
-  printf '%s   ╔══════════════════════════════════════════════════════════╗%s\n' "$C_R" "$C_0"
-  printf '%s   ║%s   %sD O N K E Y B O X%s   pick what goes on this laptop      %s║%s\n' "$C_R" "$C_0" "$C_Y$C_BOLD" "$C_0" "$C_R" "$C_0"
-  printf '%s   ╚══════════════════════════════════════════════════════════╝%s\n\n' "$C_R" "$C_0"
-  printf '        %s🦍  (@) (@) (@)%s\n' "$C_Y" "$C_0"
+  if ((compact)); then
+    printf '   %sD O N K E Y B O X%s   %spick what goes on this laptop%s   %s🦍 (@) (@)%s\n' "$C_Y$C_BOLD" "$C_0" "$C_DIM" "$C_0" "$C_Y" "$C_0"
+  else
+    printf '%s   ╔══════════════════════════════════════════════════════════╗%s\n' "$C_R" "$C_0"
+    printf '%s   ║%s   %sD O N K E Y B O X%s   pick what goes on this laptop      %s║%s\n' "$C_R" "$C_0" "$C_Y$C_BOLD" "$C_0" "$C_R" "$C_0"
+    printf '%s   ╚══════════════════════════════════════════════════════════╝%s\n\n' "$C_R" "$C_0"
+    printf '        %s🦍  (@) (@) (@)%s\n' "$C_Y" "$C_0"
+  fi
   for ((i = 0; i <= n; i++)); do
     if ((i == cur)); then
       if ((hop)); then who="${C_C}${C_BOLD} \\o/ ${C_0}"; row="     "; else who="     "; row="${C_C}${C_BOLD}  o  ${C_0}"; fi
+      ((compact && hop)) && row=$who
     else who="     "; row="     "; fi
-    printf '   %s\n' "$who"
+    ((compact)) || printf '   %s\n' "$who"
     if ((i < n)); then
       key=${_MENU_KEYS[$i]}; val=${!key}
       [[ $key == AI_MODELS && $ENABLE_AI != yes ]] && val="-"
@@ -63,7 +72,8 @@ _menu_draw() { # _menu_draw CURSOR HOP
       printf '   %s %s╪═╪═╪═%s %s▶ START THE INSTALL%s\n' "$row" "$C_R" "$C_0" "$C_Y$C_BOLD" "$C_0"
     fi
   done
-  printf '\n   %s↑/↓ climb   Space or Enter: hop to flip   Enter on START: go   q: quit%s\n' "$C_DIM" "$C_0"
+  ((compact)) || printf '\n'
+  printf '   %s↑/↓ climb   Space or Enter: hop to flip   Enter on START: go   q: quit%s\n' "$C_DIM" "$C_0"
 }
 
 _menu_flip() { # cycle KEY to its next option
