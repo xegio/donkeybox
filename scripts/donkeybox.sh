@@ -223,12 +223,33 @@ launch_window() {
   ok "DonkeyBox carries on in its own window: Donkey Kong, the terminal and web pages in one. You can close this one."
 }
 
+# The desktop's X display and its key (Xauthority), for windows opened from root. Not always :0: after a login by
+# hand (no auto-login) GDM puts the session on :1, and the X server lets nobody in without the key (practice run 28:
+# "xhost failed", then QEMU "gtk initialization failed" and no Windows install). Read them from the session itself.
+user_x_env() { # user_x_env USER -> sets X_DISPLAY and X_AUTH
+  local u=$1 uid pid e
+  uid=$(id -u "$u" 2>/dev/null) || uid=""
+  X_DISPLAY=${DISPLAY:-} X_AUTH=${XAUTHORITY:-}
+  if [[ -z $X_DISPLAY || -z $X_AUTH ]] && [[ -n $uid ]]; then
+    for pid in $(pgrep -u "$uid" -x gnome-shell) $(pgrep -u "$uid" -x gnome-session-b) $(pgrep -u "$uid" -x Xwayland); do   # -x sees 15 characters
+      e=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null) || continue
+      [[ -z $X_DISPLAY ]] && X_DISPLAY=$(sed -n 's/^DISPLAY=//p' <<<"$e" | head -1)
+      [[ -z $X_AUTH ]] && X_AUTH=$(sed -n 's/^XAUTHORITY=//p' <<<"$e" | head -1)
+      [[ -n $X_DISPLAY && -n $X_AUTH ]] && break
+    done
+  fi
+  [[ -z $X_AUTH && -n $uid && -f /run/user/$uid/gdm/Xauthority ]] && X_AUTH=/run/user/$uid/gdm/Xauthority
+  X_DISPLAY=${X_DISPLAY:-:0}
+  return 0
+}
+
 as_user() { # run a GUI program as the desktop user
-  local uid wl=(); uid=$(id -u "$LIVE_USER")
+  local uid wl=() xa=(); uid=$(id -u "$LIVE_USER")
   # Wayland only if the desktop really runs it (VMs without 3D often get an X11 session).
   [[ -S /run/user/$uid/${WAYLAND_DISPLAY:-wayland-0} ]] && wl=(WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}")
-  sudo -u "$LIVE_USER" env XDG_RUNTIME_DIR="/run/user/$uid" "${wl[@]}" \
-    DISPLAY="${DISPLAY:-:0}" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
+  user_x_env "$LIVE_USER"; [[ -n $X_AUTH ]] && xa=(XAUTHORITY="$X_AUTH")
+  sudo -u "$LIVE_USER" env XDG_RUNTIME_DIR="/run/user/$uid" "${wl[@]}" "${xa[@]}" \
+    DISPLAY="$X_DISPLAY" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
 }
 is_live() { [[ -d /cdrom/casper || -d /run/live || $(findmnt -no FSTYPE /) == overlay ]]; }
 
@@ -854,8 +875,11 @@ EOF
 
 allow_root_display() { # QEMU runs as root (raw LVs) but shows its window on your desktop
   local u=${SUDO_USER:-}; [[ -n $u ]] || return 0
-  sudo -u "$u" env DISPLAY=:0 xhost +SI:localuser:root >/dev/null 2>&1 || warn "xhost failed; the VM window may not appear"
-  export DISPLAY=:0
+  user_x_env "$u"
+  sudo -u "$u" env DISPLAY="$X_DISPLAY" ${X_AUTH:+XAUTHORITY="$X_AUTH"} xhost +SI:localuser:root >/dev/null 2>&1 ||
+    warn "xhost failed on display $X_DISPLAY; the VM window may not appear"
+  export DISPLAY=$X_DISPLAY
+  [[ -n $X_AUTH ]] && export XAUTHORITY=$X_AUTH
 }
 
 # Ubuntu's AppArmor profile for swtpm only allows libvirt's folders: let it use ours too.
