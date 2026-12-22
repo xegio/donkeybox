@@ -234,7 +234,12 @@ class DonkeyBoxWindow(Gtk.Window):
         self.xdo("windowmove", str(xid), "0", "0")
         self.fit_game()
         self.xdo("windowmap", str(xid))
-        if self.state != "waiting" and not self.term_pinned:
+        if self.state == "waiting":
+            # A question is open: the keyboard stays in the terminal. The game took it, and the answers were typed
+            # into Donkey Kong instead (practice run 29: the user name question came just as the game came in).
+            self.show_terminal()
+            return False
+        if not self.term_pinned:
             self.term_rev.set_reveal_child(False)
         self.focus_game()
         return False
