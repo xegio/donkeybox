@@ -14,7 +14,7 @@ for a in "$@"; do case $a in
   *) echo "Unknown option: $a (try --help)" >&2; exit 2 ;;
 esac; done
 
-if [[ -t 1 ]]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' D=$'\e[2m' N=$'\e[0m'; else G= Y= R= B= D= N=; fi
+if [[ -t 1 ]]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' D=$'\e[2m' N=$'\e[0m'; else G='' Y='' R='' B='' D='' N=''; fi
 PASS=0 WARN=0 FAIL=0 REPORT=""
 out() { REPORT+="$1"$'\n'; }
 row() { # STATUS AREA TEXT
