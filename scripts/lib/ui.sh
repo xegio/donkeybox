@@ -279,14 +279,18 @@ _plain() { sed -E $'s/\x1b\\[[0-9;?]*[ -\\/]*[@-~]//g; s/\x1b[()][A-Za-z0-9]//g;
 dash_status() { [[ -n $DASH_DIR ]] || return 0; _dash_status_txt=${1//\"/\'}; _dash_write "" 0 ""; }
 dash_progress() { _ship_progress "$1" "${2:-0}"; [[ -n $DASH_DIR ]] || return 0; _dash_write "$1" "$2" "$3"; }
 _dash_write() {
-  printf '{"status":"%s","label":"%s","pct":%s,"detail":"%s"}\n' "$_dash_status_txt" "${1//\"/\'}" "${2:-0}" "${3//\"/\'}" >"$DASH_DIR/status.json.tmp" &&
-    mv "$DASH_DIR/status.json.tmp" "$DASH_DIR/status.json"
+  # Each writer its own temp file ($BASHPID): a progress meter in the background and the main script write at the same
+  # moment, and with one shared name one mv took the other's file and DonkeyBox stopped ("mv: cannot stat
+  # status.txt.tmp", practice run 29, right as the Ubuntu install started). A lost update is harmless: never fatal.
+  local t=$BASHPID
+  { printf '{"status":"%s","label":"%s","pct":%s,"detail":"%s"}\n' "$_dash_status_txt" "${1//\"/\'}" "${2:-0}" "${3//\"/\'}" >"$DASH_DIR/status.json.$t.tmp" &&
+    mv -f "$DASH_DIR/status.json.$t.tmp" "$DASH_DIR/status.json"; } 2>/dev/null || true
   tail -n 60 "$LOG_FILE" 2>/dev/null | _plain >"$DASH_DIR/log.txt" || true
   # Plain ASCII copy for the Donkey Kong cabinet panel (MAME's font has no emoji).
   { printf '%s\n%s\n%s\n%s\n' "$_dash_status_txt" "$1" "${2:-0}" "$3"
     cat "$DASH_DIR/floor.txt" 2>/dev/null || echo "-"
-    tail -n 12 "$LOG_FILE" 2>/dev/null | _plain | cut -c1-400; } | tr -cd '\11\12\40-\176' >"$DASH_DIR/status.txt.tmp" &&
-    mv "$DASH_DIR/status.txt.tmp" "$DASH_DIR/status.txt"
+    tail -n 12 "$LOG_FILE" 2>/dev/null | _plain | cut -c1-400; } | tr -cd '\11\12\40-\176' >"$DASH_DIR/status.txt.$t.tmp" &&
+    mv -f "$DASH_DIR/status.txt.$t.tmp" "$DASH_DIR/status.txt" 2>/dev/null || true
 }
 # While a prompt waits for typing, tell the phone dashboard and the arcade panel.
 _ui_state() { [[ -n ${DONKEYBOX_UI_DIR:-} && -d $DONKEYBOX_UI_DIR ]] && echo "$1" >"$DONKEYBOX_UI_DIR/state"; return 0; }   # all-in-one window
