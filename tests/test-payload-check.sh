@@ -32,7 +32,7 @@ make_payload() { # a small stick: apt repo, ROM, Windows ISO, VirtIO, macOS reco
   (cd "$t/p" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs sha256sum >SHA256SUMS)
   PAYLOAD=$t/p OFFLINE=yes
 }
-run() { (TEST_MODE=${TM:-no} TEST_GUESTS=${TG:-real} ENABLE_WINDOWS=${WIN:-yes} ENABLE_MACOS=${MAC:-yes} ANSWER=${ANS:-n}; payload_check) 2>&1; }
+run() { (BIGSAD=${BS:-no} TEST_MODE=${TM:-no} TEST_GUESTS=${TG:-real} ENABLE_WINDOWS=${WIN:-yes} ENABLE_MACOS=${MAC:-yes} ANSWER=${ANS:-n}; payload_check) 2>&1; }
 
 make_payload; out=$(run); rc=$?
 check "good stick passes" '(( rc == 0 )) && [[ $out == *"all 8 files MATCH"* && $out == *"Payload complete"* ]]'
@@ -56,6 +56,11 @@ check "fake guests: Windows pieces not needed" '(( rc == 0 ))'
 make_payload; rm "$t/p/macos/BaseSystem.dmg"; (cd "$t/p" && grep -v macos SHA256SUMS >S && mv S SHA256SUMS)
 out=$(run); rc=$?
 check "no macOS recovery image: warns, carries on (network fetch)" '(( rc == 0 )) && [[ $out == *"No macOS recovery image"* ]]'
+make_payload; rm "$t/p/roms/dkong.zip"; (cd "$t/p" && grep -v roms SHA256SUMS >S && mv S SHA256SUMS)
+out=$(run); rc=$?
+check "no Donkey Kong ROM: stops and names it" '(( rc != 0 )) && [[ $out == *"missing: roms/dkong.zip"* ]]'
+out=$(BS=yes run); rc=$?
+check "bigsad: no ROM needed" '(( rc == 0 ))'
 make_payload; rm "$t/p/SHA256SUMS"; out=$(run); rc=$?
 check "no SHA256SUMS: stops" '(( rc != 0 )) && [[ $out == *"has no SHA256SUMS"* ]]'
 make_payload; touch "$t/p/apt/BAD"; out=$(run); rc=$?

@@ -53,7 +53,7 @@ payload_check() {
   # Required pieces for what this run will build.
   local miss=()
   [[ -f $(pl apt/Packages) ]] || miss+=("apt/ (offline packages)")
-  [[ -f $(pl roms/dkong.zip) || -f $ROMS/dkong.zip ]] || miss+=("roms/dkong.zip")
+  [[ ${BIGSAD:-no} == yes || -f $(pl roms/dkong.zip) || -f $ROMS/dkong.zip ]] || miss+=("roms/dkong.zip")   # bigsad: no game
   if [[ $ENABLE_WINDOWS == yes ]] && ! fake; then
     pl_glob 'windows/*.[iI][sS][oO]' >/dev/null || miss+=("windows/Win11*.iso")
     [[ -f $(pl virtio/virtio-win.iso) ]] || miss+=("virtio/virtio-win.iso")

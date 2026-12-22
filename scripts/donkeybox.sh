@@ -45,6 +45,7 @@ Usage: donkeybox [options]          (from the web: wget -qO- .../live | bash -s 
   -f, --fresh       start over (wipes the SSD again; you'll type ERASE)
   -l, --log URL     also send logs to a Grafana Loki server, e.g. -l http://pi.local:3100
   -n, --no-window   stay in this terminal (no all-in-one window with Donkey Kong, terminal and web pages)
+      bigsad        no Donkey Kong: MAME is installed but nothing is loaded, and a big frown fills the game's place
   -h, --help        this help
 
 Options are remembered for the rest of the run, across reboots. Settings: donkeybox.conf
@@ -62,11 +63,13 @@ for ((_i = 0; _i < ${#_args[@]}; _i++)); do
     -l|--log) _i=$((_i + 1)); LOG_SINK=${_args[$_i]:-}; [[ $LOG_SINK == http* ]] || { echo "--log needs a URL like http://host:3100" >&2; exit 2; }
               CLI_CONF+="LOG_SINK=$LOG_SINK"$'\n' ;;
     -n|--no-window) WINDOW=no ;;
+    bigsad|--bigsad) BIGSAD=yes; CLI_CONF+=$'BIGSAD=yes\n' ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'Unknown option: %s\n\n' "${_args[$_i]}" >&2; usage >&2; exit 2 ;;
   esac
 done
 export LOG_SINK=${LOG_SINK:-}
+export BIGSAD=${BIGSAD:-no}   # bigsad: no game, a frown in its place (ideas backlog: later a Pac-Man theme)
 # ---- Test mode (practice runs in a VM only): every question is answered from donkeybox.conf ----
 TEST_MODE=${TEST_MODE:-no}
 tm() { [[ $TEST_MODE == yes ]]; }
@@ -216,7 +219,8 @@ launch_window() {
     run_apt "Window parts" install -y "${need[@]}" || { warn "No all-in-one window (packages missing): carrying on here."; return 1; }
   fi
   rm -rf "$ui"; install -d -o "$LIVE_USER" -m 755 "$ui"
-  as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
+  [[ $BIGSAD == yes ]] && touch "$ui/bigsad"   # the window shows the frown in the game's place
+  as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" DONKEYBOX_BIGSAD="$BIGSAD" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
     sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@" >>/tmp/donkeybox-window.log 2>&1 &
   pid=$!; disown
   sleep 3; kill -0 "$pid" 2>/dev/null || { warn "The window didn't start (see /tmp/donkeybox-window.log): carrying on here."; return 1; }
@@ -386,6 +390,12 @@ p_donkey_kong() {
   # rides along in a side panel of the arcade cabinet (CABINET_PANEL=no for the game alone).
   local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins mame
   pgrep -x mame >/dev/null && return 0   # already up (started early in the window)
+  if [[ ${BIGSAD:-no} == yes ]]; then   # bigsad: MAME goes on as usual, but nothing is put in it (no ROM, no game)
+    PATH=$PATH:/usr/games command -v mame >/dev/null || run_apt "Install MAME" install -y mame
+    [[ -n ${DONKEYBOX_UI_DIR:-} ]] && touch "$DONKEYBOX_UI_DIR/bigsad"
+    info "bigsad: MAME is installed, no Donkey Kong loaded. A big frown takes its place."
+    return 0
+  fi
   ROMS=$(find_roms) || die "No dkong.zip found (kit, or a plugged-in DonkeyBox stick). No ROM, no DonkeyBox."
   if [[ $ROMS != "$REPO/roms" && -w $REPO ]]; then   # keep a copy with the kit so Donkey Kong stays after the stick is gone
     mkdir -p "$REPO/roms" && cp -f "$ROMS/dkong.zip" "$REPO/roms/" && ROMS=$REPO/roms
@@ -708,7 +718,7 @@ ubuntu_install_watch() {
 
 live_main() {
   banner "DonkeyBox $VERSION (live session)"
-  [[ -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. DonkeyBox refuses to run without Donkey Kong."
+  [[ $BIGSAD == yes || -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. DonkeyBox refuses to run without Donkey Kong."   # bigsad: no game
   warn "ALPHA: none of this has run on the real laptop yet."
   # Ubuntu opens its own "Welcome to Ubuntu: Install or Try" window at login: close it (p_ubuntu_install starts the installer itself).
   pkill -f 'ubuntu-desktop-(bootstrap|installer)' 2>/dev/null || true
