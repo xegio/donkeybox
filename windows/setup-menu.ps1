@@ -14,10 +14,11 @@
 # Dot-sourced by windows/donkeybox.ps1. Functions with no console work (everything but Show-DbxSetupMenu) are
 # covered by windows/tests/setup-menu.Tests.ps1 (Pester).
 
-$script:DbxMenuKeys   = @('ENABLE_WINDOWS', 'ENABLE_MACOS', 'MACOS_VERSION', 'ENABLE_AI', 'AI_MODELS', 'CABINET_PANEL')
-$script:DbxMenuLabels = @('Windows 11 VM', 'macOS VM', 'macOS version', 'AI workbench', 'AI models', 'Donkey Kong side panel')
-$script:DbxMenuStart  = '# ---- from the Windows setup menu ----'
-$script:DbxMenuEnd    = '# ---- end of the Windows setup menu ----'
+# Constants as functions, not script-scope variables: this file is dot-sourced from a script run through irm | iex
+# and from Pester, and a function's answer doesn't depend on which scope did the dot-sourcing.
+function Get-DbxMenuKeys   { @('ENABLE_WINDOWS', 'ENABLE_MACOS', 'MACOS_VERSION', 'ENABLE_AI', 'AI_MODELS', 'CABINET_PANEL') }
+function Get-DbxMenuLabels { @('Windows 11 VM', 'macOS VM', 'macOS version', 'AI workbench', 'AI models', 'Donkey Kong side panel') }
+function Get-DbxMenuMarks  { @('# ---- from the Windows setup menu ----', '# ---- end of the Windows setup menu ----') }
 
 function Get-DbxMenuOptions([string]$Key) {   # choices per key, first one is the default
     switch ($Key) {
@@ -73,10 +74,10 @@ function ConvertFrom-DbxConf([string]$Text) {
 # The text of a stick conf without an earlier menu block (the menu writes a fresh one). LF line endings: bash reads it.
 function Remove-DbxMenuBlock([string]$Text) {
     if (-not $Text) { return '' }
-    $out = New-Object System.Collections.Generic.List[string]; $inside = $false
+    $out = New-Object System.Collections.Generic.List[string]; $inside = $false; $marks = Get-DbxMenuMarks
     foreach ($line in ($Text -replace "`r", '') -split "`n") {
-        if ($line -eq $script:DbxMenuStart) { $inside = $true; continue }
-        if ($inside -and $line -eq $script:DbxMenuEnd) { $inside = $false; continue }
+        if ($line -eq $marks[0]) { $inside = $true; continue }
+        if ($inside -and $line -eq $marks[1]) { $inside = $false; continue }
         if (-not $inside) { $out.Add($line) }
     }
     $t = ($out -join "`n").TrimEnd("`n")
@@ -101,14 +102,15 @@ function Get-DbxMenuDefaults([string]$KitConf = '', [string]$StickConf = '') {
     $stick = ConvertFrom-DbxConf $StickConf
     foreach ($k in $stick.Keys) { $all[$k] = $stick[$k] }
     $c = [ordered]@{}
-    foreach ($k in $script:DbxMenuKeys) {
+    $keys = Get-DbxMenuKeys
+    foreach ($k in $keys) {
         if ($k -eq 'AI_MODELS') { continue }
         $opts = Get-DbxMenuOptions $k
         $c[$k] = if ($opts -contains $all[$k]) { $all[$k] } else { $opts[0] }
     }
     $c['AI_MODELS'] = if ($all.Contains('AI_MODELS') -and ((Get-DbxMenuOptions 'AI_MODELS') -contains $all['AI_MODELS'])) { $all['AI_MODELS'] }
                       elseif ($all.Contains('OLLAMA_MODELS')) { Get-DbxMenuPreset $all['OLLAMA_MODELS'] } else { 'load-it-up' }
-    $ordered = [ordered]@{}; foreach ($k in $script:DbxMenuKeys) { $ordered[$k] = $c[$k] }
+    $ordered = [ordered]@{}; foreach ($k in $keys) { $ordered[$k] = $c[$k] }
     return $ordered
 }
 
@@ -127,12 +129,13 @@ function Test-DbxMenuRowActive($Choices, [string]$Key) {   # the macOS version a
 # The donkeybox.conf block for the stick (LF line endings). AI_MODELS goes in as OLLAMA_MODELS, like menu.sh.
 function Format-DbxMenuBlock($Choices, [datetime]$When = (Get-Date)) {
     $l = New-Object System.Collections.Generic.List[string]
-    $l.Add($script:DbxMenuStart)
+    $marks = Get-DbxMenuMarks
+    $l.Add($marks[0])
     $l.Add("# Picked on $($When.ToString('yyyy-MM-dd HH:mm')) in Stage 0. Build the stick again to change them.")
     foreach ($k in 'ENABLE_WINDOWS', 'ENABLE_MACOS', 'MACOS_VERSION', 'ENABLE_AI', 'CABINET_PANEL') { $l.Add("$k=$($Choices[$k])") }
     $l.Add("OLLAMA_MODELS=`"$(Get-DbxMenuModels $Choices['AI_MODELS'])`"")
     $l.Add('MENU=no                  # picked here already: the live session does not ask again')
-    $l.Add($script:DbxMenuEnd)
+    $l.Add($marks[1])
     return ($l -join "`n") + "`n"
 }
 
@@ -168,7 +171,7 @@ function Test-DbxConsole {   # a real console with a keyboard (not ISE, not redi
 }
 
 function Write-DbxMenuFrame($Choices, [int]$Cursor, [bool]$Hop) {
-    $n = $script:DbxMenuKeys.Count
+    $keys = Get-DbxMenuKeys; $labels = Get-DbxMenuLabels; $n = $keys.Count
     try { [Console]::SetCursorPosition(0, 0) } catch { Clear-Host }
     $w = 0; try { $w = [Console]::WindowWidth - 1 } catch { $w = 100 }
     $put = { param($t, $c = 'Gray', [switch]$Same) $t = "$t"; if ($w -gt 0 -and $t.Length -gt $w) { $t = $t.Substring(0, $w) }
@@ -186,9 +189,9 @@ function Write-DbxMenuFrame($Choices, [int]$Cursor, [bool]$Hop) {
         & $put "   $who" Cyan
         Write-Host "   " -NoNewline; Write-Host $row -ForegroundColor Cyan -NoNewline; Write-Host ' H=H=H= ' -ForegroundColor Red -NoNewline
         if ($i -lt $n) {
-            $key = $script:DbxMenuKeys[$i]
+            $key = $keys[$i]
             $val = if (Test-DbxMenuRowActive $Choices $key) { [string]$Choices[$key] } else { '-' }
-            Write-Host ('{0,-24} ' -f $script:DbxMenuLabels[$i]) -NoNewline
+            Write-Host ('{0,-24} ' -f $labels[$i]) -NoNewline
             Write-Host ('[ {0,-10} ]' -f $val) -ForegroundColor $(if ($val -eq 'no' -or $val -eq '-') { 'DarkGray' } else { 'Green' }) -NoNewline
             & $put "  $(Get-DbxMenuHint $key $val)" DarkGray
         } else {
@@ -203,8 +206,9 @@ function Write-DbxMenuFrame($Choices, [int]$Cursor, [bool]$Hop) {
 # Q throws: Stage 0 runs it before anything is erased, so nothing has changed yet.
 function Show-DbxSetupMenu($Defaults) {
     if (-not (Test-DbxConsole)) { return $null }
-    $c = [ordered]@{}; foreach ($k in $script:DbxMenuKeys) { $c[$k] = $Defaults[$k] }
-    $n = $script:DbxMenuKeys.Count; $cur = 0
+    $keys = Get-DbxMenuKeys
+    $c = [ordered]@{}; foreach ($k in $keys) { $c[$k] = $Defaults[$k] }
+    $n = $keys.Count; $cur = 0
     $vis = $true; try { $vis = [Console]::CursorVisible; [Console]::CursorVisible = $false } catch { }
     try {
         Clear-Host
@@ -217,7 +221,7 @@ function Show-DbxSetupMenu($Defaults) {
                 'Q' { throw 'Setup cancelled from the menu. Nothing changed.' }
                 { $_ -in 'Spacebar', 'Enter' } {
                     if ($cur -eq $n) { if ($k.Key -eq 'Enter') { break } else { continue } }   # START needs Enter
-                    $key = $script:DbxMenuKeys[$cur]
+                    $key = $keys[$cur]
                     if (-not (Test-DbxMenuRowActive $c $key)) { continue }
                     Write-DbxMenuFrame $c $cur $true; Start-Sleep -Milliseconds 150
                     Step-DbxMenuChoice $c $key

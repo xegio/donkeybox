@@ -100,7 +100,7 @@ Describe 'Get-DbxPayloadItems' {
 Describe 'The live menu and this one agree' {
     It 'has the same keys, options and model lists as scripts/lib/menu.sh' {
         $sh = Get-Content (Join-Path $PSScriptRoot '..\..\scripts\lib\menu.sh') -Raw
-        $sh | Should -Match ([regex]::Escape('_MENU_KEYS=(' + ($script:DbxMenuKeys -join ' ') + ')'))
+        $sh | Should -Match ([regex]::Escape('_MENU_KEYS=(' + ((Get-DbxMenuKeys) -join ' ') + ')'))
         foreach ($p in 'small', 'medium') { $sh | Should -Match ([regex]::Escape("$p) echo `"$(Get-DbxMenuModels $p)`"")) }
         $sh | Should -Match ([regex]::Escape("*) echo `"$(Get-DbxMenuModels 'load-it-up')`""))
         $sh | Should -Match ([regex]::Escape('MACOS_VERSION) echo "' + ((Get-DbxMenuOptions 'MACOS_VERSION') -join ' ') + '"'))
