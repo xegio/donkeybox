@@ -1504,9 +1504,6 @@ p_bootmenu() {
   ok "Boot menu: Ubuntu$([[ $ENABLE_WINDOWS == yes ]] && echo ', Windows 11')$([[ $ENABLE_MACOS == yes ]] && echo ', macOS') (5 seconds to pick at power-on)"
 }
 
-# No "Welcome to Ubuntu" window and no Software Updater pop-up over Donkey Kong (now and on later logins).
-# Icon-only boot picker (rEFInd): a penguin (or the Ubuntu logo), an apple and a Windows logo on black, nothing else.
-# GRUB stays installed underneath and boots Ubuntu straight through (hold Esc at power-on for its menu).
 signed_grub() { # FILE: a GRUB with a Secure Boot signature (Ubuntu's signed GRUB also reads grub.cfg from its own folder)
   python3 -I - "$1" <<'PE' 2>/dev/null
 import struct, sys
@@ -1518,6 +1515,9 @@ sys.exit(0 if size > 0 and b"fw_path" in d else 1)
 PE
 }
 
+# No "Welcome to Ubuntu" window and no Software Updater pop-up over Donkey Kong (now and on later logins).
+# Icon-only boot picker (rEFInd): a penguin (or the Ubuntu logo), an apple and a Windows logo on black, nothing else.
+# GRUB stays installed underneath and boots Ubuntu straight through (hold Esc at power-on for its menu).
 p_bootpicker() {
   if [[ ${BOOT_PICKER:-refind} != refind ]]; then ok "Boot picker: GRUB's menu (BOOT_PICKER=${BOOT_PICKER})"; return 0; fi
   echo "refind refind/install_to_esp boolean false" | debconf-set-selections   # we run refind-install ourselves
