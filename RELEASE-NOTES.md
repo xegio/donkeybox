@@ -8,6 +8,15 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   installed as usual but nothing is put in it (no Donkey Kong ROM, artwork or plugin, and no ROM needed on the stick),
   and the all-in-one window shows a big frown in the game's place, with the terminal kept up under it. Not run in
   the real window yet. The Pac-Man theme from the ideas backlog is still to come.
+- `bigsad` switch, Pac-Man theme: `donkeybox bigsad` now swaps Donkey Kong for Pac-Man everywhere. MAME plays
+  `pacman` from your own `pacman.zip` (and `puckman.zip` for a split set) in a cabinet in maze colors
+  (artwork/pacman/default.lay; the panel plugin draws a dot lane and a chomper when `DONKEYBOX_THEME=pacman`).
+  Banners get original Pac-Man-style art (scripts/lib/pacman.txt, your own in donkeybox/art/pacman.txt wins) and a
+  "WAKA WAKA" line; the meters become a ghost chasing a chomper through dots to a cherry; the elevator counts levels;
+  the phone dashboard turns navy with dots; jingles are our own chomps and sweeps (chiptune.py `pacman`, your own WAVs
+  in donkeybox/sounds/pacman/); the installed desktop icon is Pac-Man. The ROM is optional: with no pacman.zip, or one
+  this MAME rejects, the first version's frown stays. The Windows stage and make-stick.sh carry pacman.zip and
+  puckman.zip to the stick when they sit next to dkong.zip. Tested here with stand-ins (no real MAME or window yet).
 - Setup menu in the Windows stage too (windows/setup-menu.ps1): the same girder stage and choices as the live
   session's, in the PowerShell console, after the stick is picked and before anything is erased (Q stops with nothing
   changed). The choices go into the stick's donkeybox.conf as one marked block ending in `MENU=no`, so the live session

@@ -58,12 +58,23 @@ die()  { play fail; printf '%s[%s] ✗ %s%s\n' "$C_R" "$(_ts)" "$*" "$C_0" >&2; 
 # secret(): shown on the terminal only, never written to the log or dashboard.
 secret() { printf '%s%s%s\n' "$C_BOLD$C_Y" "$*" "$C_0"; }
 
+# ---------- theme: Donkey Kong, or Pac-Man with the bigsad switch (donkeybox bigsad) ----------
+dbx_theme() { [[ ${BIGSAD:-no} == yes ]] && echo pacman || echo dkong; }
+
 banner() {
-  local t="$*"
-  local art; art="$(dirname "${BASH_SOURCE[0]}")/ape.txt"
-  [[ -f ${DONKEYBOX_ART:-} ]] && art=$DONKEYBOX_ART      # your own art from the stick wins
-  printf '\n%s' "$C_Y"; cat "$art"; printf '%s' "$C_0"
-  printf '%s%s%s  %sBARRELS INCOMING:%s %s%s%s\n' "$C_R" "$(printf '▀▄%.0s' $(seq 1 15))" "$C_0" "$C_R$C_BOLD" "$C_0" "$C_BOLD" "$t" "$C_0"
+  local t="$*" lib; lib=$(dirname "${BASH_SOURCE[0]}")
+  if [[ $(dbx_theme) == pacman ]]; then   # a maze, a chomper, a ghost: original art
+    local art=$lib/pacman.txt
+    [[ -f ${DONKEYBOX_PAC_ART:-} ]] && art=$DONKEYBOX_PAC_ART   # your own Pac-Man art from the stick wins
+    printf '\n%s' "$C_Y"; cat "$art"; printf '%s' "$C_0"
+    printf '%sᗧ%s%s %sᗣ%s  %sWAKA WAKA:%s %s%s%s\n' "$C_Y$C_BOLD" "$C_0" "$(printf ' •%.0s' $(seq 1 13))" "$C_R$C_BOLD" "$C_0" \
+      "$C_Y$C_BOLD" "$C_0" "$C_BOLD" "$t" "$C_0"
+  else
+    local art=$lib/ape.txt
+    [[ -f ${DONKEYBOX_ART:-} ]] && art=$DONKEYBOX_ART      # your own art from the stick wins
+    printf '\n%s' "$C_Y"; cat "$art"; printf '%s' "$C_0"
+    printf '%s%s%s  %sBARRELS INCOMING:%s %s%s%s\n' "$C_R" "$(printf '▀▄%.0s' $(seq 1 15))" "$C_0" "$C_R$C_BOLD" "$C_0" "$C_BOLD" "$t" "$C_0"
+  fi
   _logfile "==== $t"; dash_status "Phase: $t"; play phase
 }
 
@@ -156,15 +167,19 @@ run_metered() {
 run_metered_ok() { METER_NODIE=1 run_metered "$@"; }
 
 # ---------- sound: your own WAVs from the stick's donkeybox/sounds/ win, else our original chiptunes ----------
-SOUND_DIR=""
+# Pac-Man theme (bigsad): its own original jingles; your own WAVs for it go in donkeybox/sounds/pacman/.
+SOUND_DIR="" SOUND_THEME="" SOUND_OWN=""
 sound_init() { # sound_init USER_SOUNDS_DIR
-  local own=$1 gen=/tmp/donkeybox-sounds
-  python3 -I "$(dirname "${BASH_SOURCE[0]}")/chiptune.py" "$gen" 2>/dev/null || return 0
+  local own=$1 theme gen; theme=$(dbx_theme); gen=/tmp/donkeybox-sounds-$theme
+  SOUND_OWN=$own SOUND_THEME=$theme
+  [[ $theme == pacman ]] && own=$own/pacman
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/chiptune.py" "$gen" "$theme" 2>/dev/null || return 0
   SOUND_DIR=$gen
   local f; for f in phase "done" fail; do [[ -f $own/$f.wav ]] && cp -f "$own/$f.wav" "$gen/$f.wav"; done
   return 0   # without this, a missing fail.wav made the function return 1 and set -e quit silently
 }
 play() { # play phase|done|fail   (never blocks, never fails)
+  [[ -n $SOUND_THEME && $SOUND_THEME != "$(dbx_theme)" ]] && sound_init "$SOUND_OWN"   # bigsad came on after the start
   [[ -n $SOUND_DIR && -f $SOUND_DIR/$1.wav ]] || return 0
   local u=${SUDO_USER:-}; local uid; uid=$(id -u "${u:-root}")
   if [[ -n $u ]]; then sudo -u "$u" env XDG_RUNTIME_DIR=/run/user/$uid paplay "$SOUND_DIR/$1.wav" >/dev/null 2>&1 &
@@ -175,7 +190,9 @@ play() { # play phase|done|fail   (never blocks, never fails)
 # ---------- Donkey Kong-flavored meters (original art: girders, barrels, one ape) ----------
 _BARREL=(◐ ◓ ◑ ◒)
 # girder FILL WIDTH TICK: the ape throws barrels down a red girder; the rolling barrel marks progress.
+# Pac-Man theme: a ghost chases the chomper along a row of dots to the cherry.
 girder() {
+  [[ $(dbx_theme) == pacman ]] && { pac_meter "$@"; return; }
   local fill=$1 w=$2 t=$3 done='' todo='' b
   b=${_BARREL[$(( t % 4 ))]}
   ((fill > 0)) && done=$(printf '═%.0s' $(seq 1 "$fill"))
@@ -185,6 +202,7 @@ girder() {
 }
 # Unknown size: a barrel rolls back and forth on the girder.
 girder_bounce() {
+  [[ $(dbx_theme) == pacman ]] && { pac_bounce "$@"; return; }
   local pos=$1 w=$2 t=$3 l='' r='' b
   b=${_BARREL[$(( t % 4 ))]}
   ((pos > 0)) && l=$(printf '─%.0s' $(seq 1 "$pos"))
@@ -192,15 +210,35 @@ girder_bounce() {
   printf '🦍%s%s%s%s%s%s%s' "$C_R" "$l" "$C_Y$C_BOLD" "$b" "$C_0$C_R" "$r" "$C_0"
 }
 
+# ---------- Pac-Man-flavored meters (bigsad; original art: dots, a chomper, a ghost, a cherry) ----------
+_dots() { local n=$1 i out=''; for ((i = 0; i < n; i++)); do ((i % 2)) && out+=' ' || out+='•'; done; printf '%s' "$out"; }
+# pac_meter FILL WIDTH TICK: the eaten part is empty maze, the chomper opens and shuts every second.
+pac_meter() {
+  local fill=$1 w=$2 t=$3 eaten='' todo=0 p
+  p=$( ((t % 2)) && echo '●' || echo 'ᗧ')
+  ((fill > 0)) && eaten=$(printf ' %.0s' $(seq 1 "$fill"))
+  ((w - fill - 1 > 0)) && todo=$((w - fill - 1))
+  if ((fill >= w)); then printf '👻%s%s%sᗧ%s🍒' "$C_B" "${eaten:1}" "$C_Y$C_BOLD" "$C_0"   # at the cherry: same width
+  else printf '👻%s%s%s%s%s%s%s🍒' "$C_B" "$eaten" "$C_Y$C_BOLD" "$p" "$C_0" "$(_dots "$todo")" "$C_0"; fi
+}
+# Unknown size: the chomper runs back and forth through the dots, facing the way it goes.
+pac_bounce() {
+  local pos=$1 w=$2 t=$3 p
+  if (( w > 1 && t % (2 * (w - 1)) >= w - 1 )); then p='ᗤ'; else p='ᗧ'; fi   # on the way back it faces left
+  ((t % 2)) && p='●'
+  printf '👻%s%s%s%s%s%s%s' "$C_DIM" "$(_dots "$pos")" "$C_Y$C_BOLD" "$p" "$C_0$C_DIM" "$(_dots $((w - pos - 1)))" "$C_0"
+}
+
 # Elevator: overall progress through the phases. The car climbs one floor per phase.
 #   elevator CURRENT_INDEX "Title 1" "Title 2" ...   (index from 0; floors drawn top-down)
 elevator() {
-  local cur=$1; shift; local n=$# i t mark
+  local cur=$1; shift; local n=$# i t mark word=FLOOR car='▣▣▣'
   local titles=("$@")
-  printf '%s   ╔═══╗  FLOOR %d OF %d%s\n' "$C_B" $((cur + 1)) "$n" "$C_0"
+  [[ $(dbx_theme) == pacman ]] && word=LEVEL car='ᗧ••'   # Pac-Man theme: levels, the chomper rides the car
+  printf '%s   ╔═══╗  %s %d OF %d%s\n' "$C_B" "$word" $((cur + 1)) "$n" "$C_0"
   for ((i = n - 1; i >= 0; i--)); do
     t=${titles[$i]}
-    if ((i == cur)); then mark="$C_Y$C_BOLD║▣▣▣║$C_0 $C_BOLD$t  ◀ you are here$C_0"
+    if ((i == cur)); then mark="$C_Y$C_BOLD║$car║$C_0 $C_BOLD$t  ◀ you are here$C_0"
     elif ((i < cur)); then mark="$C_B║ ┃ ║$C_0 $C_DIM✓ $t$C_0"
     else mark="$C_B║ ┃ ║$C_0 $t"; fi
     printf '   %s\n' "$mark"
@@ -262,6 +300,14 @@ async function t(){try{
 }catch(e){} setTimeout(t,2000)} t();
 </script>
 HTML
+  if [[ $(dbx_theme) == pacman ]]; then   # bigsad: the same page in Pac-Man colors (dots on a navy maze, a chomper, a ghost)
+    sed -i -e 's/DonkeyBox 🦍/DonkeyBox ᗧ/; s/<h1>🦍 DonkeyBox/<h1>ᗧ DonkeyBox/; s/🛗 Floor/🍒 Level/' \
+      -e 's|<span>🦍</span>|<span>👻</span>|; s|<span>🏁</span>|<span>🍒</span>|; s|<span id=barrel>🛢️</span>|<span id=barrel>ᗧ</span>|' \
+      -e 's|^#bar{.*|#bar{position:relative;flex:1;height:14px;background:radial-gradient(circle,#ffb8ae 2px,transparent 3px) 0 0/14px 14px,#000033;border:2px solid #2121ff;border-radius:3px}|' \
+      -e 's|^#fill{.*|#fill{height:100%;background:#000033;width:0;transition:width 1s}|' \
+      -e 's|animation:roll .8s linear infinite|color:#ffd800;top:-12px;animation:chomp .4s steps(1) infinite|' \
+      -e 's|@keyframes roll{to{transform:rotate(360deg)}}|@keyframes chomp{50%{transform:scaleX(.6)}}|' "$DASH_DIR/index.html"
+  fi
   : >"$DASH_DIR/status.json"; dash_status "starting"
   # 8>&-: the server outlives a failed run, and must not keep DonkeyBox's run lock (fd 8) held, or a rerun says "already running".
   ( cd "$DASH_DIR" && exec python3 -m http.server "$port" >/dev/null 2>&1 8>&- ) &

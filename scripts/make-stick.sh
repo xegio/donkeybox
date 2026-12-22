@@ -160,6 +160,10 @@ if [[ $MODE != refresh ]]; then
     tar -C "$M1/donkeybox" --no-same-owner -xf -
   cp -R "$REPO/stick/nocloud" "$M1/nocloud"
   cp "$ROM" "$M1/donkeybox/roms/dkong.zip"
+  # bigsad's Pac-Man (optional, yours): pacman.zip, and puckman.zip for a split set, from next to dkong.zip or the kit
+  for z in pacman puckman; do
+    for d in "$ROMDIR" "$REPO/roms"; do [[ -f $d/$z.zip ]] && { cp "$d/$z.zip" "$M1/donkeybox/roms/"; ok "Your $z.zip is on board (bigsad)"; break; }; done
+  done
   for d in art sounds; do [[ -d $REPO/$d ]] && cp -R "$REPO/$d" "$M1/donkeybox/"; done
   if [[ -f $ROMDIR/ape.txt ]]; then mkdir -p "$M1/donkeybox/art"; cp "$ROMDIR/ape.txt" "$M1/donkeybox/art/"; ok "Your banner art is on board"; fi
   for w in phase "done" fail; do

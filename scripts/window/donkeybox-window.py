@@ -12,6 +12,9 @@ DonkeyBox talks to this window through files in $DONKEYBOX_UI_DIR:
   web     URL to show; removed when the page is no longer needed (written by DonkeyBox)
   pause   reason text while the game should be paused            (written here, read by the MAME plugin)
   active  exists while this window runs                          (written here)
+  nogame  bigsad with no working Pac-Man: a big frown takes the game's place  (written by DonkeyBox)
+
+bigsad (DONKEYBOX_BIGSAD=yes): Pac-Man instead of Donkey Kong, same window.
 """
 import os
 import shutil
@@ -37,25 +40,29 @@ UI = os.environ.get("DONKEYBOX_UI_DIR", "/tmp/donkeybox-ui")
 DOWNLOADS = os.path.expanduser("~/Downloads")
 DEBUG = bool(os.environ.get("DBX_DEBUG"))
 HINT = "F1 game   F2 terminal   F3 web page   F4 let other windows on top"
-# MAME names its window e.g. "Donkey Kong (US set 1) [dkong] - MAME 0.264 (LP64)"
-MAME_TITLE = r"\[dkong\]|MAME"
+# MAME names its window e.g. "Donkey Kong (US set 1) [dkong] - MAME 0.264 (LP64)", "Pac-Man (Midway) [pacman] - MAME ..."
+MAME_TITLE = r"\[dkong\]|\[pacman\]|MAME"
 
 
 def ui_file(name):
     return os.path.join(UI, name)
 
 
-def bigsad_on(environ, ui_has_flag):
-    """bigsad switch (donkeybox bigsad): no Donkey Kong, a big frown where the game would be."""
-    return environ.get("DONKEYBOX_BIGSAD", "") in ("yes", "1") or ui_has_flag
+def bigsad_on(environ):
+    """bigsad switch (donkeybox bigsad): Pac-Man instead of Donkey Kong."""
+    return environ.get("DONKEYBOX_BIGSAD", "") in ("yes", "1")
 
 
-FROWN = "\u2639\ufe0f"   # frowning face emoji
+def game_name(bigsad):
+    return "Pac-Man" if bigsad else "Donkey Kong"
+
+
+FROWN = "\u2639\ufe0f"   # frowning face emoji: bigsad, and no Pac-Man ROM that works
 FROWN_CSS = b"#dbx-sad { color: #ffcc1a; font-size: 320px; }"
 
 
-def placeholder_text(bigsad):
-    return FROWN if bigsad else "Donkey Kong is on its way..."
+def placeholder_text(bigsad, frown=False):
+    return FROWN if frown else f"{game_name(bigsad)} is on its way..."
 
 
 def read(name):
@@ -81,7 +88,8 @@ class DonkeyBoxWindow(Gtk.Window):
         # Main area: a stack that slides between the game and the web page.
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=350)
         self.game = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.bigsad = bigsad_on(os.environ, os.path.exists(ui_file("bigsad")))
+        self.bigsad = bigsad_on(os.environ)
+        self.frown = False      # bigsad without a working Pac-Man: DonkeyBox writes ui/nogame
         self.placeholder = Gtk.Label(label=placeholder_text(self.bigsad))
         self.placeholder.set_justify(Gtk.Justification.CENTER)
         self.placeholder.set_line_wrap(True)
@@ -90,7 +98,7 @@ class DonkeyBoxWindow(Gtk.Window):
         css.load_from_data(b"#dbx-game { background-color: #08080f; } #dbx-wait { color: #ffcc1a; font-size: 24px; } "
                            + FROWN_CSS)
         self.game.set_name("dbx-game")
-        self.placeholder.set_name("dbx-sad" if self.bigsad else "dbx-wait")
+        self.placeholder.set_name("dbx-wait")
         for w in (self.game, self.placeholder):
             w.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.game.pack_start(self.placeholder, True, True, 0)
@@ -168,7 +176,8 @@ class DonkeyBoxWindow(Gtk.Window):
 
     def embed_game(self):
         # Pulling another program's window in only works on X11 (GDK_BACKEND=x11; XWayland is fine).
-        if self.bigsad:   # no game to pull in: the frown stays
+        if self.frown or os.path.exists(ui_file("nogame")):   # bigsad, no game to pull in: the frown stays
+            self.show_frown()
             return
         if not isinstance(Gdk.Display.get_default(), GdkX11.X11Display):
             return
@@ -196,6 +205,15 @@ class DonkeyBoxWindow(Gtk.Window):
         self.moving_xid = xid
         self.xdo("windowunmap", str(xid))
         GLib.timeout_add(1000, self.finish_embed, xid, win.get_xid())
+
+    def show_frown(self):
+        if self.frown or self.socket is not None:
+            return
+        self.frown = True
+        self.placeholder.set_text(FROWN)
+        self.placeholder.set_name("dbx-sad")
+        if self.stack.get_visible_child_name() == "game" and self.state != "waiting":
+            self.term_rev.set_reveal_child(True)   # no cabinet side panel shows the progress: the terminal stays up
 
     def finish_embed(self, xid, parent):
         self.moving_xid = None
@@ -253,7 +271,7 @@ class DonkeyBoxWindow(Gtk.Window):
             self.game.remove(self.socket)
             self.socket = None
         if not self.child_done:
-            self.placeholder.set_text("Donkey Kong is taking a break. DonkeyBox is still working: see the terminal below.")
+            self.placeholder.set_text(f"{game_name(self.bigsad)} is taking a break. DonkeyBox is still working: see the terminal below.")
             self.term_rev.set_reveal_child(True)   # the game's side panel is gone, so progress shows here
         self.game.pack_start(self.placeholder, True, True, 0)
         self.placeholder.show()
@@ -274,8 +292,8 @@ class DonkeyBoxWindow(Gtk.Window):
         if user:
             self.term_pinned = False
         if self.state != "waiting" or user:
-            # bigsad: no cabinet side panel shows the progress, so the terminal stays up under the frown
-            self.term_rev.set_reveal_child(self.child_done or self.bigsad)
+            # bigsad frown: no cabinet side panel shows the progress, so the terminal stays up under it
+            self.term_rev.set_reveal_child(self.child_done or self.frown)
             self.resume()
         self.focus_game()
 
@@ -385,7 +403,7 @@ class DonkeyBoxWindow(Gtk.Window):
         if url != self.web_url:
             self.web_url = url
             if url:
-                self.web_label.set_text(f"DonkeyBox needs this page. Donkey Kong waits (F1 brings it back).   {url}")
+                self.web_label.set_text(f"DonkeyBox needs this page. {game_name(self.bigsad)} waits (F1 brings it back).   {url}")
                 self.web.load_uri(url)
                 self.show_web()
             elif self.stack.get_visible_child_name() == "web":

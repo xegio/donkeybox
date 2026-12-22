@@ -1,4 +1,5 @@
 -- DonkeyBox: draws live install progress into the cabinet panel (see artwork/dkong/default.lay).
+-- DONKEYBOX_THEME=pacman (the bigsad switch): the same panel in maze colors, with dots and a chomper.
 -- Reads the plain-text status file the installer writes (path in DONKEYBOX_STATUS):
 --   line 1 status, 2 label, 3 percent (-1 = unknown size), 4 detail, 5 floor, 6+ recent log lines.
 -- Everything runs inside pcall so a plugin problem can never stop the game.
@@ -14,6 +15,7 @@ function db.startplugin()
   local pause_why = nil
   local st = { status = "starting...", label = "", pct = 0, detail = "", floor = "-", log = {} }
   local tick = 0
+  local pac = os.getenv("DONKEYBOX_THEME") == "pacman"
   -- draw_* uses fractions of the whole window, but the cabinet (1600 x 1000) keeps its shape: in a wider or taller
   -- window it sits between black bars. CX/CY turn a place in the cabinet into a place in the window.
   local OX, SX, OY, SY = 0, 1, 0, 1
@@ -136,21 +138,30 @@ function db.startplugin()
     if not panel_showing() then return end
     local c = manager.machine.render.ui_container
     local y = CY(0.09)
-    c_text(y, "ELEVATOR: FLOOR " .. st.floor, 0xffffcc00); y = y + 0.05
+    c_text(y, (pac and "LEVEL " or "ELEVATOR: FLOOR ") .. st.floor, 0xffffcc00); y = y + 0.05
     y = lines(y, st.status, 0xffffffff, 3) + 0.01
     y = lines(y, st.label, 0xffffcc00, 2) + 0.005
-    -- the girder progress bar, with a barrel
-    c:draw_box(X0, y, X1, y + 0.03, 0xffb22222, 0xff2a0808)
     local p
-    if st.pct >= 0 then
-      p = math.min(st.pct, 100) / 100
-      c:draw_box(X0, y, X0 + (X1 - X0) * p, y + 0.03, 0xffff4444, 0xffcc2222)
-    else
-      p = (tick % 240) / 120; if p > 1 then p = 2 - p end
-    end
+    if st.pct >= 0 then p = math.min(st.pct, 100) / 100
+    else p = (tick % 240) / 120; if p > 1 then p = 2 - p end end
     local bw = 0.02 * SX
     local bx = X0 + (X1 - X0 - bw) * p
-    c:draw_box(bx, y - 0.005, bx + bw, y + 0.035, 0xffffcc00, (tick % 20 < 10) and 0xff8b4513 or 0xffa0522d)
+    if pac then
+      -- a maze lane: dots ahead of the chomper, eaten lane behind it; the chomper's mouth opens and shuts
+      c:draw_box(X0, y, X1, y + 0.03, 0xff2121ff, 0xff000022)
+      local n = 24
+      for i = 0, n - 1 do
+        local dx = X0 + (X1 - X0) * (i + 0.5) / n
+        if dx > bx + bw then c:draw_box(dx - 0.003 * SX, y + 0.012, dx + 0.003 * SX, y + 0.018, 0xffffb8ae, 0xffffb8ae) end
+      end
+      c:draw_box(bx, y - 0.005, bx + bw, y + 0.035, 0xffffd800, 0xffffd800)
+      if tick % 20 < 10 then c:draw_box(bx + bw * 0.5, y + 0.010, bx + bw, y + 0.020, 0xff000022, 0xff000022) end
+    else
+      -- the girder progress bar, with a barrel
+      c:draw_box(X0, y, X1, y + 0.03, 0xffb22222, 0xff2a0808)
+      if st.pct >= 0 then c:draw_box(X0, y, X0 + (X1 - X0) * p, y + 0.03, 0xffff4444, 0xffcc2222) end
+      c:draw_box(bx, y - 0.005, bx + bw, y + 0.035, 0xffffcc00, (tick % 20 < 10) and 0xff8b4513 or 0xffa0522d)
+    end
     y = y + 0.05
     local d = st.detail
     if st.pct >= 0 then d = string.format("%d%%  %s", st.pct, st.detail) end
@@ -171,8 +182,8 @@ function db.startplugin()
     while #rows > 0 and y + #rows * LH > bottom - 0.005 do table.remove(rows, 1) end
     for _, r in ipairs(rows) do c_text(y, r, 0xff33ff33); y = y + LH end
     if tick % 60 < 30 then c_text(y, "_", 0xff33ff33) end   -- blinking cursor
-    local keys = "5 = COIN   1 = START   ARROWS + CTRL = JUMP"
-    if width(keys) > X1 - X0 then keys = "5=COIN 1=START ARROWS+CTRL=JUMP" end
+    local keys = pac and "5 = COIN   1 = START   ARROWS = MOVE" or "5 = COIN   1 = START   ARROWS + CTRL = JUMP"
+    if width(keys) > X1 - X0 then keys = pac and "5=COIN 1=START ARROWS=MOVE" or "5=COIN 1=START ARROWS+CTRL=JUMP" end
     c_text(CY(0.90), keys, 0xff8888aa)
   end
 
