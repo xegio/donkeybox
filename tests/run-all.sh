@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Runs every DonkeyBox test that needs no VM, no stick and no root:  bash tests/run-all.sh
-# shellcheck over the shell scripts, the macOS install script with macOS's tools stubbed, the live setup menu driven
+# Covers: shellcheck over the shell scripts, the macOS install script with macOS's tools stubbed, the live setup menu driven
 # by keystrokes, and the Windows setup menu's Pester tests when PowerShell 7 (pwsh) is installed.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 rc=0
 step() { printf '\n== %s\n' "$1"; shift; "$@" || { echo "FAILED: $*"; rc=1; }; }
 shfiles=$( (git ls-files '*.sh'; git ls-files | xargs file | grep -i 'shell script' | cut -d: -f1) | sort -u)
