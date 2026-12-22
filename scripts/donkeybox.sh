@@ -1178,6 +1178,13 @@ p_battery() { # last step: battery charge limit (default 60%), with a window tha
   esac
 }
 
+hwcheck() { # install the read-only hardware check and run it once (report in /var/log; it never stops DonkeyBox)
+  install -m 755 "$REPO/scripts/hwcheck/donkeybox-hwcheck" /usr/local/bin/donkeybox-hwcheck 2>>"$LOG_FILE" || return 0
+  tm && return 0   # a practice VM has no real hardware to check
+  info "Hardware check (Wi-Fi, graphics, sleep, battery): donkeybox-hwcheck"
+  donkeybox-hwcheck --no-net 2>&1 | tee -a "$LOG_FILE" || warn "Some hardware checks failed: see the list above (run donkeybox-hwcheck again any time)"
+}
+
 dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast: "that's all this is about")
   install -m 755 "$REPO/scripts/donkey-kong" /usr/local/bin/donkey-kong
   local d=/usr/share/applications/donkey-kong.desktop home; home=$(eval echo "~$LIVE_USER")
@@ -1510,6 +1517,17 @@ p_bootmenu() {
   ok "Boot menu: Ubuntu$([[ $ENABLE_WINDOWS == yes ]] && echo ', Windows 11')$([[ $ENABLE_MACOS == yes ]] && echo ', macOS') (5 seconds to pick at power-on)"
 }
 
+signed_grub() { # FILE: a GRUB with a Secure Boot signature (Ubuntu's signed GRUB also reads grub.cfg from its own folder)
+  python3 -I - "$1" <<'PE' 2>/dev/null
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+pe = struct.unpack_from("<I", d, 0x3c)[0]; opt = pe + 24
+dirs = opt + (112 if struct.unpack_from("<H", d, opt)[0] == 0x20b else 96)   # PE32+ or PE32
+off, size = struct.unpack_from("<II", d, dirs + 4 * 8)                       # data directory 4: certificate table
+sys.exit(0 if size > 0 and b"fw_path" in d else 1)
+PE
+}
+
 # No "Welcome to Ubuntu" window and no Software Updater pop-up over Donkey Kong (now and on later logins).
 # Icon-only boot picker (rEFInd): a penguin (or the Ubuntu logo), an apple and a Windows logo on black, nothing else.
 # GRUB stays installed underneath and boots Ubuntu straight through (hold Esc at power-on for its menu).
@@ -1542,8 +1560,12 @@ PY
   # Every entry goes through shim + GRUB, exactly like a plain Ubuntu boot. That matters: the VM volumes unlock
   # with the TPM sealed to PCR 7, and shim adds its SBAT entry to PCR 7. A path that skips shim (rEFInd straight
   # to the launcher kernel) changes PCR 7 and the TPM refuses (practice run 4).
-  # Windows/macOS: a copy of Ubuntu's shim next to a small GRUB with a built-in config that boots the launcher.
-  # (Secure Boot is off for now; with it on, that GRUB would have to be signed: see "Secure Boot" in the spec.)
+  # Windows/macOS: copies of Ubuntu's own shim and SIGNED GRUB, with a grub.cfg next to them that boots the launcher.
+  # Ubuntu's signed GRUB reads grub.cfg from its own folder first (fw_path), so no GRUB of our own is needed and
+  # these entries also pass Secure Boot (checked Dec 22 in a Secure Boot VM: Ubuntu's signed GRUB read the
+  # grub.cfg next to it; a grub-mkstandalone GRUB was refused with "Security Violation").
+  # donkeybox-bootcopy (apt hook) refreshes the copies whenever Ubuntu updates shim or GRUB, so an old copy is never
+  # left behind for a Secure Boot revocation (SBAT) to block. No signed GRUB: fall back to grub-mkstandalone.
   local ul=/EFI/ubuntu/shimx64.efi; [[ -f /boot/efi$ul ]] || ul=/EFI/ubuntu/grubx64.efi
   local cmd extra id t cfg loaders=()
   cmd=$(. /etc/default/grub 2>/dev/null; echo "${GRUB_CMDLINE_LINUX:-}")
@@ -1562,13 +1584,22 @@ linux /boot/vmlinuz root=LABEL=DBXLAUNCH ro quiet $cmd donkeybox.vm=$id $extra
 initrd /boot/initrd.img
 boot
 GRUBCFG
-    grub-mkstandalone -O x86_64-efi -o "$t/grubx64.efi" --modules="part_gpt part_msdos ext2 search search_label linux normal gzio" \
-      "boot/grub/grub.cfg=$cfg" >>"$LOG_FILE" 2>&1 || die "Couldn't build the $id boot loader (grub-mkstandalone, see $LOG_FILE)."
+    if [[ -f /boot/efi/EFI/ubuntu/shimx64.efi && -f /boot/efi/EFI/ubuntu/grubx64.efi ]] && signed_grub /boot/efi/EFI/ubuntu/grubx64.efi; then
+      cp /boot/efi/EFI/ubuntu/grubx64.efi "$t/grubx64.efi"; install -m 644 "$cfg" "$t/grub.cfg"
+      [[ -f /boot/efi/EFI/ubuntu/mmx64.efi ]] && cp /boot/efi/EFI/ubuntu/mmx64.efi "$t/"   # shim's key manager, if it needs it
+    else
+      grub-mkstandalone -O x86_64-efi -o "$t/grubx64.efi" --modules="part_gpt part_msdos ext2 search search_label linux normal gzio" \
+        "boot/grub/grub.cfg=$cfg" >>"$LOG_FILE" 2>&1 || die "Couldn't build the $id boot loader (grub-mkstandalone, see $LOG_FILE)."
+      warn "Ubuntu's signed GRUB not found: the $id entry uses an unsigned GRUB and needs Secure Boot off."
+    fi
     rm -f "$cfg"
     if [[ -f /boot/efi/EFI/ubuntu/shimx64.efi ]]; then
       cp /boot/efi/EFI/ubuntu/shimx64.efi "$t/shimx64.efi"; loaders+=("$id=/EFI/donkeybox-$id/shimx64.efi")
     else loaders+=("$id=/EFI/donkeybox-$id/grubx64.efi"); fi
   done
+  install -m 755 "$REPO/scripts/boot/donkeybox-bootcopy" /usr/local/sbin/donkeybox-bootcopy
+  printf '// DonkeyBox: keep the Windows/macOS boot entries'"'"' copies of shim and GRUB in step with Ubuntu'"'"'s\nDPkg::Post-Invoke { "[ -x /usr/local/sbin/donkeybox-bootcopy ] && /usr/local/sbin/donkeybox-bootcopy --quiet || true"; };\n' \
+    >/etc/apt/apt.conf.d/99donkeybox-bootcopy
   loader_for() { local l; for l in "${loaders[@]}"; do [[ ${l%%=*} == "$1" ]] && { echo "${l#*=}"; return; }; done; return 0; }   # no loader (VM switched off): empty, not an error
   # Our own icons (Ubuntu's rEFInd 0.13 has no apple: os_mac.png is an X; its Tux has a see-through belly).
   install -d "$esp/donkeybox-icons"; cp "$REPO/scripts/refind-icons/"*.png "$esp/donkeybox-icons/"
@@ -1645,6 +1676,7 @@ installed_main() {
     if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; fi
     dk_shortcut; extras_iso
     phase battery "Battery charge limit" p_battery
+    hwcheck
     # Finished before the boot menu existed: add it now.
     if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
       phase launcher  "Launcher OS"  p_launcher
@@ -1696,6 +1728,7 @@ installed_main() {
   fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
   phase battery      "Battery charge limit"           p_battery   # the very last step: its window waits for you
+  hwcheck
   banner "Done"; play "done"
   local vms=""   # only the VMs this install set up
   [[ $ENABLE_WINDOWS == yes ]] && vms+="  Windows: /opt/donkeybox/scripts/vm/run-windows.sh"

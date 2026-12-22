@@ -181,6 +181,10 @@ at the end it's wiped and becomes the exchange partition. Sizes follow the disk 
   itself in the Windows VM at logon, and a double-click installer in the macOS VM.
 - **Battery charge limit** (`BATTERY_LIMIT=60`): stops charging at 60% for a mostly-plugged-in laptop, with a window
   that explains why and a one-click "Charge to 100% once".
+- **Hardware check** (`donkeybox-hwcheck`): at the end of the install, a read-only report on what works on this
+  laptop: virtualization, graphics driver and GPU memory, NPU, Wi-Fi link, Bluetooth, sound, camera, touch,
+  fingerprint, sleep mode, battery health and charge limit, TPM, encryption and SSD health. Run it again any time;
+  `sudo donkeybox-hwcheck --sleep` also tries a real 20-second sleep and checks that Wi-Fi comes back.
 - **Donkey Kong in one click** after the install: on the Ubuntu desktop and dock, a desktop shortcut in the
   Windows VM, and a Donkey Kong app in the macOS VM (double-click installer on the DonkeyBox Extras disc).
 
