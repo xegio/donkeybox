@@ -433,10 +433,12 @@ p_donkey_kong() {
   fi
   # By name alone MAME picked the slanted face of this font: give it the upright file.
   local font=/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; [[ -f $font ]] || font="DejaVu Sans Mono"
-  as_user env DONKEYBOX_STATUS=/tmp/donkeybox-status.txt DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" "${win_env[@]}" \
-    "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
-    -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
-    -view "$view" -uifont "$font" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true &   # || true: closing MAME isn't a DonkeyBox failure
+  # 8>&- on the whole background job: the game outlives a failed run, and the shell waiting on it must not keep
+  # DonkeyBox's run lock (fd 8), or a rerun says "already running in its window" (practice run 28).
+  { as_user env DONKEYBOX_STATUS=/tmp/donkeybox-status.txt DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" "${win_env[@]}" \
+      "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
+      -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
+      -view "$view" -uifont "$font" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true; } 8>&- &   # || true: closing MAME isn't a DonkeyBox failure
   ok "Donkey Kong is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
 }
 
