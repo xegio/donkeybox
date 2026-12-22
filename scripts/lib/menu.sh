@@ -13,7 +13,7 @@ _MENU_LABELS=("Windows 11 VM" "macOS VM" "macOS version" "AI workbench" "AI mode
 _menu_opts() { # choices per key
   case $1 in
     MACOS_VERSION) echo "tahoe sequoia" ;;
-    AI_MODELS) echo "load-it-up medium small" ;;
+    AI_MODELS) echo "load-it-up medium small${_MENU_CUSTOM:+ custom}" ;;
     *) echo "yes no" ;;
   esac
 }
@@ -27,6 +27,7 @@ _menu_hint() {
     AI_MODELS:load-it-up) echo "6 models, about 80 GB" ;;
     AI_MODELS:medium) echo "3 models, about 20 GB" ;;
     AI_MODELS:small) echo "2 small models, about 3 GB" ;;
+    AI_MODELS:custom) echo "your list from donkeybox.conf: ${_MENU_CUSTOM:0:40}" ;;
     CABINET_PANEL:yes) echo "install progress next to the game" ;;
     *:no) echo "skipped" ;;
   esac
@@ -34,6 +35,7 @@ _menu_hint() {
 _menu_models() { # preset -> OLLAMA_MODELS
   case $1 in
     small) echo "llama3.2:3b nomic-embed-text" ;;
+    custom) echo "$_MENU_CUSTOM" ;;
     medium) echo "gpt-oss:20b llama3.1:8b nomic-embed-text" ;;
     *) echo "gpt-oss:20b qwen3:30b qwen3-coder:30b gemma3:27b llama3.1:8b nomic-embed-text" ;;
   esac
@@ -82,9 +84,15 @@ _menu_barrel_run() { local i
 setup_menu() { # setup_menu OUT_FILE
   local out=$1 cur=0 n=${#_MENU_KEYS[@]} k k2 k3
   [[ ${TEST_MODE:-no} == yes || ${MENU:-yes} == no || ! -t 0 || ! -t 1 ]] && return 0
-  AI_MODELS=${AI_MODELS:-load-it-up}
-  [[ $OLLAMA_MODELS == "$(_menu_models small)" ]] && AI_MODELS=small
-  [[ $OLLAMA_MODELS == "$(_menu_models medium)" ]] && AI_MODELS=medium
+  # The models already chosen in donkeybox.conf: one of the presets, or a list of their own ("custom"), which the
+  # menu must keep. (It used to show any other list as load-it-up and replace it with 6 models, 80 GB, at START.)
+  _MENU_CUSTOM=""; AI_MODELS=load-it-up
+  case ${OLLAMA_MODELS:-} in
+    "$(_menu_models small)") AI_MODELS=small ;;
+    "$(_menu_models medium)") AI_MODELS=medium ;;
+    "$(_menu_models load-it-up)"|"") ;;
+    *) _MENU_CUSTOM=$OLLAMA_MODELS; AI_MODELS=custom ;;
+  esac
   _waiting 2>/dev/null || true
   printf '\e[?25l'
   while true; do
