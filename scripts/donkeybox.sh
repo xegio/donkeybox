@@ -47,6 +47,7 @@ Usage: donkeybox [options]          (from the web: wget -qO- .../live | bash -s 
   -f, --fresh       start over (wipes the SSD again; you'll type ERASE)
   -l, --log URL     also send logs to a Grafana Loki server, e.g. -l http://pi.local:3100
   -n, --no-window   stay in this terminal (no all-in-one window with Donkey Kong, terminal and web pages)
+      bigsad        no Donkey Kong: MAME is installed but nothing is loaded, and a big frown fills the game's place
   -h, --help        this help
 
 Options are remembered for the rest of the run, across reboots. Settings: donkeybox.conf
@@ -64,11 +65,13 @@ for ((_i = 0; _i < ${#_args[@]}; _i++)); do
     -l|--log) _i=$((_i + 1)); LOG_SINK=${_args[$_i]:-}; [[ $LOG_SINK == http* ]] || { echo "--log needs a URL like http://host:3100" >&2; exit 2; }
               CLI_CONF+="LOG_SINK=$LOG_SINK"$'\n' ;;
     -n|--no-window) WINDOW=no ;;
+    bigsad|--bigsad) BIGSAD=yes; CLI_CONF+=$'BIGSAD=yes\n' ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'Unknown option: %s\n\n' "${_args[$_i]}" >&2; usage >&2; exit 2 ;;
   esac
 done
 export LOG_SINK=${LOG_SINK:-}
+export BIGSAD=${BIGSAD:-no}   # bigsad: no game, a frown in its place (ideas backlog: later a Pac-Man theme)
 # ---- Test mode (practice runs in a VM only): every question is answered from donkeybox.conf ----
 TEST_MODE=${TEST_MODE:-no}
 tm() { [[ $TEST_MODE == yes ]]; }
@@ -243,9 +246,10 @@ launch_window() {
   # login (practice run 28). You already typed it for this run, so the window's terminal may start exactly this one
   # command once, without a password: a root-only starter in /run, and a sudo rule for it that the starter deletes
   # when it runs (or after 2 minutes, if the window never starts).
+  [[ $BIGSAD == yes ]] && touch "$ui/bigsad"   # the window shows the frown in the game's place
   local cmd=(sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@")
   if window_handover "$ui" "$@"; then cmd=(sudo "$WIN_BASH" "$WIN_START"); fi
-  as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
+  as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" DONKEYBOX_BIGSAD="$BIGSAD" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
     "${cmd[@]}" >>/tmp/donkeybox-window.log 2>&1 &
   pid=$!; disown
   sleep 3; kill -0 "$pid" 2>/dev/null || { warn "The window didn't start (see /tmp/donkeybox-window.log): carrying on here."; return 1; }
@@ -318,6 +322,7 @@ plan_sizes() { # plan_sizes DISK_BYTES
   info "Plan for $total GiB: Ubuntu $SZ_UBUNTU, Windows $SZ_WIN, macOS $SZ_MAC, exchange about $(( rest - SZ_UBUNTU + SZ_STAGING )) GiB"
 }
 
+# shellcheck disable=SC2120  # the optional path argument is only for the tests
 secure_boot_on() { # the firmware's own SecureBoot variable: 4 attribute bytes, then 1 = on
   local v=${1:-/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c}
   [[ -r $v ]] && [[ $(od -An -tu1 -j4 -N1 "$v" 2>/dev/null | tr -d ' ') == 1 ]]
@@ -436,6 +441,12 @@ p_donkey_kong() {
   # rides along in a side panel of the arcade cabinet (CABINET_PANEL=no for the game alone).
   local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins mame
   pgrep -x mame >/dev/null && return 0   # already up (started early in the window)
+  if [[ ${BIGSAD:-no} == yes ]]; then   # bigsad: MAME goes on as usual, but nothing is put in it (no ROM, no game)
+    PATH=$PATH:/usr/games command -v mame >/dev/null || run_apt "Install MAME" install -y mame
+    [[ -n ${DONKEYBOX_UI_DIR:-} ]] && touch "$DONKEYBOX_UI_DIR/bigsad"
+    info "bigsad: MAME is installed, no Donkey Kong loaded. A big frown takes its place."
+    return 0
+  fi
   ROMS=$(find_roms) || die "No dkong.zip found (kit, or a plugged-in DonkeyBox stick). No ROM, no DonkeyBox."
   if [[ $ROMS != "$REPO/roms" && -w $REPO ]]; then   # keep a copy with the kit so Donkey Kong stays after the stick is gone
     mkdir -p "$REPO/roms" && cp -f "$ROMS/dkong.zip" "$REPO/roms/" && ROMS=$REPO/roms
@@ -760,7 +771,7 @@ ubuntu_install_watch() {
 
 live_main() {
   banner "DonkeyBox $VERSION (live session)"
-  [[ -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. DonkeyBox refuses to run without Donkey Kong."
+  [[ $BIGSAD == yes || -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. DonkeyBox refuses to run without Donkey Kong."   # bigsad: no game
   warn "ALPHA: none of this has run on the real laptop yet."
   # Ubuntu opens its own "Welcome to Ubuntu: Install or Try" window at login: close it (p_ubuntu_install starts the installer itself).
   pkill -f 'ubuntu-desktop-(bootstrap|installer)' 2>/dev/null || true
@@ -852,7 +863,7 @@ fake_guest() {
   [[ -f $d/initrd.gz ]] && return 0
   command -v busybox >/dev/null && grep -q static <<<"$(file -L "$(command -v busybox)")" ||
     run_apt "busybox (stand-in guests)" install -y busybox-static
-  rm -rf "$d/root"; mkdir -p "$d/root"/{bin,dev,proc,sys}
+  rm -rf "${d:?}/root"; mkdir -p "$d/root"/{bin,dev,proc,sys}
   cp "$(command -v busybox)" "$d/root/bin/busybox"
   cat >"$d/root/init" <<'INIT'
 #!/bin/busybox sh
@@ -947,6 +958,7 @@ p_win_install() {
     blkdiscard -f /dev/vg_win/disk >>"$LOG_FILE" 2>&1 || true
     wipefs -a -f /dev/vg_win/disk >>"$LOG_FILE" 2>&1 || true
     dd if=/dev/zero of=/dev/vg_win/disk bs=1M count=1024 conv=fsync status=none   # boot partition gone for sure: the install disc starts
+    # shellcheck source=/dev/null
     ( . "$VM_DIR/win/vm.conf"; cp "${OVMF_CODE/OVMF_CODE/OVMF_VARS}" "$VM_DIR/win/OVMF_VARS.fd" )   # firmware settings as new too
   fi
   touch "$mk"; sync "$mk"
@@ -1036,6 +1048,7 @@ p_mac_install() {
     run_metered "macOS stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- "$REPO/scripts/vm/run-macos.sh" --fake
     return 0
   fi
+  need_kvm macOS
   if [[ -f $VM_DIR/mac/dbxmacinst.img ]] || grep -q '^MAC_INST_LABEL=.' "$VM_DIR/mac/vm.conf" 2>/dev/null; then   # offline: full installer from the stick, network off
     info "macOS installs from the stick's full installer (no network) in the window that opens:"
     info "  1. Pick macOS Base System in the OpenCore menu, then English."
@@ -1292,8 +1305,8 @@ p_ai() {
     { add-apt-repository -y ppa:lemonade-team/stable && apt-get update && apt-get install -y lemonade-server; } 2>&1 | tee -a "$LOG_FILE" \
       || warn "Lemonade install failed (PPA may not cover 24.04 yet). Ollama still works."
     # FastFlowLM = the NPU runtime; not in the PPA, so take the newest .deb from its GitHub releases.
-    local deb; deb=$(curl -fsSL https://api.github.com/repos/FastFlowLM/FastFlowLM/releases/latest |
-      jq -r '.assets[].browser_download_url | select(endswith(".deb"))' | grep -m1 -E '24\.04|noble' || true)
+    local deb; deb=$(curl -fsSL https://api.github.com/repos/FastFlowLM/FastFlowLM/releases/latest |   # jq picks the one: no grep -m1 race under pipefail
+      jq -r '[.assets[].browser_download_url | select(endswith(".deb")) | select(test("24\\.04|noble"))][0] // empty' 2>/dev/null || true)
     if [[ -n $deb ]]; then
       download "$deb" /tmp/fastflowlm.deb "FastFlowLM (NPU runtime)"
       apt-get install -y /tmp/fastflowlm.deb >>"$LOG_FILE" 2>&1 && ok "NPU runtime installed" || warn "FastFlowLM install failed: Lemonade runs on the GPU only."
@@ -1453,12 +1466,12 @@ FSTAB
   mkdir -p "$r/etc/iwd" "$r/var/lib/iwd"
   printf '[General]\nEnableNetworkConfiguration=false\n\n[Network]\nNameResolvingService=systemd\n' >"$r/etc/iwd/main.conf"
   echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >"$r/etc/modprobe.d/donkeybox-kvm.conf"
-  mkdir -p "$r/opt/donkeybox/scripts"; cp -r "$REPO/scripts/vm" "$r/opt/donkeybox/scripts/"
+  mkdir -p "$r/opt/donkeybox/scripts"; cp -R "$REPO/scripts/vm" "$r/opt/donkeybox/scripts/"
   install -m 755 "$REPO/scripts/launcher/donkeybox-launch" "$r/usr/local/sbin/donkeybox-launch"
   install -m 644 "$REPO/scripts/launcher/donkeybox-launch.service" "$r/etc/systemd/system/"
   chroot "$r" systemctl enable donkeybox-launch.service >>"$LOG_FILE" 2>&1
   chroot "$r" systemctl set-default multi-user.target >>"$LOG_FILE" 2>&1
-  if fake; then echo FAKE=1 >"$r/etc/donkeybox/launcher.conf"; cp -r "$VM_DIR/fake" "$r/var/lib/donkeybox/"; fi
+  if fake; then echo FAKE=1 >"$r/etc/donkeybox/launcher.conf"; cp -R "$VM_DIR/fake" "$r/var/lib/donkeybox/"; fi
   local used; used=$(du -sbx "$r" 2>/dev/null | cut -f1) || true
   # mmdebstrap's hooks can leave /proc (etc.) mounted inside: take everything down, lazily if something holds on.
   umount -R "$r" 2>/dev/null || umount -lR "$r"
@@ -1525,7 +1538,7 @@ p_bootpicker() {
   refind-install --yes >>"$LOG_FILE" 2>&1 || die "refind-install failed (see $LOG_FILE)."
   local esp=/boot/efi/EFI/refind src=/usr/share/refind/refind
   [[ -f $esp/refind_x64.efi ]] || die "rEFInd isn't on the EFI partition ($esp)."
-  [[ -d $esp/icons ]] || cp -r "$src/icons" "$esp/"
+  [[ -d $esp/icons ]] || cp -R "$src/icons" "$esp/"
   # Background: dark charcoal, not black (Tux's black body vanished on black, run 5). Selection: a soft light
   # rounded square behind the picked icon, so it's clear what Enter boots.
   python3 -I - "$esp" <<'PY'
@@ -1681,7 +1694,7 @@ installed_main() {
   fi
   mount_staging
   scrub_secrets
-  payload_find; payload_apt   # the payload copy on staging (checked at the copy): still offline
+  payload_find; payload_apt   # the payload copy on staging (stick checked before the wipe): still offline
   [[ -f $STATE_DIR/msdm.sha256 ]] && install -D -m 600 "$STATE_DIR/msdm.sha256" /var/lib/donkeybox/msdm.sha256
   if tm && ! done_phase e2e_linux; then e2e_result linux PASS "Ubuntu installed and booted; DonkeyBox resumed"; mark e2e_linux; fi
   dash_start "$STAGING/dash" 8080

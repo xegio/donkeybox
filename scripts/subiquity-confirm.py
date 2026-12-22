@@ -33,6 +33,9 @@ def touched_disks(plan):
     """Paths of the disks the plan writes to: any partition that gets mounted, formatted or wiped."""
     found = set()
     for d in plan.get("disks", []) if isinstance(plan, dict) else []:
+        # A disk that gets a new partition table, or is wiped itself, is written to even with nothing mounted on it.
+        if d.get("path") and (d.get("preserve") is False and d.get("ptable") or d.get("wipe")):
+            found.add(d["path"])
         for p in d.get("partitions", []) or []:
             if not isinstance(p, dict) or p.get("$type", "Partition") not in ("Partition", None):
                 continue

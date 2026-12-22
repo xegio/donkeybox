@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Runs every DonkeyBox test that needs no VM, no stick and no root:  bash tests/run-all.sh
+# Covers: shellcheck over the shell scripts, the macOS install script with macOS's tools stubbed, the live setup menu driven
+# by keystrokes, the payload builder, the Windows answer file, Wi-Fi for the launcher, the apt signature check, the Ubuntu installer's confirm guard, and the Windows setup menu's
+# Pester tests when PowerShell 7 (pwsh) is installed.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+rc=0
+step() { printf '\n== %s\n' "$1"; shift; "$@" || { echo "FAILED: $*"; rc=1; }; }
+shfiles=$( (git ls-files '*.sh'; git ls-files | xargs file | grep -i 'shell script' | cut -d: -f1) | sort -u)
+# shellcheck disable=SC2086  # one file name per word
+step "shellcheck (errors and warnings)" shellcheck -x -S warning $shfiles
+step "macOS install script" bash tests/test-macos-install.sh
+step "disk partition plan" bash tests/test-plan-sizes.sh
+step "stick checks before the wipe" bash tests/test-payload-check.sh
+step "battery charge limit" bash tests/test-battery.sh
+step "first-login setup and its undo" bash tests/test-late-install.sh
+step "Windows VM watchdog" bash tests/test-windows-watchdog.sh
+step "bigsad switch" python3 -I tests/test_bigsad.py
+step "live setup menu" python3 -I tests/test-menu.py
+step "payload builder" python3 -I tests/test_payload.py
+step "Windows answer file" python3 -I tests/test_prep_xml.py
+step "Wi-Fi for the launcher" python3 -I tests/test_wifi_sync.py
+step "apt signature check" python3 -I tests/test_payload_verify.py
+step "Ubuntu installer confirm" python3 -I tests/test_subiquity_confirm.py
+if command -v pwsh >/dev/null; then
+  step "Windows setup menu (Pester)" pwsh -NoProfile -Command \
+    'if (-not (Get-Module -ListAvailable Pester | Where-Object { $_.Version -ge [version]"5.0" })) { Write-Host "Pester 5 missing: Install-Module Pester -MinimumVersion 5 -Scope CurrentUser"; exit 1 }; $r = Invoke-Pester ./windows/tests -Output Detailed -PassThru; exit $r.FailedCount'
+else
+  printf '\n== Windows setup menu (Pester): skipped, no pwsh here\n'
+fi
+echo; if ((rc)); then echo "Some tests FAILED"; else echo "All tests passed"; fi
+exit $rc

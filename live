@@ -11,7 +11,7 @@ if [[ -d /cdrom/casper ]]; then
   echo "Fetching the newest DonkeyBox..."
   wget -qO- "$TAR" | tar -xz
   mv donkeybox-main donkeybox
-  for d in roms art sounds private; do [[ -d $STICK/$d ]] && cp -r "$STICK/$d" donkeybox/; done
+  for d in roms art sounds private; do [[ -d $STICK/$d ]] && cp -R "$STICK/$d" donkeybox/; done
   for f in donkeybox.conf donkeybox-test.pub; do [[ -f /cdrom/$f ]] && cp "/cdrom/$f" /tmp/dbx/; done
   chmod +x donkeybox/scripts/*.sh donkeybox/scripts/vm/*.sh 2>/dev/null || true
   echo "Version $(cat donkeybox/VERSION) ($(date +%H:%M)). Starting."
