@@ -892,6 +892,7 @@ p_win_install() {
     blkdiscard -f /dev/vg_win/disk >>"$LOG_FILE" 2>&1 || true
     wipefs -a -f /dev/vg_win/disk >>"$LOG_FILE" 2>&1 || true
     dd if=/dev/zero of=/dev/vg_win/disk bs=1M count=1024 conv=fsync status=none   # boot partition gone for sure: the install disc starts
+    # shellcheck source=/dev/null
     ( . "$VM_DIR/win/vm.conf"; cp "${OVMF_CODE/OVMF_CODE/OVMF_VARS}" "$VM_DIR/win/OVMF_VARS.fd" )   # firmware settings as new too
   fi
   touch "$mk"; sync "$mk"
@@ -981,6 +982,7 @@ p_mac_install() {
     run_metered "macOS stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- "$REPO/scripts/vm/run-macos.sh" --fake
     return 0
   fi
+  need_kvm macOS
   if [[ -f $VM_DIR/mac/dbxmacinst.img ]] || grep -q '^MAC_INST_LABEL=.' "$VM_DIR/mac/vm.conf" 2>/dev/null; then   # offline: full installer from the stick, network off
     info "macOS installs from the stick's full installer (no network) in the window that opens:"
     info "  1. Pick macOS Base System in the OpenCore menu, then English."
