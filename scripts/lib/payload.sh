@@ -2,7 +2,7 @@
 # Ready-to-go stick: every download lives on the stick's big exFAT partition (label DBXPAYLOAD, built by
 # tools/payload.py from Windows or Linux), so the install needs no network at all.
 #   live session:     payload_find -> payload_check (before ANY wipe) -> payload_apt -> ... -> payload_stage (onto staging)
-#   installed Ubuntu: payload_find finds the verified copy on staging (the stick may be gone after the reboot)
+#   installed Ubuntu: payload_find finds the copy on staging (the stick may be gone after the reboot)
 PAYLOAD=""            # where the payload is (read-only mount of the stick, or the copy on staging)
 OFFLINE=no            # yes: everything comes from the payload, nothing is downloaded
 PAYLOAD_MNT=/mnt/donkeybox-payload
@@ -120,7 +120,7 @@ EOF
 }
 
 # Live session, after partitioning: what the installed Ubuntu needs goes onto staging (the stick may be removed
-# at the reboot), then that copy is checked again against SHA256SUMS.
+# at the reboot). The stick was checked before the wipe, so the copy is not checked again (owner's call).
 payload_stage() {
   [[ $OFFLINE == yes && $PAYLOAD == "$PAYLOAD_MNT" ]] || return 0
   local dst=$STAGING/payload sel=(apt claude ai)

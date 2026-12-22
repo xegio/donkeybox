@@ -12,6 +12,7 @@ shfiles=$( (git ls-files '*.sh'; git ls-files | xargs file | grep -i 'shell scri
 step "shellcheck (errors and warnings)" shellcheck -x -S warning $shfiles
 step "macOS install script" bash tests/test-macos-install.sh
 step "disk partition plan" bash tests/test-plan-sizes.sh
+step "stick checks before the wipe" bash tests/test-payload-check.sh
 step "live setup menu" python3 -I tests/test-menu.py
 step "payload builder" python3 -I tests/test_payload.py
 step "Windows answer file" python3 -I tests/test_prep_xml.py

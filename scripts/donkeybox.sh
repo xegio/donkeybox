@@ -1596,7 +1596,7 @@ installed_main() {
   fi
   mount_staging
   scrub_secrets
-  payload_find; payload_apt   # the payload copy on staging (checked at the copy): still offline
+  payload_find; payload_apt   # the payload copy on staging (stick checked before the wipe): still offline
   [[ -f $STATE_DIR/msdm.sha256 ]] && install -D -m 600 "$STATE_DIR/msdm.sha256" /var/lib/donkeybox/msdm.sha256
   if tm && ! done_phase e2e_linux; then e2e_result linux PASS "Ubuntu installed and booted; DonkeyBox resumed"; mark e2e_linux; fi
   dash_start "$STAGING/dash" 8080
