@@ -186,7 +186,7 @@ open_page() {
 }
 close_page() { [[ -n ${DONKEYBOX_UI_DIR:-} ]] && rm -f "$DONKEYBOX_UI_DIR/web"; return 0; }
 
-WIN_START=/run/donkeybox-window-start-$$ WIN_RULE=/etc/sudoers.d/zz-donkeybox-window-$$
+WIN_START=/run/donkeybox-window-start-$$ WIN_RULE=/etc/sudoers.d/zz-donkeybox-window-$$ WIN_BASH=bash
 window_handover() { # UI_DIR ARGS...: one password-free start of this run in the window's terminal (see launch_window)
   local ui=$1 f; shift
   command -v visudo >/dev/null || return 1
@@ -197,8 +197,10 @@ window_handover() { # UI_DIR ARGS...: one password-free start of this run in the
     printf 'rm -f %q %q\n' "$WIN_RULE" "$WIN_START"
     printf 'exec env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR=%q bash %q' "$ui" "$SELF"; (($#)) && printf ' %q' "$@"; printf '\n'
   } > "$WIN_START.tmp" && chmod 700 "$WIN_START.tmp" && mv -f "$WIN_START.tmp" "$WIN_START" || return 1
-  # "" = no arguments allowed: the rule covers exactly this starter, nothing else. zz-: read last, so it wins.
-  printf '%s ALL=(root) NOPASSWD: %s ""\n' "$LIVE_USER" "$WIN_START" > "$WIN_RULE.tmp"
+  # The rule covers exactly "bash <this starter>", nothing else (bash: /run is mounted noexec, so the starter can't
+  # be run directly; practice run 29). zz-: read last, so it wins over the usual password rule.
+  WIN_BASH=$(command -v bash)
+  printf '%s ALL=(root) NOPASSWD: %s %s\n' "$LIVE_USER" "$WIN_BASH" "$WIN_START" > "$WIN_RULE.tmp"
   if ! visudo -cqf "$WIN_RULE.tmp" >/dev/null 2>&1; then rm -f "$WIN_RULE.tmp" "$WIN_START"; return 1; fi
   chmod 440 "$WIN_RULE.tmp"; mv -f "$WIN_RULE.tmp" "$WIN_RULE"
   { sleep 120; rm -f "$WIN_RULE" "$WIN_START"; } 8>&- >/dev/null 2>&1 &   # the window never started: take it back
@@ -242,7 +244,7 @@ launch_window() {
   # command once, without a password: a root-only starter in /run, and a sudo rule for it that the starter deletes
   # when it runs (or after 2 minutes, if the window never starts).
   local cmd=(sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@")
-  if window_handover "$ui" "$@"; then cmd=(sudo "$WIN_START"); fi
+  if window_handover "$ui" "$@"; then cmd=(sudo "$WIN_BASH" "$WIN_START"); fi
   as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
     "${cmd[@]}" >>/tmp/donkeybox-window.log 2>&1 &
   pid=$!; disown
