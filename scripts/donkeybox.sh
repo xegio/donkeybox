@@ -175,9 +175,39 @@ find_roms() { local d dev z=${1:-dkong}.zip
   fi
   for d in "$REPO/roms" /mnt/donkeybox-stick/donkeybox/roms /media/*/DONKEYBOX/donkeybox/roms /cdrom/donkeybox/roms; do
     [[ -f $d/$z ]] && { echo "$d"; return 0; }; done; return 1; }
-bylabel() { echo "/dev/disk/by-partlabel/$1"; }
+# DonkeyBox's partitions are found by name (PARTLABEL) on ONE disk: the one being installed (DBX_DISK). Never by
+# /dev/disk/by-partlabel, which points at whichever disk udev saw last: with an old DonkeyBox SSD attached (say in a
+# USB case during a recovery), Ubuntu or a VM volume could otherwise land on the old disk (review C1).
+DBX_DISK=""
+bylabel() { # bylabel PARTLABEL -> that partition on $DBX_DISK, or a path that doesn't exist
+  local p=""
+  if [[ -n $DBX_DISK ]]; then
+    p=$(lsblk -lnrpo NAME,PARTLABEL "$DBX_DISK" 2>/dev/null | awk -v n="$1" '$2 == n {print $1; exit}')
+  else   # no disk picked yet: only a name exactly one partition carries counts
+    p=$(lsblk -lnrpo NAME,PARTLABEL 2>/dev/null | awk -v n="$1" '$2 == n {print $1}')
+    [[ $(grep -c . <<<"$p") == 1 ]] || p=""
+  fi
+  echo "${p:-/dev/disk/by-partlabel/$1.not-on-${DBX_DISK##*/}}"
+}
+dbx_disks() { # every disk that carries a donkeybox-* partition name, one per line
+  lsblk -lnrpo PKNAME,PARTLABEL 2>/dev/null | awk '$1 != "" && $2 ~ /^donkeybox-/ {print $1}' | sort -u
+}
+disk_desc() { echo "$1 ($(lsblk -dno SIZE "$1" 2>/dev/null | tr -d ' '), $(lsblk -dno MODEL "$1" 2>/dev/null | sed 's/ *$//') $(lsblk -dno SERIAL "$1" 2>/dev/null))"; }
+dbx_disk_find() { # dbx_disk_find [HINT_DISK]: sets DBX_DISK for a resume or the installed system
+  local disks=() d
+  if [[ -n ${1:-} && -b $1 ]]; then DBX_DISK=$1; return 0; fi
+  mapfile -t disks < <(dbx_disks)
+  if ((${#disks[@]} > 1)); then
+    for d in "${disks[@]}"; do warn "DonkeyBox partitions on $(disk_desc "$d")"; done
+    die "More than one disk carries DonkeyBox partitions. Unplug every one except the disk you're installing to, then run DonkeyBox again. Nothing was changed."
+  fi
+  DBX_DISK=${disks[0]:-}
+}
+# The installed system's own disk: the one /boot is on (plain ext4 on donkeybox-boot, never encrypted).
+installed_disk() { local p; p=$(findmnt -no SOURCE /boot 2>/dev/null) || return 0; [[ -b $p ]] && echo "/dev/$(lsblk -no PKNAME "$p" | head -1)"; return 0; }
 done_phase() { [[ -f $STATE ]] && grep -qx "$1" "$STATE"; }
-mark() { echo "$1" >>"$STATE"; }
+# sync: a step only counts as done once what it wrote is on the disk (Gamma resets instantly; review H4).
+mark() { sync; echo "$1" >>"$STATE"; sync -f "$STATE" 2>/dev/null || sync; }
 FLOORS=()   # phase titles of the current run, for the elevator
 phase() { # phase NAME "Title" function
   if done_phase "$1"; then printf '%s✓ %s (already done)%s\n' "$C_DIM" "$2" "$C_0"; return; fi
@@ -355,28 +385,49 @@ p_preflight() {
   ok "Preflight passed"
 }
 
+MSDM_FW=/sys/firmware/acpi/tables/MSDM   # the firmware's Windows key table (a test points it elsewhere)
+MSDM_RECORD_FW=no   # yes: the stick's key table is another machine's and you chose this machine's own (p_msdm)
 p_msdm() {
-  local t=/sys/firmware/acpi/tables/MSDM
-  [[ -w $REPO ]] || mount -o remount,rw "$(findmnt -no TARGET -T "$REPO")" || warn "Stick is read-only; MSDM copy not saved." 
-  if [[ ! -r $t ]]; then warn "No MSDM table in firmware: Windows will need a key later."; return; fi
+  local t=$MSDM_FW mnt="" rw=no
+  mnt=$(findmnt -no TARGET -T "$REPO" 2>/dev/null || true)
+  if [[ ! -w $REPO ]]; then
+    if mount -o remount,rw "$mnt" 2>>"$LOG_FILE"; then rw=yes; else warn "Stick is read-only; MSDM copy not saved."; fi
+  fi
+  if [[ ! -r $t ]]; then warn "No MSDM table in firmware: Windows will need a key later."; _msdm_ro "$rw" "$mnt"; return 0; fi
   mkdir -p "$PRIVATE" 2>/dev/null || true   # a read-only stick: warned above, no copy, carry on
   if [[ -f $PRIVATE/msdm.bin ]]; then   # the stick's copy survives every rebuild: never overwritten, only compared
     if cmp -s "$t" "$PRIVATE/msdm.bin"; then ok "Stick's msdm.bin vs firmware MSDM: SHA256 MATCH"
-    else warn "Stick's msdm.bin vs firmware MSDM: SHA256 MISMATCH (kept the stick's copy; the Windows step will stop)"; fi
+    elif [[ ${ENABLE_WINDOWS:-yes} != yes ]]; then warn "Stick's msdm.bin is another machine's key table (no Windows VM: doesn't matter)"
+    else
+      # Decided here, BEFORE the wipe: it used to warn, wipe, and then stop for good at the Windows step (review H2).
+      warn "Stick's msdm.bin vs firmware MSDM: SHA256 MISMATCH. The stick's key table is from another machine."
+      info "Both copies are kept. The Windows VM always uses the key in THIS machine's firmware."
+      if tm || ask_yes "Use this machine's own Windows key for the Windows VM? (n stops here, nothing wiped)" n; then
+        MSDM_RECORD_FW=yes; ok "The Windows VM gets this machine's key table (the stick's copy stays as it is)"
+      else _msdm_ro "$rw" "$mnt"
+        die "Stopped. Nothing was wiped. Use the stick made for this machine, say yes next time, or switch the Windows VM off in the menu."
+      fi
+    fi
   else
-    if cp "$t" "$PRIVATE/msdm.bin" 2>>"$LOG_FILE"; then ok "Saved firmware MSDM table to the stick (private/, never committed)"
+    if cp "$t" "$PRIVATE/msdm.bin" 2>>"$LOG_FILE" && sync; then ok "Saved firmware MSDM table to the stick (private/, never committed)"
     else warn "Couldn't save the MSDM copy to the stick (carrying on: the Windows VM reads the firmware itself)."; fi
   fi
+  _msdm_ro "$rw" "$mnt"
   ok "OEM Windows key found in the firmware (never shown: screenshots and logs would keep it)"
 }
+# The stick's live partition back to read-only once the copy is saved: a hard reset mid-run must not catch the
+# partition the live system runs from open for writing (review L7).
+_msdm_ro() { [[ $1 == yes && -n $2 ]] && { sync; mount -o remount,ro "$2" 2>>"$LOG_FILE" || true; }; return 0; }
 # The stick's MSDM copy is remembered by its hash only (on staging), so the Windows steps can check that the
 # firmware they hand to the VM is still the one saved at the start. Contents are never printed or logged.
 msdm_record() {
-  [[ -f $PRIVATE/msdm.bin && -d $STATE_DIR ]] || return 0
-  sha256sum "$PRIVATE/msdm.bin" | cut -d' ' -f1 >"$STATE_DIR/msdm.sha256"; chmod 600 "$STATE_DIR/msdm.sha256"
+  [[ -d $STATE_DIR && ! -f $STATE_DIR/msdm.sha256 ]] || return 0   # recorded once, at the start (a resume keeps it)
+  local src=$PRIVATE/msdm.bin; [[ $MSDM_RECORD_FW == yes ]] && src=$MSDM_FW
+  [[ -r $src ]] || return 0
+  sha256sum "$src" | cut -d' ' -f1 >"$STATE_DIR/msdm.sha256"; chmod 600 "$STATE_DIR/msdm.sha256"
 }
 msdm_verify() {
-  local t=/sys/firmware/acpi/tables/MSDM rec=$STATE_DIR/msdm.sha256
+  local t=$MSDM_FW rec=$STATE_DIR/msdm.sha256
   [[ -f $rec ]] || rec=/var/lib/donkeybox/msdm.sha256
   if [[ ! -r $t ]]; then warn "No MSDM table in this firmware: Windows will need a key later."; return 0; fi
   if [[ ! -f $rec ]]; then warn "No saved MSDM hash from the live session: can't compare (carrying on)."; return 0; fi
@@ -398,6 +449,14 @@ release_disk() { # release_disk /dev/DISK
 
 p_partition() {
   pick_disk
+  # Another attached disk with DonkeyBox's partition names (an old DonkeyBox SSD): stop before anything is wiped.
+  local other others=()
+  while read -r other; do [[ -n $other && $other != "$TARGET" ]] && others+=("$other"); done < <(dbx_disks)
+  if ((${#others[@]})); then
+    for other in "${others[@]}"; do warn "Another DonkeyBox disk is attached: $(disk_desc "$other")"; done
+    die "Unplug the other DonkeyBox disk before installing (its partitions have the same names). Nothing was changed."
+  fi
+  DBX_DISK=$TARGET
   printf '\n%sThis ERASES EVERYTHING on %s (%s %s).%s\n' "$C_BOLD$C_R" "$TARGET" \
     "$(lsblk -dno MODEL "$TARGET")" "$(lsblk -dno SERIAL "$TARGET")" "$C_0"
   tm || ask_exact "Last chance." ERASE || die "Stopped. Nothing was changed."
@@ -724,7 +783,7 @@ ${PKG_YAML}
 ${SOURCES_BACK}${TEST_LATE}    - sed -i -E '/^[^#]/ s/(\sluks)(\s|\$)/\1,discard\2/' /target/etc/crypttab && curtin in-target -- update-initramfs -u -k all
     - bash /target/opt/donkeybox/scripts/late-install.sh /target $user
     - shred -u $ai/autoinstall.yaml /autoinstall.yaml || true
-    - touch $STATE_DIR/ubuntu-installed
+    - sync; touch $STATE_DIR/ubuntu-installed; sync
 EOF
   unset q pass
   chmod 600 "$ai/autoinstall.yaml"
@@ -791,7 +850,8 @@ live_main() {
   tm && warn "TEST MODE$(fake && echo ' (stand-in guests)'): every question answers itself. VM only."
   if [[ $FRESH == yes ]]; then warn "--fresh: starting over. The SSD gets wiped again (you'll type ERASE)."; fi
   payload_find    # ready-to-go stick (DBXPAYLOAD partition): offline install
-  if [[ $FRESH != yes && -e $(bylabel donkeybox-staging) ]]; then mount_staging; info "Resuming from $STATE (start over with --fresh)"
+  [[ $FRESH == yes ]] || dbx_disk_find   # a resume: the one disk with DonkeyBox's partitions (two: stops, nothing changed)
+  if [[ $FRESH != yes && -e $(bylabel donkeybox-staging) ]]; then mount_staging; info "Resuming from $STATE on $(disk_desc "$DBX_DISK") (start over with --fresh)"
     # shellcheck source=/dev/null
     [[ -f $STATE_DIR/menu.conf ]] && source "$STATE_DIR/menu.conf"
   else
@@ -1201,7 +1261,10 @@ hwcheck() { # install the read-only hardware check and run it once (report in /v
 dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast: "that's all this is about")
   # bigsad: Pac-Man gets the icon instead (same places), when your pacman.zip came along.
   local app=donkey-kong name="Donkey Kong"
-  [[ ${BIGSAD:-no} == yes && -f $REPO/roms/pacman.zip ]] && app=pac-man name=Pac-Man
+  # Only a pacman.zip that this MAME accepts: one it rejected (the frown) would give an icon that does nothing (review L11).
+  local mame=/usr/games/mame; [[ -x $mame ]] || mame=$(command -v mame || echo mame)
+  [[ ${BIGSAD:-no} == yes && -f $REPO/roms/pacman.zip ]] &&
+    "$mame" -verifyroms pacman -rompath "$REPO/roms" >>"$LOG_FILE" 2>&1 && app=pac-man name=Pac-Man
   install -m 755 "$REPO/scripts/$app" "/usr/local/bin/$app"
   local d=/usr/share/applications/$app.desktop home; home=$(eval echo "~$LIVE_USER")
   printf '[Desktop Entry]\nType=Application\nName=%s\nComment=Play %s (MAME)\nExec=/usr/local/bin/%s\nIcon=applications-games\nCategories=Game;ArcadeGame;\nTerminal=false\n' \
@@ -1687,6 +1750,7 @@ installed_main() {
   export LOG_STAGE=installed
   banner "DonkeyBox $VERSION (installed Ubuntu)"
   quiet_desktop
+  dbx_disk_find "$(installed_disk)"   # this system's own disk only, whatever else is plugged in
   if [[ -e $(bylabel donkeybox-exchange) ]]; then
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
     # Finished before Claude was part of DonkeyBox: add it now.

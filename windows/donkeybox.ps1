@@ -351,15 +351,37 @@ function Find-Part($label) {
 }
 
 # ---- msdm.bin + the stick's own settings survive every rebuild ----
-$Keep = Join-Path $Work 'stick-keep'
+# The kept copy lives on this PC in a dated folder that is never deleted: a rebuild that stopped after clearing the
+# stick used to delete the only kept msdm.bin on the next try (review H1). With none on the stick, the newest kept one is used.
+$KeepRoot = Join-Path $Work 'stick-keep'
+$Keep = Join-Path $KeepRoot (Get-Date -Format 'yyyyMMdd-HHmmss')
+# A conf written by test-vm.ps1 (TEST_MODE, a test password, small VMs) and its SSH key are for practice runs only: not
+# carried into a rebuilt stick (review H3). test-vm.ps1 writes them again for the next practice run.
+function Test-DbxTestConf([string]$Path) {
+    $t = [IO.File]::ReadAllText($Path)
+    return ($t -match 'Written by test-vm\.ps1') -or ($t -match '(?m)^TEST_MODE=yes')
+}
 function Save-Keepers {
-    if (Test-Path $Keep) { Remove-Item $Keep -Recurse -Force }
+    if ((Test-Path $KeepRoot) -and -not (Test-Path $KeepRoot -PathType Container)) { Remove-Item $KeepRoot -Force }
+    if ((Test-Path $KeepRoot) -and (Get-ChildItem $KeepRoot -File -ErrorAction SilentlyContinue)) {   # an older flat stick-keep: move it into a dated folder
+        $old = Join-Path $KeepRoot 'older'; New-Item -ItemType Directory -Force $old | Out-Null
+        Get-ChildItem $KeepRoot -File | Move-Item -Destination $old -Force
+        if (Test-Path "$KeepRoot\private") { Move-Item "$KeepRoot\private" "$old\private" -Force }
+    }
     New-Item -ItemType Directory -Force -Path $Keep | Out-Null
     foreach ($lab in 'DONKEYBOX', 'DBXPAYLOAD') {
         $p = Find-Part $lab; if (-not $p) { continue }
         $r = "$($p.DriveLetter):\"
         foreach ($rel in 'donkeybox\private', 'private') { if (Test-Path "$r$rel\msdm.bin") { New-Item -ItemType Directory -Force "$Keep\private" | Out-Null; if (-not (Test-Path "$Keep\private\msdm.bin")) { Copy-Item "$r$rel\*" "$Keep\private\" -Recurse -Force } } }
-        foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { if ((Test-Path "$r$f") -and $lab -eq 'DONKEYBOX') { Copy-Item "$r$f" "$Keep\$f" -Force } }
+        if ($lab -eq 'DONKEYBOX' -and (Test-Path "${r}donkeybox.conf") -and (Test-DbxTestConf "${r}donkeybox.conf")) {
+            Say 'Left out the practice-run settings (donkeybox.conf written by test-vm.ps1, and donkeybox-test.pub): not for a real install' Yellow
+        } else {
+            foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { if ((Test-Path "$r$f") -and $lab -eq 'DONKEYBOX') { Copy-Item "$r$f" "$Keep\$f" -Force } }
+        }
+    }
+    if (-not (Test-Path "$Keep\private\msdm.bin")) {   # none on the stick (an earlier rebuild stopped halfway): the newest kept copy
+        $prev = Get-ChildItem $KeepRoot -Recurse -Filter msdm.bin -File -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notlike "$Keep\*" } | Sort-Object LastWriteTime | Select-Object -Last 1
+        if ($prev) { New-Item -ItemType Directory -Force "$Keep\private" | Out-Null; Copy-Item $prev.FullName "$Keep\private\msdm.bin" -Force; Say "The stick had no msdm.bin: using the copy kept at $($prev.DirectoryName)" Yellow }
     }
     $k = @(Get-ChildItem $Keep -Recurse -File).Count
     if ($k) { Say "Kept $k file(s) from the stick (msdm.bin, settings) for after the rebuild" Green }
@@ -371,7 +393,7 @@ function Restore-Msdm($P1, $P2) {
     Copy-Item "$Keep\private\*" "$P1\donkeybox\private\" -Recurse -Force -ErrorAction SilentlyContinue
     if (-not (Test-Path "$P1\donkeybox\private\msdm.bin")) { Copy-Item $src "$P1\donkeybox\private\msdm.bin" -Force }
     if ($P2) { New-Item -ItemType Directory -Force "$P2\private" | Out-Null; Copy-Item "$P1\donkeybox\private\msdm.bin" "$P2\private\msdm.bin" -Force }
-    $ref = if (Test-Path $TestMsdm) { $TestMsdm } else { $src }
+    $ref = $src   # what was put back: the kept copy first (this PC's practice copy only when there is none; review L6)
     $res = if ((Sha "$P1\donkeybox\private\msdm.bin") -eq (Sha $ref)) { 'MATCH' } else { 'MISMATCH' }
     if ($P2 -and (Sha "$P2\private\msdm.bin") -ne (Sha $ref)) { $res = 'MISMATCH' }
     Say "msdm.bin on the stick vs $(if ($ref -eq $TestMsdm) { '%LOCALAPPDATA%\DonkeyBox\test' } else { 'the kept copy' }): SHA256 $res" $(if ($res -eq 'MATCH') { 'Green' } else { 'Red' })
@@ -553,7 +575,8 @@ if ($script:MenuBlock) {   # the menu's choices go last in the stick's conf, so 
     Say 'Your setup menu choices are on the stick (donkeybox.conf)' Green
 }
 Restore-Msdm $P1 $(if ($LiveOnly) { $null } else { $P2 })
-if (Test-Path $Keep) { Remove-Item $Keep -Recurse -Force }
+# The dated keep folder stays (a copy of msdm.bin off the stick); only its settings files go.
+foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { Remove-Item "$Keep\$f" -Force -ErrorAction SilentlyContinue }
 
 $script:PanelStatus = 'Stick ready'
 Say "Stick ready: DONKEYBOX ($P1) + DBXPAYLOAD ($P2)$(if ($P3) { " + DBXMACINST ($P3)" }). DonkeyBox starts by itself in the live session." Green

@@ -10,10 +10,22 @@ case $vm in
   macos)   v=mac ;;
   *) echo "No VM picked on the kernel command line (donkeybox.vm=windows|macos). Powering off."; sleep 10; off; exit 0 ;;
 esac
-dev=/dev/disk/by-partlabel/donkeybox-$v
+# The VM volume on the disk this launcher booted from (its own donkeybox-launcher-a partition), never another
+# attached DonkeyBox disk that happens to carry the same partition names (review C1).
+vol() {
+  local own disk
+  own=$(lsblk -lnrpo NAME,PARTLABEL | awk '$2 == "donkeybox-launcher-a" {print $1}')
+  if [[ $(grep -c . <<<"$own") -gt 1 ]]; then   # two launchers: the one mounted as / (or under it) is ours
+    own=$(findmnt -nro SOURCE / 2>/dev/null | sed 's/\[.*//'); [[ -b $own ]] || own=""
+  fi
+  disk=${own:+/dev/$(lsblk -no PKNAME "$own" 2>/dev/null | head -1)}
+  [[ -b ${disk:-} ]] || { lsblk -lnrpo NAME,PARTLABEL | awk -v n="donkeybox-$v" '$2 == n {print $1}' | head -1; return; }
+  lsblk -lnrpo NAME,PARTLABEL "$disk" | awk -v n="donkeybox-$v" '$2 == n {print $1; exit}'
+}
 clear; echo "DonkeyBox: starting ${vm^}..."
-for _ in $(seq 20); do [[ -e $dev ]] && break; sleep 0.5; done
-[[ -e $dev ]] || fail "no $dev on this disk."
+dev=""
+for _ in $(seq 20); do dev=$(vol); [[ -n $dev && -e $dev ]] && break; sleep 0.5; done
+[[ -n $dev && -e $dev ]] || fail "no donkeybox-$v partition on this disk."
 if [[ ! -e /dev/mapper/donkeybox-$v ]]; then
   /usr/lib/systemd/systemd-cryptsetup attach "donkeybox-$v" "$dev" - tpm2-device=auto,headless=true 2>/dev/null ||
     { echo "No TPM unlock for this volume: type the ${vm^} volume's RECOVERY passphrase."

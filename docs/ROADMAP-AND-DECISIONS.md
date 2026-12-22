@@ -46,9 +46,18 @@ Status as of 2026-12-22 (main after PRs 4, 5 and 6). Version `0.5.0-alpha` in pr
   can run offline. Its apt repo is signature-checked before use.
 - *macOS installs straight from the stick* (Dec 17): a third stick partition, DBXMACINST (exFAT, read-only to the Mac
   VM), holds the full installer, so the 17 GB copy inside Ubuntu is gone. The stick stays in until macOS is installed.
-- *Copies are not re-verified after copying* (Dec 16, owner's call): a checksum mismatch warns and carries on; the
-  stick's contents are checked once, before anything is wiped.
-- *Resumable everywhere*: a state file on the SSD; run DonkeyBox again and it continues. `--fresh` starts over.
+- *Copies are not re-verified after copying* (Dec 16, owner's call). On a real machine the stick's contents are
+  checked once, before anything is wiped, and a checksum mismatch asks Continue or Stop (Stop is the default). Test
+  runs skip that check. The copy onto staging gets no checksum pass, but it is flushed and its total size compared
+  before it counts as done (Dec 22, from the code review: a hard reset could otherwise leave it short).
+- *Resumable*: a state file on the SSD; run DonkeyBox again and it continues. `--fresh` starts over. Every step is
+  flushed to disk before it is marked done. Two narrow crash windows still need `--fresh` or a hand fix (a crash
+  between partitioning and formatting staging; one between formatting a VM volume and adding its key file).
+- *One disk only* (Dec 22, code review): DonkeyBox finds its partitions by name on the disk it is installing to, never
+  on another attached disk, and stops before the wipe if another disk carries DonkeyBox partition names.
+- *A stick with another machine's key table* (Dec 22): decided before the wipe. You either use this machine's own
+  firmware key for the Windows VM or stop with nothing wiped. msdm.bin copies kept during a stick rebuild stay on the
+  PC in dated folders (never deleted), and practice-run settings are left out of a rebuilt stick.
 - *Setup menu* (live stage and Windows stage): Windows/macOS on or off, macOS version, AI on or off plus model set,
   side panel. It only writes `donkeybox.conf`, so a conf on the stick can skip it. A model list of your own is kept as
   "custom".
@@ -113,19 +122,43 @@ Status as of 2026-12-22 (main after PRs 4, 5 and 6). Version `0.5.0-alpha` in pr
 
 ## Before the first real install (readiness list)
 
-Code: no known bug left; `bash tests/run-all.sh` passes on main (shellcheck, Python and shell tests, 18 Pester tests).
+Code: `bash tests/run-all.sh` passes on main (shellcheck, Python and shell tests, 18 Pester tests). The Dec 22 code
+review's top five (wrong-disk install, msdm.bin loss on a failed rebuild, key-table mismatch after the wipe, test
+settings on the real stick, unflushed step markers) are fixed with a test each (`tests/test-review-fixes.sh`), not yet
+in a practice run. Its medium and low findings are open (see "Open findings" below).
 
-1. One light practice run from current main. PR 4's signed-GRUB boot entries have not been through a practice run yet.
-2. Rebuild the real stick from current main (new partitions: DBXMACINST), with `BOOT_LINUX_ICON=ubuntu` in its conf.
-3. Secure Boot off in the firmware setup.
-4. Last, right before the SSD swap: a bare-metal CPU stress test of the laptop, to rule out hardware for the host resets.
-5. After the install: run `donkeybox-hwcheck` (and `--sleep`).
+1. One light practice run from current main. PR 4's signed-GRUB boot entries and the review fixes have not been
+   through a practice run yet.
+2. Before rebuilding the real stick: copy msdm.bin from the stick (`donkeybox/private/`) to a safe place off the stick.
+3. Rebuild the real stick from current main (new partitions: DBXMACINST), with `BOOT_LINUX_ICON=ubuntu` in its conf.
+   Check that its `donkeybox.conf` has no practice-run lines (TEST_MODE, TEST_PASSWORD, small VM sizes) and that
+   `donkeybox-test.pub` is gone. The stick makers now leave them out, but look once.
+4. Unplug every other disk that was ever a DonkeyBox target (the old SSD in its enclosure) during the install.
+5. Secure Boot off in the firmware setup.
+6. Last, right before the SSD swap: a bare-metal CPU stress test of the laptop, to rule out hardware for the host resets.
+7. After the install: run `donkeybox-hwcheck` (and `--sleep`).
 
 Proven in practice runs: the Windows one-liner builds the stick; partitioning; click-free Ubuntu install; launcher OS
 with TPM unlock; the icon picker booting all three; the window; cleanup. Plain (non-nested) VM installs of Windows
 and macOS. **Not proven yet:** anything on the real laptop hardware; full Windows + macOS installs inside one nested
 run; Windows activation in a VM with the firmware key; the Windows desktop app's silent install; Wi-Fi in the
 launcher on real Wi-Fi.
+
+## Open findings from the Dec 22 code review
+
+Not fixed yet, in rough order of value:
+- With Secure Boot off, the TPM unlock (PCR 7, no PIN) opens the Windows and macOS volumes for anyone who boots another
+  Linux on the laptop. Only the Ubuntu partition (passphrase) is really protected until Secure Boot is done.
+- Open WebUI listens on every network, and its first sign-up becomes admin (bind it to 127.0.0.1).
+- OSX-KVM's fetch script comes from its unpinned `master` branch; virtio-win and MAME downloads have no pinned hashes.
+- The target disk is the biggest internal one by default, not pinned to a serial; the stick makers default to the
+  first USB disk (an attached USB backup drive could be picked).
+- After the reboot an inserted stick is preferred over the staged payload copy; questions (VM recovery passphrases,
+  cleanup, battery) still come in the middle of long unattended stretches; a failed AI or Claude step stops the run
+  before the boot menu and cleanup.
+- A stick is never read back after it is built (`payload.py verify` exists but isn't called).
+- A long-stored stick or a wrong clock can fail the apt signature check with no way to continue.
+- `run-windows.sh`'s frozen-boot retry can find its own lock still held by swtpm (suspected).
 
 ## Open questions
 
