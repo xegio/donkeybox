@@ -82,7 +82,7 @@ trap cleanup EXIT
 keep() {
   local p; for p in "$(partof DONKEYBOX)" "$(partof DBXPAYLOAD)"; do
     [[ -n $p ]] || continue; mount -o ro "$p" "$M1" 2>/dev/null || continue
-    for d in "$M1/donkeybox/private" "$M1/private"; do [[ -f $d/msdm.bin && ! -f $KEEP/private/msdm.bin ]] && { mkdir -p "$KEEP/private"; cp -r "$d/." "$KEEP/private/"; }; done
+    for d in "$M1/donkeybox/private" "$M1/private"; do [[ -f $d/msdm.bin && ! -f $KEEP/private/msdm.bin ]] && { mkdir -p "$KEEP/private"; cp -R "$d/." "$KEEP/private/"; }; done
     for f in donkeybox.conf donkeybox-test.pub; do [[ -f $M1/$f ]] && cp "$M1/$f" "$KEEP/"; done
     umount "$M1"
   done
@@ -127,7 +127,7 @@ restore_msdm() {
   local ref=""; [[ -f $KEEP/private/msdm.bin ]] && ref=$KEEP/private/msdm.bin
   [[ -z $ref && -f $M1/donkeybox/private/msdm.bin ]] && ref=$M1/donkeybox/private/msdm.bin
   [[ -n $ref ]] || { warn "No msdm.bin to keep (the live session saves the firmware's copy on first boot)."; return 0; }
-  mkdir -p "$M1/donkeybox/private"; [[ $ref == "$M1"/* ]] || cp -r "$KEEP/private/." "$M1/donkeybox/private/"
+  mkdir -p "$M1/donkeybox/private"; [[ $ref == "$M1"/* ]] || cp -R "$KEEP/private/." "$M1/donkeybox/private/"
   if [[ $MODE != live ]]; then mkdir -p "$M2/private"; cp "$M1/donkeybox/private/msdm.bin" "$M2/private/msdm.bin"; fi
   local a b; a=$(sha256sum <"$M1/donkeybox/private/msdm.bin"); b=$(sha256sum <"$ref")
   [[ $a == "$b" ]] && ok "msdm.bin on the stick vs the kept copy: SHA256 MATCH" || die "msdm.bin: SHA256 MISMATCH after the rebuild"
@@ -158,9 +158,9 @@ if [[ $MODE != refresh ]]; then
   mkdir -p "$M1/donkeybox/roms"
   tar -C "$REPO" --exclude=.git --exclude=private --exclude=roms --exclude=art --exclude=sounds --exclude=dist -cf - . |
     tar -C "$M1/donkeybox" --no-same-owner -xf -
-  cp -r "$REPO/stick/nocloud" "$M1/nocloud"
+  cp -R "$REPO/stick/nocloud" "$M1/nocloud"
   cp "$ROM" "$M1/donkeybox/roms/dkong.zip"
-  for d in art sounds; do [[ -d $REPO/$d ]] && cp -r "$REPO/$d" "$M1/donkeybox/"; done
+  for d in art sounds; do [[ -d $REPO/$d ]] && cp -R "$REPO/$d" "$M1/donkeybox/"; done
   if [[ -f $ROMDIR/ape.txt ]]; then mkdir -p "$M1/donkeybox/art"; cp "$ROMDIR/ape.txt" "$M1/donkeybox/art/"; ok "Your banner art is on board"; fi
   for w in phase "done" fail; do
     [[ -f $ROMDIR/$w.wav ]] && { mkdir -p "$M1/donkeybox/sounds"; cp "$ROMDIR/$w.wav" "$M1/donkeybox/sounds/"; ok "Your $w.wav is on board"; }

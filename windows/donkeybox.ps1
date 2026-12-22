@@ -24,6 +24,7 @@
 #   -TargetImage F   build onto a virtual disk file instead (.vhd, made if missing, -ImageSizeGB): practice runs
 #   -Yes             no questions (still refuses a non-USB disk unless it is -TargetImage)
 #   -NoLocal         don't reuse copies already on this PC (only -From folders): everything is downloaded fresh
+#   -NoMenu          skip the setup menu (what goes on the laptop): the live session shows its own instead
 #   -NoReboot -NoGame -AI -KitDir DIR -Rom FILE -Log FILE
 # msdm.bin (the firmware's Windows key table) survives every rebuild: kept from the stick, else restored from
 # %LOCALAPPDATA%\DonkeyBox\test\msdm.bin, then checked by SHA256 (only MATCH / MISMATCH is shown, never its contents).
@@ -32,7 +33,7 @@
 param(
     [switch]$LiveOnly, [switch]$Refresh, [switch]$NoFetch, [string[]]$From = @(),
     [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8, [int]$MacInstSizeGB = 24,
-    [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI, [switch]$NoLocal,
+    [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI, [switch]$NoLocal, [switch]$NoMenu,
     [string]$KitDir = '', [string]$Rom = '', [string]$Log = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -377,6 +378,26 @@ function Restore-Msdm($P1, $P2) {
     if ($res -ne 'MATCH') { throw 'msdm.bin MISMATCH after the rebuild. Stopped.' }
 }
 
+# ---- The setup menu: what goes on this laptop (windows/setup-menu.ps1; the live session then skips its own) ----
+# Only for a full build, before anything is erased: Q in the menu stops with nothing changed.
+$script:Choice = $null; $script:MenuBlock = $null
+if (-not ($LiveOnly -or $Refresh)) {
+    . "$KitDir\windows\setup-menu.ps1"
+    $oldConf = ''; $pc = Find-Part 'DONKEYBOX'
+    if ($pc -and (Test-Path "$($pc.DriveLetter):\donkeybox.conf")) { $oldConf = [IO.File]::ReadAllText("$($pc.DriveLetter):\donkeybox.conf") }
+    $why = Get-DbxMenuSkip -Yes:$Yes -NoMenu:$NoMenu -StickConf $oldConf
+    if (-not $why) {
+        $prev = $script:PanelStatus; $script:PanelStatus = '>>> WAITING FOR YOU IN THE TERMINAL <<<'; Set-Panel   # pauses the game
+        try { $script:Choice = Show-DbxSetupMenu (Get-DbxMenuDefaults ([IO.File]::ReadAllText("$KitDir\donkeybox.conf")) $oldConf) }
+        finally { $script:PanelStatus = $prev; Set-Panel }
+        if (-not $script:Choice) { $why = 'no console to show it in' }
+    }
+    if ($script:Choice) { $script:MenuBlock = Format-DbxMenuBlock $script:Choice; Say (Get-DbxMenuSummary $script:Choice) Green }
+    else { Say "Setup menu skipped ($why): the live session shows it, or uses donkeybox.conf as is" }
+}
+$noWin = $script:Choice -and $script:Choice['ENABLE_WINDOWS'] -eq 'no'
+$noMac = $script:Choice -and $script:Choice['ENABLE_MACOS'] -eq 'no'
+
 # ---- What is about to happen ----
 $what = if ($LiveOnly) { "rebuilds ONLY the live partition (DONKEYBOX) on disk $num; the payload partition is not touched" }
         elseif ($Refresh) { "refreshes the payload partition (DBXPAYLOAD) on disk $num; the live partition is not touched" }
@@ -425,7 +446,7 @@ if (-not $LiveOnly) {
     # Files only a web page gives: the Windows 11 ISO (Microsoft's links expire) and your answer file. The window shows
     # the page now, and the rest of the payload downloads while you click through it.
     $webWait = @()
-    if (-not $NoFetch) {
+    if (-not $NoFetch -and -not $noWin) {   # both pages are for the Windows VM
         New-Item -ItemType Directory -Force -Path $WebDl | Out-Null
         $haveIso = (Find-WinIso) -or (Get-ChildItem "$P2\windows\*.iso" -ErrorAction SilentlyContinue)
         $haveXml = (Find-Local 'autounattend(\.e2e)?\.xml') -or (Test-Path "$P2\windows\autounattend.xml")
@@ -443,7 +464,8 @@ if (-not $LiveOnly) {
     $pre = Join-Path $Work 'payload'   # downloaded earlier on this PC (payload.py build %LOCALAPPDATA%\DonkeyBox\payload)
     if (-not $Refresh -and -not $NoLocal -and (Test-Path "$pre\SHA256SUMS")) {
         Say "Copying the payload already downloaded on this PC ($pre)"
-        robocopy $pre "$P2\" /E /NFL /NDL /NJH /XD private | Out-Host
+        $skip = @('private'); if ($noWin) { $skip += 'windows', 'virtio' }; if ($noMac) { $skip += 'macos' }   # what the menu switched off stays off the stick
+        robocopy $pre "$P2\" /E /NFL /NDL /NJH /XD $skip | Out-Host
         if ($LASTEXITCODE -ge 8) { throw "Copying $pre to the payload partition failed (robocopy $LASTEXITCODE)." }
     }
     $pa = @($cmd, "$P2/", '--rom', (Join-Path $Work 'dkong.zip')) + $fromArgs
@@ -452,6 +474,8 @@ if (-not $LiveOnly) {
         $pa += '--macinst', "$P3/"
     }   # the ROM checked with MAME above, wherever -NoLocal looks
     if ($NoFetch) { $pa += '--no-fetch' }; if ($AI) { $pa += '--ai' }
+    $only = Get-DbxPayloadItems $script:Choice
+    if ($only) { $pa += '--only', ($only -join ','); Say "Payload: only what your choices use ($($only -join ', '))" }
     Say "Payload: $cmd (local copies first$(if ($NoFetch) { ', no downloads' }))"
     $rc = Invoke-Payload $pa
     if ($webWait) {   # the page downloads: wait for them, then put them in the payload too
@@ -521,6 +545,11 @@ foreach ($w in 'phase','done','fail') {
     if (Test-Path "$RomDir\$w.wav") { New-Item -ItemType Directory -Force -Path "${dst}donkeybox\sounds" | Out-Null; Copy-Item "$RomDir\$w.wav" "${dst}donkeybox\sounds\$w.wav"; Say "Your $w.wav is on board" Green }
 }
 foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { if (Test-Path "$Keep\$f") { Copy-Item "$Keep\$f" "$dst$f" -Force; Say "Kept the stick's $f" Green } }
+if ($script:MenuBlock) {   # the menu's choices go last in the stick's conf, so they win; LF endings, since bash reads it
+    $cf = "${dst}donkeybox.conf"; $had = if (Test-Path $cf) { [IO.File]::ReadAllText($cf) } else { '' }
+    [IO.File]::WriteAllText($cf, (Join-DbxConf $had $script:MenuBlock), (New-Object Text.UTF8Encoding $false))
+    Say 'Your setup menu choices are on the stick (donkeybox.conf)' Green
+}
 Restore-Msdm $P1 $(if ($LiveOnly) { $null } else { $P2 })
 if (Test-Path $Keep) { Remove-Item $Keep -Recurse -Force }
 
