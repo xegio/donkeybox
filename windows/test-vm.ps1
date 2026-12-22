@@ -40,6 +40,7 @@
 param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record,
       [string]$TargetImage = '', [int]$StickDisk = -1, [switch]$Offline, [ValidateSet('real','fake')][string]$Guests = 'real',
       [switch]$NoMacOS, [string]$SerialLog = '', [switch]$Kick, [switch]$AskMe,
+      [switch]$NoNested,   # -NoNested: no Windows/macOS VMs possible inside; DonkeyBox stops at the Windows step (no host reset risk)
       [string]$Name = 'donkeybox-test',   # -Name: a second practice VM next to a kept one (own folder and disk)
       [ValidateRange(8,64)][int]$MemoryGB = 32)   # -MemoryGB 16: leave the host room when other heavy work runs
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
@@ -338,7 +339,7 @@ else { VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk
 $vmDir = Join-Path $Dir $Name   # a folder left by a VM that's no longer registered blocks createvm
 if (Test-Path $vmDir) { $old = "$vmDir.old-$(Get-Date -Format yyyyMMdd-HHmmss)"; Rename-Item $vmDir $old; Say "Moved the old VM folder to $old" Yellow }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
-VBM modifyvm $Name --firmware efi --memory ($MemoryGB * 1024) --cpus 8 --nested-hw-virt on --ioapic on `
+VBM modifyvm $Name --firmware efi --memory ($MemoryGB * 1024) --cpus 8 --nested-hw-virt $(if ($NoNested) { 'off' } else { 'on' }) --ioapic on `
     --graphicscontroller vboxvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller ac97 --audio-codec ad1980 --audio-driver dsound `
     --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `
     --natpf1 'dashboard,tcp,,8080,,8080' --natpf1 'webui,tcp,,3000,,3000' --natpf1 'ssh,tcp,,2222,,22'
