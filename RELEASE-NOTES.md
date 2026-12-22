@@ -54,6 +54,10 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   the official download) and checks `claude --version` with the PATH a new shell gets. macOS VM: Setup Assistant
   needs a person, so `install-claude-macos.command` on the DonkeyBox Extras disc does the same with a double-click
   (install.sh, `~/.zprofile`, Claude.app into /Applications, check). Finished installs get the phase on the next run.
+- Hardware check: `donkeybox-hwcheck` (scripts/hwcheck) runs once at the end of the install and on the next run of a
+  finished one, and saves a report in /var/log. Read-only: KVM, IOMMU, amdgpu + GTT size, Vulkan, NPU, built-in screen,
+  Wi-Fi driver and link, Bluetooth, sound, camera, touch, fingerprint, s2idle, battery health and charge limit,
+  Secure Boot, TPM, LUKS, NVMe SMART (temperatures in °F). `--sleep` adds a real 20 s sleep test; never stops DonkeyBox.
 
 ## 0.4.0-alpha (2026-12-10) – All-in-one window
 - One window you never leave: Donkey Kong is the main view (MAME's own window is pulled in), a real terminal running

@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# DonkeyBox hardware check: does the real laptop work under Ubuntu after the install?
+# Read-only. It changes nothing, except the optional sleep test, which really sleeps for 20 seconds.
+#   donkeybox-hwcheck            check everything, print a report, save a copy under /var/log (root) or ~/.cache
+#   donkeybox-hwcheck --sleep    also put the laptop to sleep for 20 s and check that it woke up properly
+#   donkeybox-hwcheck --no-net   skip the checks that need the internet (firmware updates)
+# Made for the ThinkPad P14s Gen 6 AMD (Ryzen AI 7 PRO 350, Radeon 860M, MediaTek MT7925 Wi-Fi), but every check
+# also runs on other laptops: a part that isn't there is reported, not treated as a crash.
+set -u
+SLEEP_TEST=no NET=yes
+for a in "$@"; do case $a in
+  --sleep) SLEEP_TEST=yes ;; --no-net) NET=no ;;
+  -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+  *) echo "Unknown option: $a (try --help)" >&2; exit 2 ;;
+esac; done
+
+if [[ -t 1 ]]; then G=$'\e[32m' Y=$'\e[33m' R=$'\e[31m' B=$'\e[1m' D=$'\e[2m' N=$'\e[0m'; else G= Y= R= B= D= N=; fi
+PASS=0 WARN=0 FAIL=0 REPORT=""
+out() { REPORT+="$1"$'\n'; }
+row() { # STATUS AREA TEXT
+  local c; case $1 in PASS) c=$G; ((PASS++));; WARN) c=$Y; ((WARN++));; FAIL) c=$R; ((FAIL++));; *) c=$D;; esac
+  printf '%s%-4s%s  %-12s %s\n' "$c" "$1" "$N" "$2" "$3"; out "$(printf '%-4s  %-12s %s' "$1" "$2" "$3")"
+}
+head_() { printf '\n%s%s%s\n' "$B" "$1" "$N"; out ""; out "== $1"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+rd() { [[ -r $1 ]] && tr -d '\0' <"$1" 2>/dev/null | head -1; }
+c2f() { awk -v c="$1" 'BEGIN{printf "%.0f°F", c*9/5+32}'; }   # Beast: temperatures in Fahrenheit
+mod() { [[ -d /sys/module/$1 ]]; }
+journal_err() { # PATTERN: kernel messages from this boot that mention it and look like errors
+  { journalctl -k -b --no-pager -q 2>/dev/null || dmesg 2>/dev/null; } | grep -iE "$1" | grep -iE 'fail|error|timeout|unable|cannot' | tail -3
+}
+
+head_ "Laptop"
+row INFO System "$(rd /sys/class/dmi/id/sys_vendor) $(rd /sys/class/dmi/id/product_version) ($(rd /sys/class/dmi/id/product_name))"
+row INFO Firmware "BIOS $(rd /sys/class/dmi/id/bios_version), $(rd /sys/class/dmi/id/bios_date)"
+row INFO Ubuntu "$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}"), kernel $(uname -r)"
+
+head_ "Processor and virtual machines"
+cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//')
+row INFO CPU "${cpu:-unknown}, $(nproc) threads, $(awk '/MemTotal/{printf "%.0f GiB", $2/1048576}' /proc/meminfo) RAM"
+if grep -qw svm /proc/cpuinfo || grep -qw vmx /proc/cpuinfo; then
+  if [[ -c /dev/kvm ]]; then row PASS KVM "Virtualization is on and /dev/kvm exists (Windows and macOS VMs can run)"
+  else row FAIL KVM "The processor supports it but /dev/kvm is missing (kvm_amd module not loaded?)"; fi
+else row FAIL KVM "Virtualization is OFF: turn on 'AMD SVM' in the BIOS, or the VMs can't start"; fi
+if compgen -G '/sys/class/iommu/*' >/dev/null; then row PASS IOMMU "On (needed for the GPU memory settings and passthrough)"
+else row WARN IOMMU "Off or not found (BIOS: AMD IOMMU / 'Kernel DMA Protection')"; fi
+if [[ -r /sys/class/hwmon ]]; then
+  for h in /sys/class/hwmon/hwmon*; do [[ $(rd "$h/name") == k10temp ]] || continue
+    t=$(rd "$h/temp1_input"); [[ -n $t ]] && { tc=$((t/1000)); s=PASS; (( tc >= 90 )) && s=WARN
+      row $s Temperature "Processor at $(c2f "$tc") now"; }
+  done
+fi
+
+head_ "Graphics and AI"
+gpu=$(lspci -nn 2>/dev/null | grep -iE 'vga|display' | head -1 | sed 's/^[^ ]* //')
+row INFO GPU "${gpu:-not listed (lspci missing?)}"
+if mod amdgpu; then row PASS Driver "amdgpu is loaded"; else row FAIL Driver "amdgpu is NOT loaded: the desktop runs without acceleration"; fi
+if compgen -G '/dev/dri/renderD*' >/dev/null; then row PASS Render "GPU render device present ($(ls /dev/dri/renderD* | head -1))"
+else row FAIL Render "No /dev/dri/renderD* device"; fi
+for c in /sys/class/drm/card*/device; do
+  g=$(rd "$c/mem_info_gtt_total"); v=$(rd "$c/mem_info_vram_total"); [[ -n $g ]] || continue
+  gg=$((g/1073741824)); s=PASS; (( gg < 16 )) && s=WARN
+  row $s "GPU memory" "Shared (GTT) ${gg} GiB, reserved VRAM $((v/1048576)) MiB$([[ $s == WARN ]] && echo ' (the AI step sets GTT higher; did it run?)')"
+  break
+done
+if have vulkaninfo; then
+  vk=$(vulkaninfo --summary 2>/dev/null | grep -m1 deviceName | cut -d= -f2- | sed 's/^ *//')
+  [[ -n $vk ]] && row PASS Vulkan "$vk" || row WARN Vulkan "vulkaninfo found no GPU (Ollama falls back to the CPU)"
+else row INFO Vulkan "vulkaninfo not installed (apt install vulkan-tools to check)"; fi
+if [[ -c /dev/accel/accel0 ]] || mod amdxdna; then row PASS NPU "AMD NPU driver (amdxdna) is present"
+else row WARN NPU "No NPU device (needs kernel 6.14+ with amdxdna; only Lemonade uses it)"; fi
+for e in /sys/class/drm/card*-eDP-*; do [[ -d $e ]] || continue
+  m=$(head -1 "$e/modes" 2>/dev/null); st=$(rd "$e/status")
+  [[ $st == connected ]] && row PASS Screen "Built-in screen connected, best mode ${m:-?}" || row FAIL Screen "Built-in screen status: ${st:-unknown}"
+done
+
+head_ "Wi-Fi, Bluetooth, sound"
+wifi=""; for n in /sys/class/net/*; do [[ -d $n/wireless ]] && wifi=${n##*/}; done
+if [[ -n $wifi ]]; then
+  drv=$(basename "$(readlink -f "/sys/class/net/$wifi/device/driver")" 2>/dev/null)
+  row PASS Wi-Fi "Adapter $wifi, driver ${drv:-?}"
+  if have iw; then
+    l=$(iw dev "$wifi" link 2>/dev/null)
+    if grep -q '^Connected' <<<"$l"; then
+      ss=$(awk -F': ' '/SSID/{print $2}' <<<"$l"); sig=$(awk '/signal/{print $2}' <<<"$l"); br=$(awk -F': ' '/tx bitrate/{print $2}' <<<"$l" | awk '{print $1,$2}')
+      row PASS Link "Connected to ${ss:-?}, signal ${sig:-?} dBm, ${br:-?}"
+    else row WARN Link "Not connected to a network right now"; fi
+  fi
+  e=$(journal_err 'mt79|mt76|firmware.*wifi'); [[ -n $e ]] && row WARN "Wi-Fi log" "$(head -1 <<<"$e" | cut -c1-110)"
+else row FAIL Wi-Fi "No Wi-Fi adapter (MT7925 needs kernel 6.7+ and the linux-firmware package)"; fi
+if compgen -G '/sys/class/bluetooth/hci*' >/dev/null; then
+  blk=$(rfkill list bluetooth 2>/dev/null | grep -c 'blocked: yes')
+  (( blk )) && row WARN Bluetooth "Present but switched off (rfkill)" || row PASS Bluetooth "Present and switched on"
+else row WARN Bluetooth "No Bluetooth adapter found"; fi
+cards=$(grep -c '^ *[0-9]' /proc/asound/cards 2>/dev/null || echo 0)
+(( cards > 0 )) && row PASS Sound "$cards sound card(s): $(sed -n 's/^ *[0-9]* \[\([^]]*\)\].*/\1/p' /proc/asound/cards | xargs | tr ' ' ',')" \
+  || row FAIL Sound "No sound card (the ACP/SOF audio driver did not load)"
+if have wpctl && [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+  sink=$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk -F'"' '/node.description/{print $2; exit}')
+  [[ -n $sink ]] && row PASS Speakers "Default output: $sink" || row WARN Speakers "No default output in the desktop's sound server"
+fi
+
+head_ "Camera, touch, fingerprint"
+vids=$(ls /dev/video* 2>/dev/null | wc -l)
+(( vids > 0 )) && row PASS Camera "$vids video device(s) (the 5 MP and IR cameras show up as several)" || row WARN Camera "No camera device (privacy shutter or BIOS switch?)"
+if grep -qiE 'touchscreen|wacom|elan.*(touch|finger)|goodix|^N: Name=".*Touch' /proc/bus/input/devices 2>/dev/null; then
+  row PASS Touch "$(grep -iE '^N: Name=".*(touch|wacom|elan|goodix)' /proc/bus/input/devices | grep -viE 'touchpad|trackpoint' | head -1 | cut -d'"' -f2)"
+else row WARN Touch "No touchscreen found"; fi
+if have fprintd-list && have lsusb; then
+  if fprintd-list "${SUDO_USER:-$USER}" 2>/dev/null | grep -qiE 'found [1-9][0-9]* devices?|Fingerprints for'; then row PASS Fingerprint "Reader works with fprintd"
+  else row WARN Fingerprint "fprintd sees no reader (it may not be supported by libfprint yet)"; fi
+elif have lsusb && lsusb | grep -qiE 'fingerprint|synaptics.*(00a9|0123)|goodix|elan.*0c'; then row INFO Fingerprint "Reader on USB; install fprintd to use it"
+else row INFO Fingerprint "Not checked (fprintd not installed)"; fi
+
+head_ "Sleep and battery"
+ms=$(rd /sys/power/mem_sleep)
+case $ms in *'[s2idle]'*) row PASS Sleep "Modern standby (s2idle), the right mode for this laptop";; '') row WARN Sleep "Sleep modes unknown";; *) row INFO Sleep "Sleep mode: $ms";; esac
+if [[ $SLEEP_TEST == yes ]]; then
+  if [[ $EUID -ne 0 ]]; then row WARN "Sleep test" "Needs sudo: sudo donkeybox-hwcheck --sleep"
+  elif ! have rtcwake; then row WARN "Sleep test" "rtcwake missing (util-linux)"
+  else
+    before=$(rd /sys/power/suspend_stats/success); fb=$(rd /sys/power/suspend_stats/fail)
+    printf '  Sleeping for 20 seconds; it wakes up by itself...\n'
+    rtcwake -m mem -s 20 >/dev/null 2>&1; sleep 3
+    after=$(rd /sys/power/suspend_stats/success); fa=$(rd /sys/power/suspend_stats/fail)
+    if (( ${after:-0} > ${before:-0} && ${fa:-0} == ${fb:-0} )); then row PASS "Sleep test" "Slept and woke up"
+    else row FAIL "Sleep test" "Sleep did not complete (suspend_stats fail $fb -> $fa)"; fi
+    [[ -n $wifi ]] && { sleep 5; iw dev "$wifi" link 2>/dev/null | grep -q '^Connected' && row PASS "After sleep" "Wi-Fi reconnected" || row WARN "After sleep" "Wi-Fi not reconnected after 8 s"; }
+  fi
+else row INFO "Sleep test" "Skipped (run with --sleep to try a real 20 s sleep)"; fi
+bat=""; for b in /sys/class/power_supply/BAT*; do [[ -d $b ]] && bat=$b && break; done
+if [[ -n $bat ]]; then
+  cap=$(rd "$bat/capacity"); stt=$(rd "$bat/status"); cyc=$(rd "$bat/cycle_count")
+  ef=$(rd "$bat/energy_full"); ed=$(rd "$bat/energy_full_design")
+  hp=""; [[ -n $ef && -n $ed && $ed -gt 0 ]] && hp=$(( ef * 100 / ed ))
+  s=PASS; [[ -n $hp ]] && (( hp < 80 )) && s=WARN
+  row $s Battery "${cap:-?}% ${stt:-}, health ${hp:-?}% of design, ${cyc:-?} cycles"
+  lim=$(rd "$bat/charge_control_end_threshold")
+  if [[ -z $lim ]]; then row WARN "Charge limit" "Not available (thinkpad_acpi missing?)"
+  elif (( lim < 100 )); then row PASS "Charge limit" "Stops charging at $lim% (donkeybox-battery to change)"
+  else row WARN "Charge limit" "Charges to 100% (sudo donkeybox-battery set 60 for a longer-lasting battery)"; fi
+else row INFO Battery "No battery found"; fi
+
+head_ "Security and disk"
+if have mokutil; then sb=$(mokutil --sb-state 2>/dev/null | head -1); row INFO "Secure Boot" "${sb:-unknown}"; fi
+[[ -c /dev/tpmrm0 ]] && row PASS TPM "TPM 2.0 present (Windows VM and disk unlock use it)" || row WARN TPM "No TPM device (BIOS: Security Chip)"
+if lsblk -no TYPE 2>/dev/null | grep -qx crypt; then row PASS Encryption "Encrypted (LUKS) volumes are open"; else row WARN Encryption "No encrypted volume found"; fi
+for d in /sys/block/nvme*; do [[ -d $d ]] || continue
+  model=$(rd "$d/device/model" | xargs); size=$(( $(rd "$d/size") * 512 / 1000000000 ))
+  row INFO SSD "${d##*/}: $model, ${size} GB"
+  if have smartctl && [[ $EUID -eq 0 ]]; then
+    sm=$(smartctl -H -A "/dev/${d##*/}" 2>/dev/null)
+    h=$(awk -F': *' '/overall-health/{print $2}' <<<"$sm"); t=$(awk '/^Temperature:/{print $2; exit}' <<<"$sm")
+    pc=$(awk -F': *' '/Percentage Used/{print $2}' <<<"$sm")
+    s=PASS; [[ $h == PASSED ]] || s=WARN
+    row $s "SSD health" "${h:-unknown}, ${pc:-?} worn$([[ -n $t ]] && echo ", $(c2f "$t")")"
+  fi
+done
+
+if [[ $NET == yes ]] && have fwupdmgr; then
+  head_ "Firmware updates"
+  u=$(timeout 60 fwupdmgr get-updates --no-unreported-check --no-metadata-check 2>/dev/null | grep -cE '^[│├└ ]*[├└]─' )
+  (( u > 0 )) && row WARN Updates "$u firmware update(s) available: fwupdmgr update" || row PASS Updates "No firmware updates waiting (or none published)"
+fi
+
+printf '\n%s%d passed, %d warnings, %d failed%s\n' "$B" "$PASS" "$WARN" "$FAIL" "$N"
+out ""; out "$PASS passed, $WARN warnings, $FAIL failed"
+if [[ $EUID -eq 0 ]]; then f=/var/log/donkeybox-hwcheck-$(date +%Y%m%d-%H%M).txt; else f=${XDG_CACHE_HOME:-$HOME/.cache}/donkeybox-hwcheck-$(date +%Y%m%d-%H%M).txt; mkdir -p "${f%/*}"; fi
+{ echo "DonkeyBox hardware check, $(date)"; printf '%s' "$REPORT"; } >"$f" 2>/dev/null && printf '%sReport saved: %s%s\n' "$D" "$f" "$N"
+(( FAIL == 0 ))

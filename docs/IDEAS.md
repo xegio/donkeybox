@@ -19,6 +19,6 @@ Status is one of **idea**, **planned** or **done**.
 - **Secure Boot signing** (2026-12-21, idea): sign the boot chain so Secure Boot can stay on.
 - **Wi-Fi in the launcher** (2026-12-21, idea): the no-login launcher gets network without booting Ubuntu.
 - **Sound in the boot menu** (2026-12-21, idea): a sound when a boot menu entry is picked.
-- **Real hardware checks after the real install** (2026-12-21, planned): Wi-Fi, graphics, sleep and battery on the actual laptop.
+- **Real hardware checks after the real install** (2026-12-21, planned; checker script built 2026-12-22): Wi-Fi, graphics, sleep and battery on the actual laptop. `donkeybox-hwcheck` does the checking; still to run on the real laptop.
 - **VirtualBox with the HDA patch** (2026-12-18, planned): after DonkeyBox is installed for real, compile VirtualBox on Ubuntu with the issue 1057 fix and test it inside a VM.
 - **Write up the VirtualBox findings** (2026-12-18, idea): a clear blog-style post plus the VirtualBox bug tracker; any host-crash bug goes privately to Oracle first.

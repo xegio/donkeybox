@@ -1165,6 +1165,13 @@ p_battery() { # last step: battery charge limit (default 60%), with a window tha
   esac
 }
 
+hwcheck() { # install the read-only hardware check and run it once (report in /var/log; it never stops DonkeyBox)
+  install -m 755 "$REPO/scripts/hwcheck/donkeybox-hwcheck" /usr/local/bin/donkeybox-hwcheck 2>>"$LOG_FILE" || return 0
+  tm && return 0   # a practice VM has no real hardware to check
+  info "Hardware check (Wi-Fi, graphics, sleep, battery): donkeybox-hwcheck"
+  donkeybox-hwcheck --no-net 2>&1 | tee -a "$LOG_FILE" || warn "Some hardware checks failed: see the list above (run donkeybox-hwcheck again any time)"
+}
+
 dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast: "that's all this is about")
   install -m 755 "$REPO/scripts/donkey-kong" /usr/local/bin/donkey-kong
   local d=/usr/share/applications/donkey-kong.desktop home; home=$(eval echo "~$LIVE_USER")
@@ -1632,6 +1639,7 @@ installed_main() {
     if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; fi
     dk_shortcut; extras_iso
     phase battery "Battery charge limit" p_battery
+    hwcheck
     # Finished before the boot menu existed: add it now.
     if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
       phase launcher  "Launcher OS"  p_launcher
@@ -1683,6 +1691,7 @@ installed_main() {
   fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
   phase battery      "Battery charge limit"           p_battery   # the very last step: its window waits for you
+  hwcheck
   banner "Done"; play "done"
   local vms=""   # only the VMs this install set up
   [[ $ENABLE_WINDOWS == yes ]] && vms+="  Windows: /opt/donkeybox/scripts/vm/run-windows.sh"
