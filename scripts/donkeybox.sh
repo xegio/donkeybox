@@ -33,6 +33,8 @@ for _c in "$(dirname "$REPO")/donkeybox.conf" /etc/donkeybox/donkeybox.conf; do
   # tr: a conf edited or written on Windows has CRLF line endings
   [[ -f $_c ]] && source <(tr -d '\r' < "$_c")
 done
+# a time zone name like Europe/Berlin, and one this system knows (else the log and the install fall back to Denver)
+[[ ${TIMEZONE:-} =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f /usr/share/zoneinfo/${TIMEZONE:-} ]] || TIMEZONE=America/Denver
 # ---- Command-line switches (DonkeyBox's "#ifdef DEBUG"): set once, remembered for the whole run ----
 usage() { cat <<'HELP'
 DonkeyBox: one stick rebuilds the whole laptop (Ubuntu + Windows/macOS VMs + AI workbench).
@@ -184,6 +186,25 @@ open_page() {
 }
 close_page() { [[ -n ${DONKEYBOX_UI_DIR:-} ]] && rm -f "$DONKEYBOX_UI_DIR/web"; return 0; }
 
+WIN_START=/run/donkeybox-window-start-$$ WIN_RULE=/etc/sudoers.d/zz-donkeybox-window-$$
+window_handover() { # UI_DIR ARGS...: one password-free start of this run in the window's terminal (see launch_window)
+  local ui=$1 f; shift
+  command -v visudo >/dev/null || return 1
+  for f in /etc/sudoers.d/zz-donkeybox-window-*; do   # left over from a power cut: its starter in /run is gone
+    [[ -e $f && ! -e /run/donkeybox-window-start-${f##*-} ]] && rm -f "$f"
+  done
+  { printf '#!/bin/bash\n# One-time start of DonkeyBox in its window (deletes its own sudo rule first).\n'
+    printf 'rm -f %q %q\n' "$WIN_RULE" "$WIN_START"
+    printf 'exec env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR=%q bash %q' "$ui" "$SELF"; (($#)) && printf ' %q' "$@"; printf '\n'
+  } > "$WIN_START.tmp" && chmod 700 "$WIN_START.tmp" && mv -f "$WIN_START.tmp" "$WIN_START" || return 1
+  # "" = no arguments allowed: the rule covers exactly this starter, nothing else. zz-: read last, so it wins.
+  printf '%s ALL=(root) NOPASSWD: %s ""\n' "$LIVE_USER" "$WIN_START" > "$WIN_RULE.tmp"
+  if ! visudo -cqf "$WIN_RULE.tmp" >/dev/null 2>&1; then rm -f "$WIN_RULE.tmp" "$WIN_START"; return 1; fi
+  chmod 440 "$WIN_RULE.tmp"; mv -f "$WIN_RULE.tmp" "$WIN_RULE"
+  { sleep 120; rm -f "$WIN_RULE" "$WIN_START"; } 8>&- >/dev/null 2>&1 &   # the window never started: take it back
+  disown
+}
+
 # The all-in-one window: Donkey Kong, a real terminal running DonkeyBox, and web pages, in one window.
 # Opens on a desktop unless WINDOW=no / --no-window; DonkeyBox then carries on inside it (this terminal can close).
 launch_window() {
@@ -216,8 +237,14 @@ launch_window() {
     run_apt "Window parts" install -y "${need[@]}" || { warn "No all-in-one window (packages missing): carrying on here."; return 1; }
   fi
   rm -rf "$ui"; install -d -o "$LIVE_USER" -m 755 "$ui"
+  # The window's terminal is a new tty, and sudo remembers a password per tty: it asked a second time right after
+  # login (practice run 28). You already typed it for this run, so the window's terminal may start exactly this one
+  # command once, without a password: a root-only starter in /run, and a sudo rule for it that the starter deletes
+  # when it runs (or after 2 minutes, if the window never starts).
+  local cmd=(sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@")
+  if window_handover "$ui" "$@"; then cmd=(sudo "$WIN_START"); fi
   as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
-    sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@" >>/tmp/donkeybox-window.log 2>&1 &
+    "${cmd[@]}" >>/tmp/donkeybox-window.log 2>&1 &
   pid=$!; disown
   sleep 3; kill -0 "$pid" 2>/dev/null || { warn "The window didn't start (see /tmp/donkeybox-window.log): carrying on here."; return 1; }
   ok "DonkeyBox carries on in its own window: Donkey Kong, the terminal and web pages in one. You can close this one."
@@ -641,7 +668,7 @@ autoinstall:
   interactive-sections: []
   locale: en_US.UTF-8
   keyboard: {layout: us}
-  timezone: America/Denver
+  timezone: ${TIMEZONE:-America/Denver}
   identity: {hostname: donkeybox, realname: '$user', username: '$user', password: '$hash'}
   storage:
     config:
@@ -656,7 +683,7 @@ autoinstall:
     - {type: partition, id: p8, device: disk0, number: $P_STAGING, size: $(psize donkeybox-staging), preserve: true}
     - {type: format, id: f1, volume: p1, fstype: fat32}
     - {type: format, id: f2, volume: p2, fstype: ext4}
-    - {type: dm_crypt, id: c5, volume: p5, key: '$q'}
+    - {type: dm_crypt, id: c5, dm_name: donkeybox-ubuntu, volume: p5, key: '$q'}
     - {type: format, id: f5, volume: c5, fstype: ext4}
     - {type: mount, id: m5, device: f5, path: /}
     - {type: mount, id: m2, device: f2, path: /boot}

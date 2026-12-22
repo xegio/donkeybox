@@ -12,7 +12,9 @@ fi
 LOG_FILE=${LOG_FILE:-/tmp/donkeybox.log}
 DASH_DIR=${DASH_DIR:-}
 
-_ts() { date '+%H:%M:%S'; }
+# Log times in the installed laptop's time zone from the start: the live stick runs on UTC, so the log jumped from
+# 08:33 to 01:33 at the first boot of the installed system (practice run 28).
+_ts() { TZ=${TIMEZONE:-America/Denver} date '+%H:%M:%S'; }
 _logfile() { printf '%s %s\n' "$(_ts)" "$*" >>"$LOG_FILE"
   # Practice runs: the same line on the VM's serial port, so the host keeps a log across every reboot.
   [[ -n ${DBX_SERIAL:-} ]] && printf 'DBX %s %s\n' "$(_ts)" "$*" >"$DBX_SERIAL" 2>/dev/null || true
