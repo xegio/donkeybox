@@ -10,6 +10,7 @@ is to working with Secure Boot **on**, what was tested, and what's left.
 | Ubuntu's shim → Ubuntu's **signed** GRUB, in a folder other than `/EFI/ubuntu`, with a `grub.cfg` next to it | Works. The signed GRUB reads the `grub.cfg` in its own folder first (`fw_path`), before `/EFI/ubuntu/grub.cfg` |
 | ...that `grub.cfg` booting Ubuntu's signed kernel from a `DBXLAUNCH` partition | Works: `secureboot: Secure boot enabled`, kernel lockdown on |
 | Ubuntu's shim → a `grub-mkstandalone` GRUB (what DonkeyBox built until now) | **Refused**: `Verification failed: (0x1A) Security Violation` |
+| rEFInd signed with our own test key (key added to the firmware's allowed list) → the Windows entry: shim → signed GRUB → kernel | Works end to end: rEFInd's menu, then `Starting shimx64.efi`, the entry's `grub.cfg`, `Secure boot enabled` |
 
 Versions: shim-signed 1.58 (shim 15.8), grub-efi-amd64-signed 1.202.5+2.12-1ubuntu7.3, linux-image 6.8.0-163-generic.
 
@@ -31,6 +32,8 @@ With Secure Boot off this behaves as before (same loaders, just signed).
    - Sign it with our own key: `refind-install --shim /boot/efi/EFI/ubuntu/shimx64.efi --localkeys`, then enroll
      the key once with `mokutil --import` (a blue MokManager screen at the next boot asks for a one-time password:
      a hands-on step).
+     The VM test above shows a signed rEFInd hands off to the entries fine. It put the key in the firmware's own
+     list instead of MOK; on the laptop the MOK route is the normal one (shim loads rEFInd, shim trusts the MOK key).
    - Or, with Secure Boot on, use GRUB's menu instead (`BOOT_PICKER=grub`): no key to enroll, but no icons.
 2. **TPM unlock (PCR 7).** PCR 7 records the Secure Boot state and which keys approved each loader. Turning Secure
    Boot on changes it, so the VM volumes must be re-sealed to the TPM afterwards (the passphrase still works).
@@ -43,5 +46,5 @@ With Secure Boot off this behaves as before (same loaders, just signed).
 ## Not tested yet
 
 - The real laptop's firmware (ThinkPad) with these entries.
-- rEFInd with `--localkeys` under Secure Boot.
+- rEFInd with `--localkeys` and a real MOK enrollment under Secure Boot (the hand-off itself is tested).
 - Re-sealing the TPM after turning Secure Boot on.
