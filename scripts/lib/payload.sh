@@ -167,6 +167,7 @@ pause_for_owner() { # pause_for_owner "what to do (one line per step, | separate
 # Practice runs: one line per finished guest, read by run-e2e-c on the host (serial log).
 e2e_result() { # e2e_result linux|windows|macos PASS|FAIL "first error line"
   _logfile "RESULT $1 $2 ${3:-}"
+  # shellcheck disable=SC2034  # read by the EXIT trap in donkeybox.sh
   [[ $2 == FAIL ]] && E2E_SENT=1
   [[ -n ${DBX_SERIAL:-} ]] && printf 'DBX-RESULT %s %s %s\n' "$1" "$2" "${3:-}" >"$DBX_SERIAL" 2>/dev/null || true; return 0
 }

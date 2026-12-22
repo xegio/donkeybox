@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Runs every DonkeyBox test that needs no VM, no stick and no root:  bash tests/run-all.sh
+# shellcheck over the shell scripts, the macOS install script with macOS's tools stubbed, the live setup menu driven
+# by keystrokes, and the Windows setup menu's Pester tests when PowerShell 7 (pwsh) is installed.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+rc=0
+step() { printf '\n== %s\n' "$1"; shift; "$@" || { echo "FAILED: $*"; rc=1; }; }
+shfiles=$( (git ls-files '*.sh'; git ls-files | xargs file | grep -i 'shell script' | cut -d: -f1) | sort -u)
+# shellcheck disable=SC2086  # one file name per word
+step "shellcheck (errors and warnings)" shellcheck -x -S warning $shfiles
+step "macOS install script" bash tests/test-macos-install.sh
+step "live setup menu" python3 -I tests/test-menu.py
+if command -v pwsh >/dev/null; then
+  step "Windows setup menu (Pester)" pwsh -NoProfile -Command \
+    'if (-not (Get-Module -ListAvailable Pester | Where-Object Version -ge 5.0)) { Write-Host "Pester 5 missing: Install-Module Pester -MinimumVersion 5 -Scope CurrentUser"; exit 1 }; $r = Invoke-Pester ./windows/tests -Output Detailed -PassThru; exit $r.FailedCount'
+else
+  printf '\n== Windows setup menu (Pester): skipped, no pwsh here\n'
+fi
+echo; if ((rc)); then echo "Some tests FAILED"; else echo "All tests passed"; fi
+exit $rc

@@ -800,7 +800,7 @@ fake_guest() {
   [[ -f $d/initrd.gz ]] && return 0
   command -v busybox >/dev/null && grep -q static <<<"$(file -L "$(command -v busybox)")" ||
     run_apt "busybox (stand-in guests)" install -y busybox-static
-  rm -rf "$d/root"; mkdir -p "$d/root"/{bin,dev,proc,sys}
+  rm -rf "${d:?}/root"; mkdir -p "$d/root"/{bin,dev,proc,sys}
   cp "$(command -v busybox)" "$d/root/bin/busybox"
   cat >"$d/root/init" <<'INIT'
 #!/bin/busybox sh
@@ -1232,8 +1232,8 @@ p_ai() {
     { add-apt-repository -y ppa:lemonade-team/stable && apt-get update && apt-get install -y lemonade-server; } 2>&1 | tee -a "$LOG_FILE" \
       || warn "Lemonade install failed (PPA may not cover 24.04 yet). Ollama still works."
     # FastFlowLM = the NPU runtime; not in the PPA, so take the newest .deb from its GitHub releases.
-    local deb; deb=$(curl -fsSL https://api.github.com/repos/FastFlowLM/FastFlowLM/releases/latest |
-      jq -r '.assets[].browser_download_url | select(endswith(".deb"))' | grep -m1 -E '24\.04|noble' || true)
+    local deb; deb=$(curl -fsSL https://api.github.com/repos/FastFlowLM/FastFlowLM/releases/latest |   # jq picks the one: no grep -m1 race under pipefail
+      jq -r '[.assets[].browser_download_url | select(endswith(".deb")) | select(test("24\\.04|noble"))][0] // empty' 2>/dev/null || true)
     if [[ -n $deb ]]; then
       download "$deb" /tmp/fastflowlm.deb "FastFlowLM (NPU runtime)"
       apt-get install -y /tmp/fastflowlm.deb >>"$LOG_FILE" 2>&1 && ok "NPU runtime installed" || warn "FastFlowLM install failed: Lemonade runs on the GPU only."
@@ -1393,12 +1393,12 @@ FSTAB
   mkdir -p "$r/etc/iwd" "$r/var/lib/iwd"
   printf '[General]\nEnableNetworkConfiguration=false\n\n[Network]\nNameResolvingService=systemd\n' >"$r/etc/iwd/main.conf"
   echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >"$r/etc/modprobe.d/donkeybox-kvm.conf"
-  mkdir -p "$r/opt/donkeybox/scripts"; cp -r "$REPO/scripts/vm" "$r/opt/donkeybox/scripts/"
+  mkdir -p "$r/opt/donkeybox/scripts"; cp -R "$REPO/scripts/vm" "$r/opt/donkeybox/scripts/"
   install -m 755 "$REPO/scripts/launcher/donkeybox-launch" "$r/usr/local/sbin/donkeybox-launch"
   install -m 644 "$REPO/scripts/launcher/donkeybox-launch.service" "$r/etc/systemd/system/"
   chroot "$r" systemctl enable donkeybox-launch.service >>"$LOG_FILE" 2>&1
   chroot "$r" systemctl set-default multi-user.target >>"$LOG_FILE" 2>&1
-  if fake; then echo FAKE=1 >"$r/etc/donkeybox/launcher.conf"; cp -r "$VM_DIR/fake" "$r/var/lib/donkeybox/"; fi
+  if fake; then echo FAKE=1 >"$r/etc/donkeybox/launcher.conf"; cp -R "$VM_DIR/fake" "$r/var/lib/donkeybox/"; fi
   local used; used=$(du -sbx "$r" 2>/dev/null | cut -f1) || true
   # mmdebstrap's hooks can leave /proc (etc.) mounted inside: take everything down, lazily if something holds on.
   umount -R "$r" 2>/dev/null || umount -lR "$r"
@@ -1454,7 +1454,7 @@ p_bootpicker() {
   refind-install --yes >>"$LOG_FILE" 2>&1 || die "refind-install failed (see $LOG_FILE)."
   local esp=/boot/efi/EFI/refind src=/usr/share/refind/refind
   [[ -f $esp/refind_x64.efi ]] || die "rEFInd isn't on the EFI partition ($esp)."
-  [[ -d $esp/icons ]] || cp -r "$src/icons" "$esp/"
+  [[ -d $esp/icons ]] || cp -R "$src/icons" "$esp/"
   # Background: dark charcoal, not black (Tux's black body vanished on black, run 5). Selection: a soft light
   # rounded square behind the picked icon, so it's clear what Enter boots.
   python3 -I - "$esp" <<'PY'
