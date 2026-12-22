@@ -230,6 +230,12 @@ No ROMs are shipped or linked here. The clean way is to dump your own from a Don
 
 Older board revisions may match a clone set (`dkongo`, `dkongj`) instead of `dkong`.
 
+**Easter egg: `bigsad`.** Run DonkeyBox with `bigsad` (for example `wget -qO- .../live | bash -s -- bigsad`) and the whole
+theme switches to Pac-Man: the game in the cabinet, banners, progress meters, sounds, phone dashboard and the desktop
+icon. Same rule as Donkey Kong: bring your own `pacman.zip` (plus `puckman.zip` for a split set, check with
+`mame -verifyroms pacman -rompath <folder>`) and put it next to your `dkong.zip` or in `donkeybox/roms/` on the stick.
+Without one that works, you get MAME with nothing loaded and a big frown where the game would be.
+
 ## Layout
 - `dist/donkeybox.ps1` – the one file Windows needs: Stage 0 with the whole kit embedded (built by `tools/bundle.sh` from `windows/donkeybox.ps1`)
 - `install.sh`, `scripts/make-stick.sh` – the same stick builder for Linux (also clones a DonkeyBox stick)

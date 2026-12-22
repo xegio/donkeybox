@@ -21,6 +21,7 @@ source "$REPO/scripts/lib/menu.sh"
 source "$REPO/scripts/lib/payload.sh"   # ready-to-go stick: offline install from the DBXPAYLOAD partition
 MENU_CONF=/tmp/donkeybox-menu.conf   # the setup menu's choices; moved onto the SSD once it's partitioned
 export DONKEYBOX_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (donkeybox/art/ape.txt)
+export DONKEYBOX_PAC_ART=$REPO/art/pacman.txt   # the same for the bigsad Pac-Man theme (donkeybox/art/pacman.txt)
 trap 'die "line $LINENO: $BASH_COMMAND"' ERR
 trap 'rc=$?; ((rc)) && [[ -z ${E2E_SENT:-} ]] && e2e_result "${E2E_GUEST:-linux}" FAIL "exit $rc (e.g. unbound variable): see /var/log/donkeybox.log"' EXIT   # failures the ERR trap misses still reach the host
 sound_init "$REPO/sounds"   # put your own phase.wav / done.wav / fail.wav in donkeybox/sounds/ on the stick
@@ -47,7 +48,8 @@ Usage: donkeybox [options]          (from the web: wget -qO- .../live | bash -s 
   -f, --fresh       start over (wipes the SSD again; you'll type ERASE)
   -l, --log URL     also send logs to a Grafana Loki server, e.g. -l http://pi.local:3100
   -n, --no-window   stay in this terminal (no all-in-one window with Donkey Kong, terminal and web pages)
-      bigsad        no Donkey Kong: MAME is installed but nothing is loaded, and a big frown fills the game's place
+      bigsad        Pac-Man instead of Donkey Kong: game, banners, meters, sounds (your pacman.zip in donkeybox/roms/;
+                    without it, a big frown fills the game's place)
   -h, --help        this help
 
 Options are remembered for the rest of the run, across reboots. Settings: donkeybox.conf
@@ -71,7 +73,7 @@ for ((_i = 0; _i < ${#_args[@]}; _i++)); do
   esac
 done
 export LOG_SINK=${LOG_SINK:-}
-export BIGSAD=${BIGSAD:-no}   # bigsad: no game, a frown in its place (ideas backlog: later a Pac-Man theme)
+export BIGSAD=${BIGSAD:-no}   # bigsad: the Pac-Man theme (ui.sh dbx_theme); no pacman.zip: a frown in the game's place
 # ---- Test mode (practice runs in a VM only): every question is answered from donkeybox.conf ----
 TEST_MODE=${TEST_MODE:-no}
 tm() { [[ $TEST_MODE == yes ]]; }
@@ -163,15 +165,16 @@ OSXKVM_URL=https://github.com/kholia/OSX-KVM
 win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in ${PAYLOAD:+"$PAYLOAD"/windows/*.[iI][sS][oO]} "$d"/*.[iI][sS][oO] ${CACHE_DIR:+"$CACHE_DIR"/*.[iI][sS][oO]}; do
     [[ -f $f && ! -e $f.part && $(stat -c %s "$f") -gt 4000000000 ]] && { echo "$f"; return 0; }
   done; return 1; }
-# dkong.zip: next to the kit (stick or /opt/donkeybox), or on a plugged-in DonkeyBox stick.
-find_roms() { local d dev
+# find_roms [GAME]: the folder with GAME.zip (dkong by default; pacman for bigsad), next to the kit (stick or
+# /opt/donkeybox), or on a plugged-in DonkeyBox stick.
+find_roms() { local d dev z=${1:-dkong}.zip
   # A DonkeyBox stick that's plugged in but not opened yet: mount it read-only ourselves.
   dev=$(blkid -L DONKEYBOX 2>/dev/null || true)
   if [[ -n $dev ]] && ! findmnt -rn -S "$dev" >/dev/null; then
     mkdir -p /mnt/donkeybox-stick && mount -o ro "$dev" /mnt/donkeybox-stick 2>/dev/null || true
   fi
   for d in "$REPO/roms" /mnt/donkeybox-stick/donkeybox/roms /media/*/DONKEYBOX/donkeybox/roms /cdrom/donkeybox/roms; do
-    [[ -f $d/dkong.zip ]] && { echo "$d"; return 0; }; done; return 1; }
+    [[ -f $d/$z ]] && { echo "$d"; return 0; }; done; return 1; }
 bylabel() { echo "/dev/disk/by-partlabel/$1"; }
 done_phase() { [[ -f $STATE ]] && grep -qx "$1" "$STATE"; }
 mark() { echo "$1" >>"$STATE"; }
@@ -246,7 +249,6 @@ launch_window() {
   # login (practice run 28). You already typed it for this run, so the window's terminal may start exactly this one
   # command once, without a password: a root-only starter in /run, and a sudo rule for it that the starter deletes
   # when it runs (or after 2 minutes, if the window never starts).
-  [[ $BIGSAD == yes ]] && touch "$ui/bigsad"   # the window shows the frown in the game's place
   local cmd=(sudo env DONKEYBOX_WINDOW=1 DONKEYBOX_UI_DIR="$ui" bash "$SELF" "$@")
   if window_handover "$ui" "$@"; then cmd=(sudo "$WIN_BASH" "$WIN_START"); fi
   as_user env GDK_BACKEND=x11 DONKEYBOX_UI_DIR="$ui" DONKEYBOX_BIGSAD="$BIGSAD" /usr/bin/python3 -I "$REPO/scripts/window/donkeybox-window.py" -- \
@@ -439,17 +441,22 @@ p_deps_live() {
 p_donkey_kong() {
   # Mandatory. Beast's orders. Donkey Kong is the main event; the install progress
   # rides along in a side panel of the arcade cabinet (CABINET_PANEL=no for the game alone).
-  local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins mame
+  # bigsad: Pac-Man instead, same cabinet in maze colors. Its ROM is optional: without pacman.zip (or if it doesn't
+  # match this MAME) MAME is still installed, nothing is loaded and a big frown takes the game's place.
+  local view="DonkeyBox Cabinet" sysplug=/usr/share/games/mame/plugins mame game=dkong title="Donkey Kong" z
   pgrep -x mame >/dev/null && return 0   # already up (started early in the window)
-  if [[ ${BIGSAD:-no} == yes ]]; then   # bigsad: MAME goes on as usual, but nothing is put in it (no ROM, no game)
+  if [[ ${BIGSAD:-no} == yes ]]; then
+    game=pacman title=Pac-Man
     PATH=$PATH:/usr/games command -v mame >/dev/null || run_apt "Install MAME" install -y mame
-    [[ -n ${DONKEYBOX_UI_DIR:-} ]] && touch "$DONKEYBOX_UI_DIR/bigsad"
-    info "bigsad: MAME is installed, no Donkey Kong loaded. A big frown takes its place."
-    return 0
+    ROMS=$(find_roms pacman) || { _no_game "no pacman.zip (put yours in donkeybox/roms/ on the stick for Pac-Man)"; return 0; }
+  else
+    ROMS=$(find_roms) || die "No dkong.zip found (kit, or a plugged-in DonkeyBox stick). No ROM, no DonkeyBox."
   fi
-  ROMS=$(find_roms) || die "No dkong.zip found (kit, or a plugged-in DonkeyBox stick). No ROM, no DonkeyBox."
-  if [[ $ROMS != "$REPO/roms" && -w $REPO ]]; then   # keep a copy with the kit so Donkey Kong stays after the stick is gone
-    mkdir -p "$REPO/roms" && cp -f "$ROMS/dkong.zip" "$REPO/roms/" && ROMS=$REPO/roms
+  if [[ $ROMS != "$REPO/roms" && -w $REPO ]]; then   # keep a copy with the kit so the game stays after the stick is gone
+    mkdir -p "$REPO/roms" && cp -f "$ROMS/$game.zip" "$REPO/roms/"
+    # Pac-Man's MAME set is a clone of puckman: a split set needs that parent zip next to it.
+    [[ $game == pacman && -f $ROMS/puckman.zip ]] && cp -f "$ROMS/puckman.zip" "$REPO/roms/"
+    ROMS=$REPO/roms
   fi
   PATH=$PATH:/usr/games command -v mame >/dev/null || run_apt "Install MAME" install -y mame
   # Ubuntu puts MAME in /usr/games, which sudo leaves off PATH: always use the full path.
@@ -458,9 +465,11 @@ p_donkey_kong() {
   [[ -d $sysplug ]] || sysplug=/usr/share/mame/plugins
   [[ -n $DASH_DIR ]] && _dash_write "" 0 ""
   # Arcade ROM sets must match what this MAME version expects; check before launching.
-  if ! "$mame" -verifyroms dkong -rompath "$ROMS" >>"$LOG_FILE" 2>&1; then
-    "$mame" -verifyroms dkong -rompath "$ROMS" 2>&1 | tail -n 8
-    die "$ROMS/dkong.zip doesn't match this MAME ($("$mame" -version 2>/dev/null | cut -d' ' -f1)). Get a dkong set for that version."
+  if ! "$mame" -verifyroms "$game" -rompath "$ROMS" >>"$LOG_FILE" 2>&1; then
+    "$mame" -verifyroms "$game" -rompath "$ROMS" 2>&1 | tail -n 8
+    z="$ROMS/$game.zip doesn't match this MAME ($("$mame" -version 2>/dev/null | cut -d' ' -f1))"
+    [[ $game == pacman ]] && { _no_game "$z (a split set also needs puckman.zip)"; return 0; }
+    die "$z. Get a dkong set for that version."
   fi
   local win_env=()   # inside the all-in-one window: X11 (so the window can pull the game in) + pause requests
   [[ -n ${DONKEYBOX_UI_DIR:-} ]] && win_env=(SDL_VIDEODRIVER=x11 DONKEYBOX_PAUSE="$DONKEYBOX_UI_DIR/pause")
@@ -475,13 +484,17 @@ p_donkey_kong() {
   local font=/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf; [[ -f $font ]] || font="DejaVu Sans Mono"
   # 8>&- on the whole background job: the game outlives a failed run, and the shell waiting on it must not keep
   # DonkeyBox's run lock (fd 8), or a rerun says "already running in its window" (practice run 28).
-  { as_user env DONKEYBOX_STATUS=/tmp/donkeybox-status.txt DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" "${win_env[@]}" \
-      "$mame" dkong -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
+  { as_user env DONKEYBOX_STATUS=/tmp/donkeybox-status.txt DONKEYBOX_PANEL="${CABINET_PANEL:-yes}" DONKEYBOX_THEME="$(dbx_theme)" "${win_env[@]}" \
+      "$mame" "$game" -rompath "$ROMS" -artpath "$REPO/scripts/mame/artwork" \
       -pluginspath "$sysplug;$REPO/scripts/mame/plugins" -plugin donkeybox \
       -view "$view" -uifont "$font" -window -skip_gameinfo "${snd[@]}" >>"$LOG_FILE" 2>&1 || true; } 8>&- &   # || true: closing MAME isn't a DonkeyBox failure
-  ok "Donkey Kong is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
+  ok "$title is up. Play while the downloads run; progress is in the cabinet's side panel, here, and on the dashboard."
 }
-
+# bigsad without a working Pac-Man: MAME stays installed, nothing is loaded, and the window shows a big frown.
+_no_game() {
+  [[ -n ${DONKEYBOX_UI_DIR:-} ]] && touch "$DONKEYBOX_UI_DIR/nogame"
+  info "bigsad: $1. MAME is installed, no game loaded. A big frown takes its place."
+}
 
 p_downloads() {
   if fake || [[ $ENABLE_WINDOWS != yes ]]; then   # stand-in guests (or no Windows VM): no Windows downloads
@@ -1186,18 +1199,22 @@ hwcheck() { # install the read-only hardware check and run it once (report in /v
 }
 
 dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast: "that's all this is about")
-  install -m 755 "$REPO/scripts/donkey-kong" /usr/local/bin/donkey-kong
-  local d=/usr/share/applications/donkey-kong.desktop home; home=$(eval echo "~$LIVE_USER")
-  printf '[Desktop Entry]\nType=Application\nName=Donkey Kong\nComment=Play Donkey Kong (MAME)\nExec=/usr/local/bin/donkey-kong\nIcon=applications-games\nCategories=Game;ArcadeGame;\nTerminal=false\n' >"$d"
+  # bigsad: Pac-Man gets the icon instead (same places), when your pacman.zip came along.
+  local app=donkey-kong name="Donkey Kong"
+  [[ ${BIGSAD:-no} == yes && -f $REPO/roms/pacman.zip ]] && app=pac-man name=Pac-Man
+  install -m 755 "$REPO/scripts/$app" "/usr/local/bin/$app"
+  local d=/usr/share/applications/$app.desktop home; home=$(eval echo "~$LIVE_USER")
+  printf '[Desktop Entry]\nType=Application\nName=%s\nComment=Play %s (MAME)\nExec=/usr/local/bin/%s\nIcon=applications-games\nCategories=Game;ArcadeGame;\nTerminal=false\n' \
+    "$name" "$name" "$app" >"$d"
   install -d -o "$LIVE_USER" -g "$LIVE_USER" "$home/Desktop"
-  install -m 755 -o "$LIVE_USER" -g "$LIVE_USER" "$d" "$home/Desktop/donkey-kong.desktop"
+  install -m 755 -o "$LIVE_USER" -g "$LIVE_USER" "$d" "$home/Desktop/$app.desktop"
   # GNOME only launches desktop icons it trusts; pin it to the dock too. Both need the user's session (skip if none).
-  as_user gio set "$home/Desktop/donkey-kong.desktop" metadata::trusted true 2>/dev/null || true
+  as_user gio set "$home/Desktop/$app.desktop" metadata::trusted true 2>/dev/null || true
   local fav; fav=$(as_user gsettings get org.gnome.shell favorite-apps 2>/dev/null || true)
-  if [[ $fav == \[* && $fav != *donkey-kong.desktop* ]]; then
-    as_user gsettings set org.gnome.shell favorite-apps "${fav%]}${fav:+, }'donkey-kong.desktop']" 2>/dev/null || true
+  if [[ $fav == \[* && $fav != *"$app.desktop"* ]]; then
+    as_user gsettings set org.gnome.shell favorite-apps "${fav%]}${fav:+, }'$app.desktop']" 2>/dev/null || true
   fi
-  ok "Donkey Kong is one click away: desktop icon, dock and app grid"
+  ok "$name is one click away: desktop icon, dock and app grid"
 }
 
 extras_iso() { # "DonkeyBox Extras" disc for the VMs: your ROM + the Donkey Kong and Claude installers.

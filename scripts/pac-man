@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Pac-Man in one click (bigsad: the desktop icon and the app-grid entry run this). Game only, full screen; Esc quits.
+# Your own pacman.zip (and puckman.zip for a split set) in /opt/donkeybox/roms; never in the repo.
+roms=/opt/donkeybox/roms
+[[ -f $roms/pacman.zip ]] || { notify-send "Pac-Man" "No ROM at $roms/pacman.zip" 2>/dev/null; exit 1; }
+exec /usr/games/mame pacman -rompath "$roms" -artpath /opt/donkeybox/scripts/mame/artwork -skip_gameinfo "$@"
