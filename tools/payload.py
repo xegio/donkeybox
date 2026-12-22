@@ -260,7 +260,7 @@ def place(pl, src, rel, sha_expected=None, source="local"):
             return sha
     side = src + ".sha256"   # a hash you already recorded next to the file ("<hex>  name"): trusted, not re-hashed
     if not sha_expected and os.path.isfile(side):
-        sha = open(side, encoding="utf-8-sig").read().split()[0].lower()
+        with open(side, encoding="utf-8-sig") as f: sha = f.read().split()[0].lower()
         say(f"INFO {os.path.basename(src)}: using the recorded SHA256 ({os.path.basename(side)})")
     else:
         sha = sha256_file(src, os.path.basename(src))
@@ -310,7 +310,8 @@ def item_ubuntu(pl, a):
             say(f"OK {rel} up to date"); return
         sha = fetch(f"{UBUNTU}/{want[0]}", pl.p(rel), sha256=want[1])
         pl.record(rel, sha, f"{UBUNTU}/{want[0]}"); prune(pl, "ubuntu", want[0]); return
-    if not any(n.endswith(".iso") for n in os.listdir(pl.p("ubuntu")) if os.path.isdir(pl.p("ubuntu"))):
+    d = pl.p("ubuntu")   # a new payload has no ubuntu/ yet: that is "missing", not a crash
+    if not (os.path.isdir(d) and any(n.endswith(".iso") for n in os.listdir(d))):
         pl.missing.append(("Ubuntu 24.04 desktop ISO", UBUNTU, "~6.3 GB"))
 
 
@@ -782,7 +783,7 @@ def cmd_verify(pl):
     sums = pl.p("SHA256SUMS")
     if not os.path.exists(sums):
         say("FAIL no SHA256SUMS"); return 1
-    lines = [l.split(None, 1) for l in open(sums, encoding="ascii").read().splitlines() if l.strip()]
+    with open(sums, encoding="ascii") as f: lines = [l.split(None, 1) for l in f.read().splitlines() if l.strip()]
     total = sum(os.path.getsize(pl.p(r.strip())) for _, r in lines if pl.have(r.strip()))
     done, bad = 0, 0
     for sha, rel in lines:
