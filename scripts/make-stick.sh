@@ -76,17 +76,34 @@ esac
 for p in $(lsblk -lnpo NAME "$dev" | tail -n +2); do umount "$p" 2>/dev/null || true; done
 
 # ---- msdm.bin + the stick's settings survive the rebuild ----
-KEEP=$(mktemp -d); chmod 700 "$KEEP"; M1=$(mktemp -d); M2=$(mktemp -d)
-cleanup() { umount "$M1" "$M2" ${M3:+"$M3"} 2>/dev/null || true; rm -rf "$KEEP"; rmdir "$M1" "$M2" 2>/dev/null || true; }
+# The kept copy lives OFF the stick, in a dated folder that is never deleted: a rebuild that stops halfway (after the
+# wipe) used to take the only msdm.bin with it, because the keep folder was a temp dir (review H1). The next rebuild
+# finds the newest earlier copy when the stick has none any more.
+KEEP_ROOT=${DONKEYBOX_KEEP_ROOT:-/var/lib/donkeybox/stick-keep}
+mkdir -p "$KEEP_ROOT"; chmod 700 "$KEEP_ROOT"
+KEEP=$KEEP_ROOT/$(date +%Y%m%d-%H%M%S)-$$; mkdir -p "$KEEP"; chmod 700 "$KEEP"; M1=$(mktemp -d); M2=$(mktemp -d)
+cleanup() { umount "$M1" "$M2" ${M3:+"$M3"} 2>/dev/null || true; rmdir "$KEEP" 2>/dev/null || true; rmdir "$M1" "$M2" 2>/dev/null || true; }
 trap cleanup EXIT
+# A conf written by test-vm.ps1 (TEST_MODE, a test password, small VMs) and its SSH key are for practice runs only:
+# they are not carried into a rebuilt stick (review H3). test-vm.ps1 writes them again for the next practice run.
+is_test_conf() { head -n 5 "$1" | grep -q 'Written by test-vm.ps1' || grep -q '^TEST_MODE=yes' "$1"; }
 keep() {
-  local p; for p in "$(partof DONKEYBOX)" "$(partof DBXPAYLOAD)"; do
+  local p d f; for p in "$(partof DONKEYBOX)" "$(partof DBXPAYLOAD)"; do
     [[ -n $p ]] || continue; mount -o ro "$p" "$M1" 2>/dev/null || continue
     for d in "$M1/donkeybox/private" "$M1/private"; do [[ -f $d/msdm.bin && ! -f $KEEP/private/msdm.bin ]] && { mkdir -p "$KEEP/private"; cp -R "$d/." "$KEEP/private/"; }; done
-    for f in donkeybox.conf donkeybox-test.pub; do [[ -f $M1/$f ]] && cp "$M1/$f" "$KEEP/"; done
+    if [[ -f $M1/donkeybox.conf ]] && is_test_conf "$M1/donkeybox.conf"; then
+      warn "Left out the practice-run settings (donkeybox.conf written by test-vm.ps1, and donkeybox-test.pub): not for a real install"
+    else
+      for f in donkeybox.conf donkeybox-test.pub; do [[ -f $M1/$f ]] && cp "$M1/$f" "$KEEP/"; done
+    fi
     umount "$M1"
   done
-  [[ -n $(ls -A "$KEEP") ]] && ok "Kept msdm.bin / settings from the stick for after the rebuild"; return 0
+  if [[ ! -f $KEEP/private/msdm.bin ]]; then   # the stick has none (an earlier rebuild stopped halfway): the newest kept one
+    f=$(find "$KEEP_ROOT" -mindepth 3 -maxdepth 3 -path '*/private/msdm.bin' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
+    [[ -n $f ]] && { mkdir -p "$KEEP/private"; cp -R "$(dirname "$f")/." "$KEEP/private/"; warn "The stick had no msdm.bin: using the copy kept at $(dirname "$(dirname "$f")")"; }
+  fi
+  sync
+  [[ -n $(ls -A "$KEEP") ]] && ok "Kept msdm.bin / settings from the stick in $KEEP (off the stick, kept after the rebuild too)"; return 0
 }
 
 # ---- partitions ----

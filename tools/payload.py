@@ -38,7 +38,7 @@ SECURITY = "http://security.ubuntu.com/ubuntu"
 VIRTIO_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
 OSXKVM_TAR = "https://github.com/kholia/OSX-KVM/archive/refs/heads/master.tar.gz"
 CLAUDE_INSTALL_SH = "https://claude.ai/install.sh"
-CLAUDE_DESKTOP = {}   # Claude lives on the Ubuntu host only (desktop app: Anthropic's apt repo, see APT_SOURCES)
+CLAUDE_DESKTOP = {}   # no desktop app downloads here: Ubuntu gets it from Anthropic's apt repo (APT_SOURCES); the Windows and macOS VMs install Claude themselves from claude.ai at first logon (Extras disc installers)
 # Ollama ships Linux builds as .tar.zst only (the .tgz asset is gone since late 2025: 404).
 OLLAMA_TAR = "https://ollama.com/download/ollama-linux-amd64.tar.zst"
 OLLAMA_REG = "https://registry.ollama.ai"

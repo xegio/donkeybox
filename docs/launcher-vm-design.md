@@ -1,5 +1,10 @@
 # Launcher-VM boot design (ThinkPad P14s Gen 6 AMD)
 
+> **Read this as the original design (Dec 7), not as what was built.** The code differs: the boot picker is rEFInd
+> with Ubuntu's shim and signed GRUB (not systemd-boot and signed UKIs), the TPM unlock uses PCR 7 only (not 7 + 11),
+> the VM lock is a lock file, and the VMs never see the exchange partition. Secure Boot is still off, so the threat
+> model below is a goal, not today's state. Current state: [ROADMAP-AND-DECISIONS.md](ROADMAP-AND-DECISIONS.md).
+
 Hardware: AMD Ryzen AI 7 PRO 350 (8 cores / 16 threads, 4 Zen 5 + 4 Zen 5c), Radeon 860M integrated only (no discrete GPU), 64 GB DDR5-5600 (2 x 32 GB), Crucial P310 4 TB NVMe in the single M.2 slot, replacing the stock 1 TB Opal SSD (confirmed). Windows is reinstalled fresh as a VM, 14" 2.8K OLED touch 120 Hz, MediaTek MT7925 Wi-Fi 7. Shipped with Windows 11 Pro (OEM licence).
 
 Status: design only, nothing installed yet. Windows and macOS are never on bare metal; both are always QEMU/KVM guests, so there is no hardware-change or reactivation issue between "ways" to start them.
