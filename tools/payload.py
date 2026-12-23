@@ -13,7 +13,7 @@ Layout of ROOT (the DBXPAYLOAD partition):
   virtio/   virtio-win.iso
   macos/    InstallAssistant-<ver>-<build>.pkg (FULL installer)  OSX-KVM.tar.gz
   mame/     Windows MAME (Stage 0 plays Donkey Kong offline); Linux MAME is in apt/
-  claude/   windows/claude.exe  windows/Claude-Setup.exe  macos/claude  macos/Claude.dmg  (Linux: apt/)
+  claude/   nothing now: Ubuntu gets Claude from apt/, the VMs from claude.ai at first logon (older sticks: unused)
   apt/      flat apt repo (pool/*.deb, Packages, Packages.gz) + upstream/ (signed InRelease + indexes) + keys/
   roms/     dkong.zip
   ai/       optional: ollama-linux-amd64.tar.zst, ollama-models/, open-webui.tar
@@ -36,8 +36,10 @@ UBUNTU = "https://releases.ubuntu.com/24.04"
 ARCHIVE = "http://archive.ubuntu.com/ubuntu"
 SECURITY = "http://security.ubuntu.com/ubuntu"
 VIRTIO_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
-OSXKVM_TAR = "https://github.com/kholia/OSX-KVM/archive/refs/heads/master.tar.gz"
-CLAUDE_INSTALL_SH = "https://claude.ai/install.sh"
+# OSX-KVM pinned to one commit (review M6: its fetch script runs as Administrator, so not a moving branch). This is the
+# "Support for macOS Tahoe" commit (2026-01-26) that every practice run used. Same pin in scripts/donkeybox.sh.
+OSXKVM_COMMIT = "4c378a4b5e0b219783683012bec680325eb40719"
+OSXKVM_TAR = f"https://github.com/kholia/OSX-KVM/archive/{OSXKVM_COMMIT}.tar.gz"
 CLAUDE_DESKTOP = {}   # no desktop app downloads here: Ubuntu gets it from Anthropic's apt repo (APT_SOURCES); the Windows and macOS VMs install Claude themselves from claude.ai at first logon (Extras disc installers)
 # Ollama ships Linux builds as .tar.zst only (the .tgz asset is gone since late 2025: 404).
 OLLAMA_TAR = "https://ollama.com/download/ollama-linux-amd64.tar.zst"
@@ -512,26 +514,8 @@ def item_mame_rom(pl, a):
 
 
 def item_claude(pl, a):
-    if a.no_fetch:
-        for rel in ("claude/linux/claude",):
-            if not pl.have(rel):
-                pl.missing.append((f"Claude Code binary ({rel})", CLAUDE_INSTALL_SH, "~0.2 GB"))
-        return
-    try:
-        sh = get_bytes(CLAUDE_INSTALL_SH).decode()
-        bucket = re.search(r'(?:GCS_BUCKET|DOWNLOAD_BASE_URL)="([^"]+)"', sh).group(1)
-        ver = get_bytes(f"{bucket}/stable").decode().strip()
-        man = json.loads(get_bytes(f"{bucket}/{ver}/manifest.json"))
-        for plat, rel, name in (("linux-x64", "claude/linux/claude", "claude"),):
-            sha = man["platforms"][plat]["checksum"]
-            if pl.have(rel) and pl.ensure_hash(rel) == sha:
-                say(f"OK {rel} {ver} up to date"); continue
-            pl.record(rel, fetch(f"{bucket}/{ver}/{plat}/{name}", pl.p(rel), sha256=sha), f"Claude Code {ver} ({plat})")
-        with open(pl.p("claude/VERSION"), "w") as f:
-            f.write(ver + "\n")
-    except Exception as e:  # noqa: BLE001
-        say(f"WARN Claude Code binaries: {e}")
-        pl.missing.append(("Claude Code binary (Linux x64)", CLAUDE_INSTALL_SH, "~0.2 GB"))
+    # No Claude Code binary any more (review L5): Ubuntu installs Claude from the payload's apt repo (APT_SOURCES), and
+    # the VMs from claude.ai at first logon, so a ~200 MB copy here was dead weight. Older sticks keep theirs, unused.
     for rel, url in CLAUDE_DESKTOP.items():
         rel = "claude/" + rel
         try:

@@ -55,9 +55,16 @@ for s in sources:
         tries.append((inrel, ["gpgv", "--keyring", kr, inrel]))
     if os.path.exists(rel) and os.path.exists(rel + ".gpg"):
         tries.append((rel, ["gpgv", "--keyring", kr, rel + ".gpg", rel]))
-    good = next((f for f, cmd in tries if subprocess.run(cmd, capture_output=True, text=True).returncode == 0), None)
+    good, why = None, ""
+    for f, cmd in tries:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0:
+            good = f
+            break
+        why = why or (r.stderr.strip().splitlines() or [""])[-1]   # gpgv's reason, e.g. an expired key
     if not good:
-        fail(f"{s['id']}: no index signature verifies ({', '.join(os.path.basename(f) for f, _ in tries) or 'none cached'})")
+        fail(f"{s['id']}: no index signature verifies ({', '.join(os.path.basename(f) for f, _ in tries) or 'none cached'})"
+             + (f": {why}" if why else ""))
         continue
     if good == rel and os.path.exists(inrel):
         print(f"OK {s['id']}: InRelease signature is bad, the detached Release.gpg verifies: using Release", flush=True)

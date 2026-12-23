@@ -9,6 +9,8 @@
 set -Eeuo pipefail
 
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
+# Root before anything else runs (review L4: a plain start used to probe hardware and write /tmp first). --help needn't.
+[[ $EUID -eq 0 || " $* " == *" -h "* || " $* " == *" --help "* ]] || exec sudo -E bash "$SELF" "$@"
 export DEBIAN_FRONTEND=noninteractive   # apt never stops to ask (e.g. "keep your sshd_config?")
 REPO=$(dirname "$(dirname "$SELF")")          # .../donkeybox
 VERSION=$(cat "$REPO/VERSION" 2>/dev/null || echo unknown)
@@ -160,6 +162,7 @@ PRIVATE=$REPO/private                    # on the stick: MSDM copy (never commit
 VIRTIO_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso
 WIN_URL=https://www.microsoft.com/software-download/windows11
 OSXKVM_URL=https://github.com/kholia/OSX-KVM
+OSXKVM_COMMIT=4c378a4b5e0b219783683012bec680325eb40719   # pinned, not master (review M6); same as tools/payload.py
 
 # The Windows ISO you download in Firefox: any finished *.iso over 4 GB in Downloads, whatever Microsoft names it.
 win_iso() { local f d=${dl:-$(eval echo "~$LIVE_USER")/Downloads}; for f in ${PAYLOAD:+"$PAYLOAD"/windows/*.[iI][sS][oO]} "$d"/*.[iI][sS][oO] ${CACHE_DIR:+"$CACHE_DIR"/*.[iI][sS][oO]}; do
@@ -214,6 +217,20 @@ phase() { # phase NAME "Title" function
   local i idx=0; for i in "${!FLOORS[@]}"; do [[ ${FLOORS[$i]} == "$2" ]] && idx=$i; done
   LOG_PHASE=$1; export LOG_PHASE; banner "$2"; ((${#FLOORS[@]})) && elevator "$idx" "${FLOORS[@]}"
   _ship PHASE "start: $2"; "$3"; mark "$1"; _ship PHASE "done: $2"
+}
+# Like phase, but a failure is a warning, not the end of the run (review M9): the Claude and AI steps are extras, and
+# one of them failing (an apt hiccup, run 12) must not keep the VMs, the boot menu and cleanup from happening. The
+# step runs in a subshell with DonkeyBox's own error handling; it isn't marked done, so the next start tries it again.
+soft_phase() { # soft_phase NAME "Title" function
+  done_phase "$1" && { phase "$@"; return; }
+  local rc=0
+  trap - ERR; set +e
+  ( trap 'die "line $LINENO: $BASH_COMMAND"' ERR; set -e
+    die() { _die_plain "$@"; }   # no FAIL line for the practice-run host: the run goes on
+    phase "$@" ); rc=$?
+  set -e; trap 'die "line $LINENO: $BASH_COMMAND"' ERR
+  ((rc == 0)) || warn "$2 failed (above; log: $LOG_FILE). The rest of the install goes on; run DonkeyBox again later to retry this step."
+  return 0
 }
 # Web pages: inside the all-in-one window they swap in there (the game pauses); otherwise Firefox opens.
 open_page() {
@@ -333,6 +350,14 @@ pick_disk() {
   else _waiting; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}; _resumed; fi
   [[ -b $d ]] || die "$d is not a disk"
   [[ $(basename "$d") != "$boot_dev" ]] || die "$d is the stick we booted from"
+  # The stick, also when /cdrom isn't mounted (web one-liner, toram) and the test above can't tell (review M2).
+  ! lsblk -no LABEL "$d" 2>/dev/null | grep -qxE 'DONKEYBOX|DBXPAYLOAD|DBXMACINST' || die "$d is a DonkeyBox stick, not a disk to install to"
+  # Optional pin (donkeybox.conf TARGET_SERIAL=...): any other disk is refused, whatever was typed or guessed.
+  if [[ -n ${TARGET_SERIAL:-} ]]; then
+    local ser; ser=$(lsblk -dno SERIAL "$d" 2>/dev/null | tr -d ' ')
+    [[ $ser == "$TARGET_SERIAL" ]] || die "$d has serial '${ser:-none}', not TARGET_SERIAL=$TARGET_SERIAL from donkeybox.conf. Nothing was changed."
+    ok "Target disk serial matches TARGET_SERIAL ($TARGET_SERIAL)"
+  fi
   local size; size=$(lsblk -bdno SIZE "$d")
   (( size > MIN_DISK_GIB * 1024**3 )) || die "$d is $(human "$size"); DonkeyBox expects at least $MIN_DISK_GIB GiB (MIN_DISK_GIB)"
   TARGET=$d
@@ -457,11 +482,19 @@ p_partition() {
     die "Unplug the other DonkeyBox disk before installing (its partitions have the same names). Nothing was changed."
   fi
   DBX_DISK=$TARGET
+  info "What is on $TARGET now (all of it goes):"
+  lsblk -no NAME,SIZE,FSTYPE,LABEL,PARTLABEL "$TARGET" 2>/dev/null | sed 's/^/    /'
   printf '\n%sThis ERASES EVERYTHING on %s (%s %s).%s\n' "$C_BOLD$C_R" "$TARGET" \
     "$(lsblk -dno MODEL "$TARGET")" "$(lsblk -dno SERIAL "$TARGET")" "$C_0"
   tm || ask_exact "Last chance." ERASE || die "Stopped. Nothing was changed."
   release_disk "$TARGET"
   wipefs -a "$TARGET" >>"$LOG_FILE"
+  # The old data goes for real, not just its partition table (review L2): one TRIM of the whole disk. Real hardware
+  # only: a practice VM's virtual disk can hang for minutes on a big discard (Dec 21). Not supported: carries on.
+  if [[ $(systemd-detect-virt 2>/dev/null || true) =~ ^(none|)$ ]]; then
+    timeout 300 blkdiscard -f "$TARGET" >>"$LOG_FILE" 2>&1 && ok "Old data discarded (TRIM of the whole disk)" ||
+      info "Disk discard not supported or took too long: carrying on (the old data stays readable in the free gaps)"
+  fi
   sfdisk --wipe always --wipe-partitions always "$TARGET" >>"$LOG_FILE" <<EOF
 label: gpt
 size=${SZ_ESP}GiB,      type=U, name=donkeybox-esp
@@ -481,7 +514,9 @@ EOF
 
 mount_staging() {
   mkdir -p "$STAGING"
-  mountpoint -q "$STAGING" || mount "$(bylabel donkeybox-staging)" "$STAGING"
+  # A stop between partitioning and formatting staging leaves it unformatted: say how out (crash table, review).
+  mountpoint -q "$STAGING" || mount "$(bylabel donkeybox-staging)" "$STAGING" 2>>"$LOG_FILE" ||
+    die "The staging partition can't be mounted (DonkeyBox likely stopped right after partitioning). Start over: donkeybox --fresh"
   mkdir -p "$STATE_DIR" "$STAGING/downloads"
   touch "$STATE"
   # Move the log onto the SSD so it survives the reboot.
@@ -609,8 +644,9 @@ p_macos_fetch() {
   fi
   [[ $OFFLINE == yes ]] && warn "No macOS recovery image on the stick: fetching it (needs network)."
   command -v git >/dev/null || run_apt "Install git" install -y git   # not in the live session by default
-  [[ -d $k/.git ]] || rm -rf "$k"   # a half-finished clone from an earlier try
-  [[ -d $k/.git ]] || run_metered "Clone OSX-KVM" 0 "du -sb '$k' 2>/dev/null | cut -f1" -- git clone --depth 1 "$OSXKVM_URL" "$k"
+  [[ -f $k/fetch-macOS-v2.py ]] || rm -rf "$k"   # a half-finished clone from an earlier try
+  [[ -f $k/fetch-macOS-v2.py ]] || run_metered "Clone OSX-KVM" 0 "du -sb '$k' 2>/dev/null | cut -f1" -- \
+    bash -c 'git init -q "$1" && git -C "$1" fetch -q --depth 1 "$2" "$3" && git -C "$1" checkout -q FETCH_HEAD' _ "$k" "$OSXKVM_URL" "$OSXKVM_COMMIT"
   local v=$MACOS_VERSION
   echo "$v" >"$STATE_DIR/macos-version"
   if [[ -n $CACHE_DIR && -f $CACHE_DIR/BaseSystem.dmg ]]; then
@@ -707,7 +743,9 @@ p_ubuntu_install() {
   hash=$(openssl passwd -6 -stdin <<<"$pw"); unset pw
   disk=$(lsblk -no PKNAME "$(bylabel donkeybox-ubuntu)"); disk=/dev/$disk
   psize() { lsblk -bno SIZE "$(bylabel "$1")"; }
-  local ai=$STAGING/autoinstall; mkdir -p "$ai"; chmod 700 "$ai"
+  # The answer file holds the disk passphrase: in RAM (/run), never on the unencrypted staging partition, where a
+  # crash used to leave it until the next run (review L1). Nothing reads it after the reboot.
+  local ai=/run/donkeybox-autoinstall; mkdir -p "$ai"; chmod 700 "$ai"
   local SSH_PKG="" TEST_YAML="" TEST_LATE=""
   if tm; then   # test VMs need nobody to type a password: SSH key, self-unlocking disk, auto login
     SSH_PKG="openssh-server, "
@@ -897,6 +935,23 @@ p_deps_host() {
   run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode xorriso curl   # xorriso: the Extras disc (extras_iso); curl: an offline install has none (autoinstall packages need the network)
 }
 
+# Recovery passphrases for the VM volumes, asked once at the start of the installed stage and held in memory only,
+# so nothing stops the long unattended stretch later (review M8: the macOS one came after the hour-long Windows install).
+declare -A VM_RECOVERY=()
+vm_recovery_ask() { # vm_recovery_ask win|mac: ask unless asked already
+  [[ -n ${VM_RECOVERY[$1]:-} ]] && return 0
+  local rp; ask_secret rp "RECOVERY passphrase for the $1 volume (write it down)"; VM_RECOVERY[$1]=$rp
+}
+vm_recovery_ask_all() { # before the first long step: every VM volume this run still has to create
+  tm && return 0
+  local vm
+  for vm in win mac; do
+    [[ $vm == win && $ENABLE_WINDOWS != yes || $vm == mac && $ENABLE_MACOS != yes ]] && continue
+    done_phase "${vm}_prep" && continue
+    [[ -f $KEYS/$vm.key ]] && cryptsetup isLuks "$(bylabel "donkeybox-$vm")" 2>/dev/null && continue
+    vm_recovery_ask "$vm"
+  done
+}
 make_volume() { # make_volume win|mac STATE_GIB
   local vm=$1 sgib=$2 part; part=$(bylabel "donkeybox-$vm")
   if [[ -f $KEYS/$vm.key ]] && cryptsetup isLuks "$part" 2>/dev/null; then
@@ -913,7 +968,7 @@ make_volume() { # make_volume win|mac STATE_GIB
   fi
   mkdir -p "$KEYS"; chmod 700 "$KEYS"
   [[ -f $KEYS/$vm.key ]] || { dd if=/dev/urandom of="$KEYS/$vm.key" bs=512 count=8 status=none; chmod 400 "$KEYS/$vm.key"; }
-  local rp; if tm; then rp=$TEST_PASSWORD; else ask_secret rp "RECOVERY passphrase for the $vm volume (write it down)"; fi
+  local rp; if tm; then rp=$TEST_PASSWORD; else vm_recovery_ask "$vm"; rp=${VM_RECOVERY[$vm]}; fi
   printf '%s' "$rp" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$part"
   printf '%s' "$rp" | cryptsetup luksAddKey --key-file=- "$part" "$KEYS/$vm.key"; unset rp
   cryptsetup open --key-file "$KEYS/$vm.key" "$part" "donkeybox-$vm"
@@ -974,17 +1029,14 @@ VCPUS=$WIN_VCPUS
 MEM=$WIN_MEM
 DISK=/dev/vg_win/disk
 OVMF_CODE=$code
-BIOS_VENDOR="$(dmi bios-vendor)"
-BIOS_VERSION="$(dmi bios-version)"
-BIOS_DATE="$(dmi bios-release-date)"
-SYS_VENDOR="$(dmi system-manufacturer)"
-SYS_PRODUCT="$(dmi system-product-name)"
-SYS_VERSION="$(dmi system-version)"
-SYS_SERIAL="$(dmi system-serial-number)"
-SYS_UUID="$(dmi system-uuid)"
-SYS_SKU="$(dmi system-sku-number)"
-SYS_FAMILY="$(dmi system-family)"
 EOF
+  # Firmware strings are sourced as root later (run-windows.sh): %q-quoted, so a " or $ in one can't break or run.
+  local k f
+  for k in BIOS_VENDOR:bios-vendor BIOS_VERSION:bios-version BIOS_DATE:bios-release-date SYS_VENDOR:system-manufacturer \
+           SYS_PRODUCT:system-product-name SYS_VERSION:system-version SYS_SERIAL:system-serial-number SYS_UUID:system-uuid \
+           SYS_SKU:system-sku-number SYS_FAMILY:system-family; do
+    f=$(dmi "${k#*:}"); printf '%s=%q\n' "${k%%:*}" "$f" >>"$s/vm.conf"   # review L3
+  done
   chmod 600 "$s/vm.conf"; ok "Windows VM defined with the laptop's own Lenovo SMBIOS values"
 }
 
@@ -1428,8 +1480,10 @@ UNIT
     run_metered "Open WebUI image" 0 "du -sb /var/lib/docker 2>/dev/null | cut -f1" -- \
       docker pull ghcr.io/open-webui/open-webui:main
     docker rm -f open-webui >/dev/null 2>&1 || true
+    # HOST=127.0.0.1: this laptop only. With host networking it would otherwise listen on every network, and the
+    # first account anyone signs up becomes the admin (review M5).
     docker run -d --name open-webui --restart always --network host \
-      -e PORT=3000 -e OLLAMA_BASE_URL=http://127.0.0.1:11434 \
+      -e HOST=127.0.0.1 -e PORT=3000 -e OLLAMA_BASE_URL=http://127.0.0.1:11434 \
       -e OPENAI_API_BASE_URL=http://127.0.0.1:8000/api/v1 -e OPENAI_API_KEY=lemonade \
       -v open-webui:/app/backend/data ghcr.io/open-webui/open-webui:main >>"$LOG_FILE"
     cat >/usr/share/applications/donkeybox-ai.desktop <<'DESK'
@@ -1722,7 +1776,8 @@ CONF
   ok "Boot picker: rEFInd, icons only ($(grep -c '^menuentry' "$esp/refind.conf") entries, 5 seconds, Ubuntu by default)"
 }
 
-# The disk passphrase was in the installer's answer file: make sure no copy of it survives anywhere.
+# The disk passphrase was in the installer's answer file: make sure no copy of it survives anywhere (older versions
+# kept the answer file on staging).
 scrub_secrets() {
   local f
   for f in /var/log/installer/autoinstall-user-data /var/log/installer/curtin-install/*partitioning*.conf \
@@ -1775,7 +1830,7 @@ installed_main() {
   fi
   mount_staging
   scrub_secrets
-  payload_find; payload_apt   # the payload copy on staging (stick checked before the wipe): still offline
+  payload_find staged; payload_apt   # the payload copy on staging (stick checked before the wipe): still offline
   [[ -f $STATE_DIR/msdm.sha256 ]] && install -D -m 600 "$STATE_DIR/msdm.sha256" /var/lib/donkeybox/msdm.sha256
   if tm && ! done_phase e2e_linux; then e2e_result linux PASS "Ubuntu installed and booted; DonkeyBox resumed"; mark e2e_linux; fi
   dash_start "$STAGING/dash" 8080
@@ -1786,9 +1841,10 @@ installed_main() {
   [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
   [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu" "Boot picker")
   FLOORS+=("Delete staging, create exchange" "Battery charge limit")
+  vm_recovery_ask_all   # every question up front, then the long part runs by itself
   phase deps_host    "VM packages"                p_deps_host
   p_donkey_kong   # mandatory here too: the VM installs are the long part
-  [[ ${ENABLE_CLAUDE:-yes} == yes ]] && phase claude "Claude Code + desktop app" p_claude
+  [[ ${ENABLE_CLAUDE:-yes} == yes ]] && soft_phase claude "Claude Code + desktop app" p_claude
   if [[ $ENABLE_WINDOWS == yes ]]; then
     E2E_GUEST=windows
     phase win_prep     "Windows VM volume + config"   p_win_prep
@@ -1801,7 +1857,7 @@ installed_main() {
   fi
   E2E_GUEST=linux
   # Beast (Dec 15): the AI workbench goes last, after the Windows and macOS VMs (big model downloads wait).
-  [[ $ENABLE_AI == yes ]] && phase ai          "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
+  [[ $ENABLE_AI == yes ]] && soft_phase ai     "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
   if [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]]; then
     phase launcher  "Launcher OS"  p_launcher
     phase bootmenu2 "Boot menu"    p_bootmenu
@@ -1817,7 +1873,6 @@ installed_main() {
   ok "DonkeyBox finished.$vms"
 }
 
-[[ $EUID -eq 0 ]] || exec sudo -E bash "$SELF" "$@"
 launch_window "$@" && exit 0
 # No sleep, suspend or idle action while DonkeyBox runs (a suspend would freeze a VM install).
 if [[ -z ${DONKEYBOX_INHIBITED:-} ]] && command -v systemd-inhibit >/dev/null; then

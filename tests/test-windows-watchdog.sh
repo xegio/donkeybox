@@ -26,6 +26,8 @@ check "  says why it restarted" 'grep -q "install boot froze (DVD stuck at 594 M
 check "  first try has the Hyper-V settings" '[[ $(sed -n 1p "$t/qemu.log") == *hv_relaxed* ]]'
 check "  second try runs without them" '[[ $(sed -n 2p "$t/qemu.log") != *hv_relaxed* ]]'
 check "  shows disk activity every minute" 'grep -q "Windows VM activity (try 1): cd0 read 594 MB, wrote 0 MB" "$t/out"'
+STUB_SWTPM_LINGER=1 win frozen --install "$t/win.iso" "$t/virtio.iso"; rc=$?
+check "  retry works while the last swtpm is still running (M10)" '(( rc == 0 )) && [[ $(wc -l <"$t/qemu.log") == 2 ]] && ! grep -q "already running" "$t/out"'
 STUB_SECONDS=15 win frozen; rc=$?
 check "normal boot (not an install) is never restarted" '(( rc == 0 )) && [[ $(wc -l <"$t/qemu.log") == 1 ]] && ! grep -q froze "$t/out" && (( $(grep -c "VM activity" "$t/out") > 15 ))'
 win crash3; rc=$?
