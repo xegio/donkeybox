@@ -185,15 +185,15 @@ DBX_DISK=""
 bylabel() { # bylabel PARTLABEL -> that partition on $DBX_DISK, or a path that doesn't exist
   local p=""
   if [[ -n $DBX_DISK ]]; then
-    p=$(lsblk -lnrpo NAME,PARTLABEL "$DBX_DISK" 2>/dev/null | awk -v n="$1" '$2 == n {print $1; exit}')
+    p=$(lsblk -rnpo NAME,PARTLABEL "$DBX_DISK" 2>/dev/null | awk -v n="$1" '$2 == n && !f {print $1; f = 1}')
   else   # no disk picked yet: only a name exactly one partition carries counts
-    p=$(lsblk -lnrpo NAME,PARTLABEL 2>/dev/null | awk -v n="$1" '$2 == n {print $1}')
+    p=$(lsblk -rnpo NAME,PARTLABEL 2>/dev/null | awk -v n="$1" '$2 == n {print $1}')
     [[ $(grep -c . <<<"$p") == 1 ]] || p=""
   fi
   echo "${p:-/dev/disk/by-partlabel/$1.not-on-${DBX_DISK##*/}}"
 }
 dbx_disks() { # every disk that carries a donkeybox-* partition name, one per line
-  lsblk -lnrpo PKNAME,PARTLABEL 2>/dev/null | awk '$1 != "" && $2 ~ /^donkeybox-/ {print $1}' | sort -u
+  lsblk -rnpo PKNAME,PARTLABEL 2>/dev/null | awk '$1 != "" && $2 ~ /^donkeybox-/ {print $1}' | sort -u
 }
 disk_desc() { echo "$1 ($(lsblk -dno SIZE "$1" 2>/dev/null | tr -d ' '), $(lsblk -dno MODEL "$1" 2>/dev/null | sed 's/ *$//') $(lsblk -dno SERIAL "$1" 2>/dev/null))"; }
 dbx_disk_find() { # dbx_disk_find [HINT_DISK]: sets DBX_DISK for a resume or the installed system

@@ -144,4 +144,16 @@ check "L4 root before anything else runs" '[[ $(wc -l <<<"$r") == 1 && -n $r && 
 check "L5 no Claude Code binary in the payload any more" '! grep -q "claude/linux/claude" tools/payload.py'
 check "crash table: an unformatted staging partition says to start over with --fresh" 'fn mount_staging | grep -q -- "--fresh"'
 
+# ---- every lsblk option set the scripts use is one lsblk accepts (practice run 30: PR 8's -lnrpo, list and raw
+# together, is refused by util-linux 2.39 and broke every partition lookup; the stand-in lsblk above can't see that) ----
+check "lsblk: no call asks for list (-l) and raw (-r) output together" \
+  '! grep -rnE "lsblk +-[a-zA-Z]*(l[a-zA-Z]*r|r[a-zA-Z]*l)" scripts install.sh live'
+if command -v lsblk >/dev/null && lsblk >/dev/null 2>&1; then
+  bad=""
+  while read -r o; do lsblk $o >/dev/null 2>&1 || bad+="[$o] "; done < <(grep -rhoE "lsblk +-[a-zA-Z]+( +[A-Z][A-Z,:-]*)?" scripts install.sh live | sed 's/^lsblk *//' | sort -u)
+  check "lsblk: this system's lsblk accepts every option set the scripts use ${bad:+(refused: $bad)}" '[[ -z $bad ]]'
+else
+  echo "SKIP lsblk option check: no lsblk here"
+fi
+
 if (( fails == 0 )); then echo "All passed"; else echo "$fails failed"; exit 1; fi
