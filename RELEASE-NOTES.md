@@ -4,6 +4,13 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- Start-up splash: big new art for about 4 seconds at the start of the live session and of the installed Ubuntu
+  stage: DONKEYBOX in big block letters over a girder stage (barrels, ladders, an oil drum, a runner), all original
+  art; with `bigsad`, BIG SAD over a maze with a chomper and ghosts. It is 132 x 40, so the window grows its terminal
+  to full height and shrinks the font until it fits (new `ui/splash` file, `splash_scale()`), centres it, then wipes
+  it and puts the font and size back. A plain terminal shows it only when it's already big enough. `SPLASH=no` skips
+  it; test mode doesn't pause. The art comes from `tools/make-splash.py` (rerun it after changes; a test checks).
+  Tested in the real window under a virtual screen (docs/media/splash-*.png), not yet in a practice run.
 - `bigsad` switch, first version (`donkeybox bigsad`, remembered for the run like the other switches): MAME is
   installed as usual but nothing is put in it (no Donkey Kong ROM, artwork or plugin, and no ROM needed on the stick),
   and the all-in-one window shows a big frown in the game's place, with the terminal kept up under it. Not run in

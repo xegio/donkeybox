@@ -783,6 +783,7 @@ ubuntu_install_watch() {
 }
 
 live_main() {
+  splash
   banner "DonkeyBox $VERSION (live session)"
   [[ $BIGSAD == yes || -f $ROMS/dkong.zip ]] || die "No $ROMS/dkong.zip. DonkeyBox refuses to run without Donkey Kong."   # bigsad: no game
   warn "ALPHA: none of this has run on the real laptop yet."
@@ -1685,6 +1686,7 @@ quiet_desktop() {
 
 installed_main() {
   export LOG_STAGE=installed
+  splash
   banner "DonkeyBox $VERSION (installed Ubuntu)"
   quiet_desktop
   if [[ -e $(bylabel donkeybox-exchange) ]]; then

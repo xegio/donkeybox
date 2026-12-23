@@ -17,6 +17,7 @@ step "battery charge limit" bash tests/test-battery.sh
 step "first-login setup and its undo" bash tests/test-late-install.sh
 step "Windows VM watchdog" bash tests/test-windows-watchdog.sh
 step "bigsad switch" python3 -I tests/test_bigsad.py
+step "start-up splash" python3 -I tests/test_splash.py
 step "live setup menu" python3 -I tests/test-menu.py
 step "payload builder" python3 -I tests/test_payload.py
 step "Windows answer file" python3 -I tests/test_prep_xml.py
