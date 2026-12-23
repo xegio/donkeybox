@@ -110,6 +110,8 @@ Status as of 2026-12-23 (main after PR 8 and the second round of code review fix
 
 ## Lessons from practice runs (things that bit once)
 
+- Option sets that the stub tests accept can still be refused by the real tool: lsblk 2.39 refuses `-l` with `-r`.
+  A test now runs the real lsblk with every option set the scripts use.
 - VirtualBox's HD Audio chip silently corrupted big copies inside the guest (21 of 25 18 GB copies); practice VMs use
   AC97. Reported upstream as VirtualBox #1057. Real hardware is not affected.
 - Nested in VirtualBox, the inner QEMU needs `-cpu ...,-invpcid,-pcid`, and cage needs `WLR_RENDERER=pixman`.
@@ -133,8 +135,10 @@ PR 8), and so are eleven of the twelve open medium findings and five lows (`test
 tests next to the code; Dec 23). What is still open is listed under "Open findings" below. A side-by-side list of
 every finding with the review's own words is in the project files (`donkeybox-review-findings-2026-12-23.pdf`).
 
-1. One light practice run from current main. PR 4's signed-GRUB boot entries and both rounds of review fixes have
-   not been through a practice run yet.
+1. Done Dec 23: practice run 30 from the fixed branch got from the stick through the installed stage to the Windows
+   step (no nested virtualization, so it stops there by design). It found one PR 8 bug (lsblk options, every install
+   stopped after ERASE), fixed with a test. Still not through a practice run: a full nested Windows and macOS install
+   with these fixes, and PR 4's signed-GRUB entries booting.
 2. Before rebuilding the real stick: copy msdm.bin from the stick (`donkeybox/private/`) to a safe place off the stick.
 3. Rebuild the real stick from current main (new partitions: DBXMACINST), with `BOOT_LINUX_ICON=ubuntu` in its conf.
    Check that its `donkeybox.conf` has no practice-run lines (TEST_MODE, TEST_PASSWORD, small VM sizes) and that

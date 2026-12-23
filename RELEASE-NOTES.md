@@ -24,6 +24,14 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
     real hardware (L2); firmware strings in vm.conf are shell-quoted (L3); DonkeyBox becomes root before it does
     anything else (L4); no unused Claude Code binary in the payload (L5); an unformatted staging partition after a
     crash says to start over with `--fresh`.
+  - **Fixed a PR 8 bug that stopped every install right after ERASE:** its partition lookups called lsblk with `-l`
+    and `-r` together, which util-linux 2.39 refuses. Now `lsblk -rnpo`, and a test runs the real lsblk with every
+    option set the scripts use. Found by practice run 30.
+- Practice run 30 (Dec 23, VirtualBox, offline, normal mode, no nested virtualization): stick, disk choice (the
+  disk's current partitions listed before ERASE), partitioning, unattended Windows ISO, click-free Ubuntu install,
+  reboot, root on the first line, staged payload used, the Windows recovery passphrase asked up front, VM packages,
+  Claude Code and the Windows VM volume; it stopped at the Windows install as expected for a VM without nested
+  virtualization (AI workbench, launcher, boot picker and cleanup come after it and did not run).
 - Code review fixes (Dec 22, the review's top five, each with a test in `tests/test-review-fixes.sh`):
   - **One disk only.** Partitions are found by name on the disk being installed (the installed system: the disk its
     /boot is on), never through /dev/disk/by-partlabel, which could point at an attached old DonkeyBox SSD. A fresh
