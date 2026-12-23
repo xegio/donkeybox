@@ -1,2 +1,5 @@
 #!/bin/sh
+# Stand-in for swtpm. STUB_SWTPM_LINGER=1: like the real daemon, a child outlives this call for a moment, holding
+# whatever file descriptors it was handed (the frozen-boot retry must not find its own lock still held: review M10).
+if [ "${STUB_SWTPM_LINGER:-}" = 1 ]; then ( sleep 3 ) & fi
 exit 0

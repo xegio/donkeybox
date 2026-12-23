@@ -2,7 +2,7 @@
 
 One place for the whole picture: where DonkeyBox stands, what was decided and why, what was learned in practice
 runs, what is still open, and where it is going. Written for reviewers (people and AI) who read the repo cold.
-Status as of 2026-12-22 (main after PRs 4, 5 and 6). Version `0.5.0-alpha` in progress (see [RELEASE-NOTES.md](../RELEASE-NOTES.md)).
+Status as of 2026-12-23 (main after PR 8 and the second round of code review fixes). Version `0.5.0-alpha` in progress (see [RELEASE-NOTES.md](../RELEASE-NOTES.md)).
 
 ## Where to read what
 
@@ -52,7 +52,11 @@ Status as of 2026-12-22 (main after PRs 4, 5 and 6). Version `0.5.0-alpha` in pr
   before it counts as done (Dec 22, from the code review: a hard reset could otherwise leave it short).
 - *Resumable*: a state file on the SSD; run DonkeyBox again and it continues. `--fresh` starts over. Every step is
   flushed to disk before it is marked done. Two narrow crash windows still need `--fresh` or a hand fix (a crash
-  between partitioning and formatting staging; one between formatting a VM volume and adding its key file).
+  between partitioning and formatting staging, which now says to use `--fresh`; one between formatting a VM volume
+  and adding its key file).
+- *Questions first* (Dec 23, code review M8): both VM recovery passphrases are asked at the start of the installed
+  stage and held in memory, so nothing waits for you in the long unattended part. A failed Claude or AI step is a
+  warning (the VMs, boot menu and cleanup still happen; the next start retries it).
 - *One disk only* (Dec 22, code review): DonkeyBox finds its partitions by name on the disk it is installing to, never
   on another attached disk, and stops before the wipe if another disk carries DonkeyBox partition names.
 - *A stick with another machine's key table* (Dec 22): decided before the wipe. You either use this machine's own
@@ -106,6 +110,8 @@ Status as of 2026-12-22 (main after PRs 4, 5 and 6). Version `0.5.0-alpha` in pr
 
 ## Lessons from practice runs (things that bit once)
 
+- Option sets that the stub tests accept can still be refused by the real tool: lsblk 2.39 refuses `-l` with `-r`.
+  A test now runs the real lsblk with every option set the scripts use.
 - VirtualBox's HD Audio chip silently corrupted big copies inside the guest (21 of 25 18 GB copies); practice VMs use
   AC97. Reported upstream as VirtualBox #1057. Real hardware is not affected.
 - Nested in VirtualBox, the inner QEMU needs `-cpu ...,-invpcid,-pcid`, and cage needs `WLR_RENDERER=pixman`.
@@ -122,13 +128,17 @@ Status as of 2026-12-22 (main after PRs 4, 5 and 6). Version `0.5.0-alpha` in pr
 
 ## Before the first real install (readiness list)
 
-Code: `bash tests/run-all.sh` passes on main (shellcheck, Python and shell tests, 18 Pester tests). The Dec 22 code
-review's top five (wrong-disk install, msdm.bin loss on a failed rebuild, key-table mismatch after the wipe, test
-settings on the real stick, unflushed step markers) are fixed with a test each (`tests/test-review-fixes.sh`), not yet
-in a practice run. Its medium and low findings are open (see "Open findings" below).
+Code: `bash tests/run-all.sh` passes on main (shellcheck, Python and shell tests, 21 Pester tests). From the Dec 22
+code review, the top five (wrong-disk install, msdm.bin loss on a failed rebuild, key-table mismatch after the wipe,
+test settings on the real stick, unflushed step markers) are fixed with a test each (`tests/test-review-fixes.sh`,
+PR 8), and so are eleven of the twelve open medium findings and five lows (`tests/test-review-fixes-2.sh` and the
+tests next to the code; Dec 23). What is still open is listed under "Open findings" below. A side-by-side list of
+every finding with the review's own words is in the project files (`donkeybox-review-findings-2026-12-23.pdf`).
 
-1. One light practice run from current main. PR 4's signed-GRUB boot entries and the review fixes have not been
-   through a practice run yet.
+1. Done Dec 23: practice run 30 from the fixed branch got from the stick through the installed stage to the Windows
+   step (no nested virtualization, so it stops there by design). It found one PR 8 bug (lsblk options, every install
+   stopped after ERASE), fixed with a test. Still not through a practice run: a full nested Windows and macOS install
+   with these fixes, and PR 4's signed-GRUB entries booting.
 2. Before rebuilding the real stick: copy msdm.bin from the stick (`donkeybox/private/`) to a safe place off the stick.
 3. Rebuild the real stick from current main (new partitions: DBXMACINST), with `BOOT_LINUX_ICON=ubuntu` in its conf.
    Check that its `donkeybox.conf` has no practice-run lines (TEST_MODE, TEST_PASSWORD, small VM sizes) and that
@@ -146,19 +156,27 @@ launcher on real Wi-Fi.
 
 ## Open findings from the Dec 22 code review
 
-Not fixed yet, in rough order of value:
-- With Secure Boot off, the TPM unlock (PCR 7, no PIN) opens the Windows and macOS volumes for anyone who boots another
-  Linux on the laptop. Only the Ubuntu partition (passphrase) is really protected until Secure Boot is done.
-- Open WebUI listens on every network, and its first sign-up becomes admin (bind it to 127.0.0.1).
-- OSX-KVM's fetch script comes from its unpinned `master` branch; virtio-win and MAME downloads have no pinned hashes.
-- The target disk is the biggest internal one by default, not pinned to a serial; the stick makers default to the
-  first USB disk (an attached USB backup drive could be picked).
-- After the reboot an inserted stick is preferred over the staged payload copy; questions (VM recovery passphrases,
-  cleanup, battery) still come in the middle of long unattended stretches; a failed AI or Claude step stops the run
-  before the boot menu and cleanup.
-- A stick is never read back after it is built (`payload.py verify` exists but isn't called).
-- A long-stored stick or a wrong clock can fail the apt signature check with no way to continue.
-- `run-windows.sh`'s frozen-boot retry can find its own lock still held by swtpm (suspected).
+Fixed on Dec 23 (round two): M2 disk pin and stick refusal, M3 stick maker defaults, M5 Open WebUI on 127.0.0.1, M6
+OSX-KVM pinned to a commit, M7 staged payload first after the reboot, M8 recovery passphrases asked up front, M9 a
+failed Claude or AI step is a warning, M10 the Windows retry lock, M11 sticks read back after building, M12 apt
+signature Continue/Stop, M13 the macOS recovery image checked before the wipe; lows L1-L5.
+
+Still open, in rough order of value:
+- **M4, theft (documented, not fixed):** with Secure Boot off, the TPM unlock (PCR 7, no PIN) opens the Windows and
+  macOS volumes for anyone who boots another Linux on the laptop. Only the Ubuntu partition (passphrase) is really
+  protected until Secure Boot is done (the README says so now). A TPM PIN would fix it but ends the no-login launcher:
+  the owner's call.
+- **M6, the rest:** virtio-win, the embedded Python and MAME downloads still have no pinned SHA256 (their URLs point at
+  "latest", so a pinned hash breaks with every release; pinning means pinning versions too).
+- **S3, checksums in test runs:** practice runs still skip the payload checksums. The review suggests checking and
+  warning there too (it would catch a copy regression); that undoes an earlier decision, so it waits for the owner.
+- **L1, the rest:** the Windows answer file (with its password) sits in the built ISO on staging until cleanup, and the
+  exchange partition is unencrypted exFAT by design.
+- **L8-L10:** a few steps go online by design even after an offline install (the Windows VM's first-logon Claude
+  install, a late Claude step in an already-finished install, Open WebUI and the full model list).
+- **Crash windows (D4):** a stop between `luksFormat` and adding the key file in `make_volume` still needs a hand fix
+  (narrow window). A stop right after partitioning now says to start over with `--fresh`.
+- M8's other questions: cleanup yes/no and the battery window still come at the end (they are the end).
 
 ## Open questions
 

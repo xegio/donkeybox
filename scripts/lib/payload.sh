@@ -2,14 +2,17 @@
 # Ready-to-go stick: every download lives on the stick's big exFAT partition (label DBXPAYLOAD, built by
 # tools/payload.py from Windows or Linux), so the install needs no network at all.
 #   live session:     payload_find -> payload_check (before ANY wipe) -> payload_apt -> ... -> payload_stage (onto staging)
-#   installed Ubuntu: payload_find finds the copy on staging (the stick may be gone after the reboot)
+#   installed Ubuntu: payload_find staged uses the copy on staging (the stick may be gone after the reboot)
 PAYLOAD=""            # where the payload is (read-only mount of the stick, or the copy on staging)
 OFFLINE=no            # yes: everything comes from the payload, nothing is downloaded
 PAYLOAD_MNT=/mnt/donkeybox-payload
 
-payload_find() {
+payload_find() { # payload_find [staged]: staged = installed Ubuntu, where the finished copy on staging comes first
   [[ ${PAYLOAD_MODE:-auto} == off ]] && return 0
   local dev; dev=$(blkid -L DBXPAYLOAD 2>/dev/null || true)
+  # Installed Ubuntu: a stick left in after the reboot must not win over the staged copy, or pulling it out later
+  # breaks the next apt step (review M7). The macOS step finds the stick's DBXMACINST partition by itself.
+  [[ ${1:-} == staged && -f ${STAGING:-/nonexistent}/payload/.staged ]] && dev=""
   if [[ -n $dev ]]; then
     mkdir -p "$PAYLOAD_MNT"
     mountpoint -q "$PAYLOAD_MNT" || mount -o ro "$dev" "$PAYLOAD_MNT" 2>>"$LOG_FILE" || { warn "Couldn't mount the payload partition ($dev)."; return 0; }
@@ -47,9 +50,20 @@ payload_check() {
   # The offline apt repo must trace back to Ubuntu's and Anthropic's signatures.
   if ! python3 -I "$REPO/scripts/payload-verify.py" "$PAYLOAD" "$CLAUDE_FPR" >/tmp/donkeybox-apt-check.txt 2>&1; then
     { grep FAIL /tmp/donkeybox-apt-check.txt || tail -n 5 /tmp/donkeybox-apt-check.txt; } | head -10 | sed 's/^/    /'
-    die "The payload's apt repo doesn't trace back to Ubuntu's/Anthropic's signatures (above). Nothing was wiped."
+    cat /tmp/donkeybox-apt-check.txt >>"$LOG_FILE"
+    # Only a signature that doesn't verify may be waved through (review M12): a key that expired while the stick sat in
+    # a drawer, or a wrong clock, fails here although nothing was changed. A hash that doesn't match never is.
+    if apt_check_sig_only /tmp/donkeybox-apt-check.txt; then
+      warn "This machine's clock says $(date -u '+%Y-%m-%d %H:%M UTC'). A wrong clock or a key that expired since the stick was built gives exactly this."
+      ask_yes "The apt repo's signature doesn't verify (above). Nothing is wiped yet. Continue anyway?" n ||
+        die "The payload's apt repo signature doesn't verify (above). Nothing was wiped. Fix the clock, or rebuild the stick (donkeybox.ps1 -Refresh)."
+      warn "apt repo signature failure kept: carrying on (your call)"
+    else
+      die "The payload's apt repo doesn't trace back to Ubuntu's/Anthropic's signatures (above). Nothing was wiped."
+    fi
+  else
+    cat /tmp/donkeybox-apt-check.txt >>"$LOG_FILE"; ok "$(tail -n 1 /tmp/donkeybox-apt-check.txt | cut -d' ' -f2-)"
   fi
-  cat /tmp/donkeybox-apt-check.txt >>"$LOG_FILE"; ok "$(tail -n 1 /tmp/donkeybox-apt-check.txt | cut -d' ' -f2-)"
   # Required pieces for what this run will build.
   local miss=()
   [[ -f $(pl apt/Packages) ]] || miss+=("apt/ (offline packages)")
@@ -58,15 +72,17 @@ payload_check() {
     pl_glob 'windows/*.[iI][sS][oO]' >/dev/null || miss+=("windows/Win11*.iso")
     [[ -f $(pl virtio/virtio-win.iso) ]] || miss+=("virtio/virtio-win.iso")
   fi
-  if [[ $ENABLE_MACOS == yes ]] && ! fake && [[ ! -f $(pl macos/BaseSystem.dmg) ]]; then
-    warn "No macOS recovery image on the stick: the macOS step fetches it and Apple's installer downloads macOS (network)."
-  fi
+  # A missing recovery image used to fall back to the network after the wipe (review M13): now it stops here.
+  if [[ $ENABLE_MACOS == yes ]] && ! fake && [[ ! -f $(pl macos/BaseSystem.dmg) ]]; then miss+=("macos/BaseSystem.dmg (macOS recovery image)"); fi
   if ((${#miss[@]})); then
     printf '    missing: %s\n' "${miss[@]}"
     die "The payload is missing what this run needs (above). Nothing was wiped. Refresh it: donkeybox.ps1 -Refresh"
   fi
   ok "Payload complete for this run (offline install)"
 }
+
+# True if every FAIL line of payload-verify.py is a signature that didn't verify (nothing whose hash is wrong).
+apt_check_sig_only() { grep -q '^FAIL' "$1" && ! grep '^FAIL' "$1" | grep -qv 'no index signature verifies'; }
 
 # The stick's DBXMACINST partition (macOS full installer + install.sh, read by the Mac VM straight from the stick):
 # checked like the payload, before anything is wiped. Older sticks don't have it (the installer is in the payload).

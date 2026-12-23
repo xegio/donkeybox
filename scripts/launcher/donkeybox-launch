@@ -14,13 +14,13 @@ esac
 # attached DonkeyBox disk that happens to carry the same partition names (review C1).
 vol() {
   local own disk
-  own=$(lsblk -lnrpo NAME,PARTLABEL | awk '$2 == "donkeybox-launcher-a" {print $1}')
+  own=$(lsblk -rnpo NAME,PARTLABEL | awk '$2 == "donkeybox-launcher-a" {print $1}')
   if [[ $(grep -c . <<<"$own") -gt 1 ]]; then   # two launchers: the one mounted as / (or under it) is ours
     own=$(findmnt -nro SOURCE / 2>/dev/null | sed 's/\[.*//'); [[ -b $own ]] || own=""
   fi
   disk=${own:+/dev/$(lsblk -no PKNAME "$own" 2>/dev/null | head -1)}
-  [[ -b ${disk:-} ]] || { lsblk -lnrpo NAME,PARTLABEL | awk -v n="donkeybox-$v" '$2 == n {print $1}' | head -1; return; }
-  lsblk -lnrpo NAME,PARTLABEL "$disk" | awk -v n="donkeybox-$v" '$2 == n {print $1; exit}'
+  [[ -b ${disk:-} ]] || { lsblk -rnpo NAME,PARTLABEL | awk -v n="donkeybox-$v" '$2 == n && !f {print $1; f = 1}'; return; }
+  lsblk -rnpo NAME,PARTLABEL "$disk" | awk -v n="donkeybox-$v" '$2 == n && !f {print $1; f = 1}'
 }
 clear; echo "DonkeyBox: starting ${vm^}..."
 dev=""

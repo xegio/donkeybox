@@ -13,8 +13,10 @@ source "$STATE/vm.conf"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "Windows VM is already running." >&2; exit 1; }
 
 mkdir -p "$STATE/tpm"; rm -f "$STATE/swtpm.sock"   # a stale socket from an earlier try blocks swtpm
+# 9>&-: swtpm must not inherit the lock. It outlives QEMU for a moment, and the frozen-boot retry below re-runs this
+# script at once: an swtpm still holding fd 9 made that retry fail with "already running" (review M10).
 swtpm socket --tpm2 --tpmstate dir="$STATE/tpm" \
-  --ctrl type=unixio,path="$STATE/swtpm.sock" --daemon --terminate
+  --ctrl type=unixio,path="$STATE/swtpm.sock" --daemon --terminate 9>&-
 for _ in $(seq 20); do [[ -S $STATE/swtpm.sock ]] && break; sleep 0.2; done
 
 # Nested inside another VM (practice runs): VirtualBox crashes on INVPCID from an inner guest, so hide it (and PCID).
@@ -116,6 +118,8 @@ while kill -0 "$QPID" 2>/dev/null; do
     if [[ ${1:-} == --install ]] && (( still >= 15 && TRY < 2 )); then
       say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 15 minutes). Restarting it without the Hyper-V enlightenments."
       kill "$QPID"; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
+      # swtpm ends when QEMU lets go of it: give it up to 10 s, or the new swtpm can't take the TPM state folder.
+      for _ in $(seq 50); do pgrep -f "tpmstate dir=$STATE/tpm" >/dev/null || break; sleep 0.2; done
       DONKEYBOX_WIN_TRY=2 exec "$0" "$@"
     fi
   fi

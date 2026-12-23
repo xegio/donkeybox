@@ -24,6 +24,7 @@
 #   -TargetImage F   build onto a virtual disk file instead (.vhd, made if missing, -ImageSizeGB): practice runs
 #   -Yes             no questions (still refuses a non-USB disk unless it is -TargetImage)
 #   -NoLocal         don't reuse copies already on this PC (only -From folders): everything is downloaded fresh
+#   -NoVerify        don't read the stick back after writing the payload (it is, by default)
 #   -NoMenu          skip the setup menu (what goes on the laptop): the live session shows its own instead
 #   -NoReboot -NoGame -AI -KitDir DIR -Rom FILE -Log FILE
 # msdm.bin (the firmware's Windows key table) survives every rebuild: kept from the stick, else restored from
@@ -34,7 +35,7 @@ param(
     [switch]$LiveOnly, [switch]$Refresh, [switch]$NoFetch, [string[]]$From = @(),
     [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8, [int]$MacInstSizeGB = 24,
     [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI, [switch]$NoLocal, [switch]$NoMenu,
-    [string]$KitDir = '', [string]$Rom = '', [string]$Log = ''
+    [string]$KitDir = '', [string]$Rom = '', [string]$Log = '', [switch]$NoVerify
 )
 $ErrorActionPreference = 'Stop'
 trap {   # say exactly where it broke, so a photo of the error is enough to fix it
@@ -311,6 +312,16 @@ function Invoke-Payload([string[]]$PArgs) {   # payload.py with its PROGRESS lin
 }
 
 # ---- The target: a USB stick, or a virtual disk file for practice runs ----
+# The default stick: a USB disk that already is a DonkeyBox stick, or the only USB disk there is. With more than one
+# and none labelled DONKEYBOX there is no default: a USB backup drive is a USB disk too (review M3).
+function Get-StickDefault($usb) {
+    foreach ($u in @($usb)) {
+        $labels = @(Get-Partition -DiskNumber $u.Number -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | ForEach-Object { $_.FileSystemLabel })
+        if ($labels -contains 'DONKEYBOX') { return $u.Number }
+    }
+    if (@($usb).Count -eq 1) { return @($usb)[0].Number }
+    return $null
+}
 if ($TargetImage) {
     if ($TargetImage -notmatch '\.vhdx?$') { throw '-TargetImage must end in .vhd (VirtualBox writes VHD; it only reads VHDX).' }
     $TargetImage = [IO.Path]::GetFullPath($TargetImage)
@@ -330,9 +341,12 @@ if ($TargetImage) {
         $usb = @(Get-Disk | Where-Object { $_.BusType -eq 'USB' })
         if (-not $usb) { throw 'No USB stick found. Plug one in (64 GB or larger) and run again.' }
         $usb | Format-Table Number, FriendlyName, @{n='Size';e={Human $_.Size}} | Out-Host
-        $default = $usb[0].Number
-        $num = Ask "Disk number of the stick [$default]"
-        if (-not $num) { $num = $default }
+        $default = Get-StickDefault $usb
+        $num = Ask "Disk number of the stick [$(if ($null -ne $default) { $default } else { 'type it' })]"
+        if (-not $num) {
+            if ($null -eq $default) { throw 'More than one USB disk and none is a DonkeyBox stick: type its disk number (or use -TargetDisk). Nothing changed.' }
+            $num = $default
+        }
     }
     if ((Get-Disk -Number $num).BusType -ne 'USB') { throw "Disk $num is not a USB disk. Refusing." }
 }
@@ -508,6 +522,13 @@ if (-not $LiveOnly) {
     }
     if ($rc -eq 2) { Say "Payload incomplete: $($script:Missing.Count) item(s) missing (listed above). The stick still gets its live partition." Yellow }
     elseif ($rc -ne 0) { throw "payload.py $cmd failed (exit $rc)." }
+    # Read the stick back (review M11): a bad or fake-capacity stick shows up now, not on the day you need it.
+    if (-not $NoVerify) {
+        Say 'Reading the stick back against its SHA256SUMS (-NoVerify skips this)'
+        foreach ($r in @("$P2/") + @(if ($P3) { "$P3/" })) {
+            if ((Invoke-Payload @('verify', $r)) -ne 0) { throw "The stick doesn't read back what was written ($r, FAIL lines above). Try another stick, or run again." }
+        }
+    }
     if ($Refresh) {
         if ($P1 -and (Test-Path "$P1\donkeybox")) { Restore-Msdm $P1 $P2 }
         Say "Payload refreshed. Live partition untouched." Green
