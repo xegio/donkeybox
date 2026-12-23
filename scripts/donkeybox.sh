@@ -351,7 +351,8 @@ pick_disk() {
   [[ -b $d ]] || die "$d is not a disk"
   [[ $(basename "$d") != "$boot_dev" ]] || die "$d is the stick we booted from"
   # The stick, also when /cdrom isn't mounted (web one-liner, toram) and the test above can't tell (review M2).
-  ! lsblk -no LABEL "$d" 2>/dev/null | grep -qxE 'DONKEYBOX|DBXPAYLOAD|DBXMACINST' || die "$d is a DonkeyBox stick, not a disk to install to"
+  # A here-string, not a pipe: with pipefail, grep -q quitting early could SIGPIPE lsblk and hide a match (SC2337).
+  ! grep -qxE 'DONKEYBOX|DBXPAYLOAD|DBXMACINST' <<<"$(lsblk -no LABEL "$d" 2>/dev/null)" || die "$d is a DonkeyBox stick, not a disk to install to"
   # Optional pin (donkeybox.conf TARGET_SERIAL=...): any other disk is refused, whatever was typed or guessed.
   if [[ -n ${TARGET_SERIAL:-} ]]; then
     local ser; ser=$(lsblk -dno SERIAL "$d" 2>/dev/null | tr -d ' ')

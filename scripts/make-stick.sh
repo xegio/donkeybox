@@ -63,7 +63,7 @@ ok "ROM: $ROM"
 stick_guess() { # stick_guess BOOTDISK
   local d usb=()
   while read -r d; do [[ -n $d && $d != "/dev/$1" ]] && usb+=("$d"); done < <(lsblk -dpno NAME,TRAN | awk '$2=="usb"{print $1}')
-  for d in "${usb[@]}"; do lsblk -lno LABEL "$d" 2>/dev/null | grep -qx DONKEYBOX && { echo "$d"; return 0; }; done
+  for d in "${usb[@]}"; do grep -qx DONKEYBOX <<<"$(lsblk -lno LABEL "$d" 2>/dev/null)" && { echo "$d"; return 0; }; done
   ((${#usb[@]} == 1)) && echo "${usb[0]}"
   return 0
 }
@@ -97,7 +97,7 @@ cleanup() { umount "$M1" "$M2" ${M3:+"$M3"} 2>/dev/null || true; rmdir "$KEEP" 2
 trap cleanup EXIT
 # A conf written by test-vm.ps1 (TEST_MODE, a test password, small VMs) and its SSH key are for practice runs only:
 # they are not carried into a rebuilt stick (review H3). test-vm.ps1 writes them again for the next practice run.
-is_test_conf() { head -n 5 "$1" | grep -q 'Written by test-vm.ps1' || grep -q '^TEST_MODE=yes' "$1"; }
+is_test_conf() { grep -q 'Written by test-vm.ps1' <<<"$(head -n 5 "$1")" || grep -q '^TEST_MODE=yes' "$1"; }
 keep() {
   local p d f; for p in "$(partof DONKEYBOX)" "$(partof DBXPAYLOAD)"; do
     [[ -n $p ]] || continue; mount -o ro "$p" "$M1" 2>/dev/null || continue
