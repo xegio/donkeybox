@@ -133,7 +133,14 @@ payload_stage() {
   run_metered "Copy the payload onto staging" "$total" "du -sb '$dst' | cut -f1" -- \
     bash -c "cd '$PAYLOAD' && for p in ${sel[*]}; do if [[ -e \$p ]]; then cp -r --parents \"\$p\" '$dst/' || exit 1; fi; done; cp SHA256SUMS '$dst/'"
   # No checksum pass on this copy: the stick was checked before the wipe, and a plain copy just runs (owner's call).
-  touch "$dst/.staged"
+  # But flushed and size-checked before it's marked done: after a hard reset a ".staged" marker could otherwise
+  # outlive the tail of a file it vouches for (review H4). Sizes take seconds; a short copy is copied again.
+  sync
+  local want got
+  want=$(cd "$PAYLOAD" && for p in "${sel[@]}"; do [[ -e $p ]] && find "$p" -type f -printf '%s\n'; done | awk '{s+=$1} END{printf "%d", s}')
+  got=$(cd "$dst" && for p in "${sel[@]}"; do [[ -e $p ]] && find "$p" -type f -printf '%s\n'; done | awk '{s+=$1} END{printf "%d", s}')
+  [[ $want == "$got" ]] || die "The payload copy on staging is short ($(human "$got") of $(human "$want")). Run DonkeyBox again: it copies it again."
+  touch "$dst/.staged"; sync
   ok "Payload copied to staging ($(human "$total"))"
 }
 

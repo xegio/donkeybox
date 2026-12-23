@@ -16,6 +16,7 @@ step "stick checks before the wipe" bash tests/test-payload-check.sh
 step "battery charge limit" bash tests/test-battery.sh
 step "first-login setup and its undo" bash tests/test-late-install.sh
 step "Windows VM watchdog" bash tests/test-windows-watchdog.sh
+step "code review fixes (wrong disk, msdm.bin, test settings, flushed markers)" bash tests/test-review-fixes.sh
 step "bigsad switch" python3 -I tests/test_bigsad.py
 step "start-up splash" python3 -I tests/test_splash.py
 step "live setup menu" python3 -I tests/test-menu.py

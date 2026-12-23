@@ -177,8 +177,8 @@ at the end it's wiped and becomes the exchange partition. Sizes follow the disk 
 - **AI workbench** (`ENABLE_AI`): Open WebUI on `http://localhost:3000`, Ollama, and on AMD also Lemonade (GPU +
   NPU). It follows the GPU it finds, lets an AMD iGPU use part of the RAM for models, and pulls a starter model set
   from `donkeybox.conf` (about 80 GB by default).
-- **Claude** (`ENABLE_CLAUDE`, `CLAUDE_DESKTOP`): Claude Code and the Claude desktop app on Ubuntu, installed by
-  itself in the Windows VM at logon, and a double-click installer in the macOS VM.
+- **Claude** (`ENABLE_CLAUDE`, `CLAUDE_DESKTOP`): Claude Code and the Claude desktop app on every OS: on Ubuntu from
+  Anthropic's apt repo, in the Windows VM by itself at logon, and in the macOS VM with a double-click installer.
 - **Battery charge limit** (`BATTERY_LIMIT=60`): stops charging at 60% for a mostly-plugged-in laptop, with a window
   that explains why and a one-click "Charge to 100% once".
 - **Hardware check** (`donkeybox-hwcheck`): at the end of the install, a read-only report on what works on this

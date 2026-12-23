@@ -11,6 +11,23 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   it and puts the font and size back. A plain terminal shows it only when it's already big enough. `SPLASH=no` skips
   it; test mode doesn't pause. The art comes from `tools/make-splash.py` (rerun it after changes; a test checks).
   Tested in the real window under a virtual screen (docs/media/splash-*.png), not yet in a practice run.
+- Code review fixes (Dec 22, the review's top five, each with a test in `tests/test-review-fixes.sh`):
+  - **One disk only.** Partitions are found by name on the disk being installed (the installed system: the disk its
+    /boot is on), never through /dev/disk/by-partlabel, which could point at an attached old DonkeyBox SSD. A fresh
+    install stops before ERASE if another disk carries DonkeyBox partition names; a resume stops if two do. The
+    launcher only unlocks the VM volume on the disk it booted from.
+  - **msdm.bin is never lost in a stick rebuild.** Both stick makers keep it off the stick in a dated folder that is
+    never deleted (Linux: /var/lib/donkeybox/stick-keep, Windows: %LOCALAPPDATA%\DonkeyBox\stick-keep), and use the
+    newest kept copy when the stick has none. The Windows maker checks the copy it put back against the kept one,
+    not against this PC's practice copy.
+  - **Another machine's key table is decided before the wipe:** use this machine's own key for the Windows VM, or stop
+    with nothing wiped. (It used to wipe and then stop for good at the Windows step.) No Windows VM: no question.
+  - **Practice-run settings stay out of a rebuilt stick** (a conf written by test-vm.ps1 or with TEST_MODE=yes, and
+    donkeybox-test.pub). test-vm.ps1 writes them again for each practice run.
+  - **Flushed before done:** every step syncs before it is marked done; the payload copy on staging is synced and its
+    size compared before `.staged`.
+  - Also: the stick's live partition goes back to read-only after the MSDM copy; the bigsad desktop icon is Pac-Man
+    only when MAME accepts your pacman.zip; two comments now say Claude goes on every OS.
 - `bigsad` switch, first version (`donkeybox bigsad`, remembered for the run like the other switches): MAME is
   installed as usual but nothing is put in it (no Donkey Kong ROM, artwork or plugin, and no ROM needed on the stick),
   and the all-in-one window shows a big frown in the game's place, with the terminal kept up under it. Not run in
