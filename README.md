@@ -82,7 +82,10 @@ Known issues: [docs/known-issues.md](docs/known-issues.md). Where it stands, dec
 You need: the new laptop, a USB stick of 64 GB or more, internet on the machine that builds the stick, and your
 `dkong.zip`. Before you boot the stick, go into the firmware setup (F1 at the Lenovo logo on a ThinkPad) and turn
 **Secure Boot off** and **virtualization on**: the boot picker's Windows and macOS entries aren't signed yet, and
-DonkeyBox stops before wiping anything if virtualization is off.
+DonkeyBox stops before wiping anything if virtualization is off. **What that means for theft, until Secure Boot is
+done:** only the Ubuntu partition (your passphrase at every boot) is really protected. The Windows and macOS volumes
+unlock by TPM with no PIN, and with Secure Boot off the TPM would unlock them for anyone who boots another Linux from
+USB on this laptop (they hold the VMs and the Wi-Fi passwords copied into them).
 
 Open PowerShell **as Administrator** on the new laptop and paste:
 
@@ -192,7 +195,8 @@ Everything is set in [`donkeybox.conf`](donkeybox.conf): partition sizes, which 
 and the model list. A `donkeybox.conf` on the stick's root overrides it and follows into the installed Ubuntu.
 
 ### Hardware
-Built and sized for a ThinkPad P14s Gen 6 AMD (Ryzen AI 7 PRO 350, 64 GB RAM) with a 4 TB SSD. Disk sizes, VM CPUs
+Built and sized for a ThinkPad P14s Gen 6 AMD (Ryzen AI 7 PRO 350, 64 GB RAM, of which about 56 GB is usable: the
+graphics chip reserves the rest) with a 4 TB SSD. Disk sizes, VM CPUs
 and RAM and the AI stack adapt to the machine, so other x86 laptops with KVM support and a disk of 400 GB or more
 should work, but none has been tried.
 

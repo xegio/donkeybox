@@ -11,6 +11,34 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   it and puts the font and size back. A plain terminal shows it only when it's already big enough. `SPLASH=no` skips
   it; test mode doesn't pause. The art comes from `tools/make-splash.py` (rerun it after changes; a test checks).
   Tested in the real window under a virtual screen (docs/media/splash-*.png), not yet in a practice run.
+- Code review fixes, round two (Dec 23, the review's medium and low findings that were simple to fix, tested in
+  `tests/test-review-fixes-2.sh`, `tests/test-payload-check.sh`, `tests/test-windows-watchdog.sh` and
+  `windows/tests/stick-default.Tests.ps1`):
+  - **Disk choice:** a DonkeyBox stick is never accepted as the install disk, also when /cdrom isn't mounted;
+    `TARGET_SERIAL=` in donkeybox.conf (optional) refuses every other disk; the disk's current partitions are listed
+    before ERASE (M2). Both stick makers default to a USB disk that already is a DonkeyBox stick, or to the only USB
+    disk; with two and neither a stick there is no default (M3).
+  - **Open WebUI listens on 127.0.0.1 only** (M5). **OSX-KVM is pinned to one commit**, not its master branch (M6).
+  - **After the reboot the staged payload copy wins over a stick left in** (M7). **Both VM recovery passphrases are
+    asked at the start of the installed stage**, so nothing stops the long unattended part later (M8).
+  - **A failed Claude or AI step is a warning:** the VMs, the boot menu and cleanup still happen, and the next start
+    retries the step (M9). The Windows VM's frozen-boot retry can no longer find its own lock held by swtpm (M10).
+  - **Both stick makers read the stick back** against SHA256SUMS after writing the payload (`--no-verify` /
+    `-NoVerify` skips it) (M11). **An apt signature that no longer verifies** (a stick stored for years, a wrong clock)
+    asks Continue or Stop, shows the clock and gpgv's reason; a wrong hash still stops (M12). **A missing macOS
+    recovery image stops the run before the wipe** instead of going to the network after it (M13).
+  - Lows: the Ubuntu answer file (disk passphrase) lives in RAM, not on staging (L1); a whole-disk TRIM after ERASE on
+    real hardware (L2); firmware strings in vm.conf are shell-quoted (L3); DonkeyBox becomes root before it does
+    anything else (L4); no unused Claude Code binary in the payload (L5); an unformatted staging partition after a
+    crash says to start over with `--fresh`.
+  - **Fixed a PR 8 bug that stopped every install right after ERASE:** its partition lookups called lsblk with `-l`
+    and `-r` together, which util-linux 2.39 refuses. Now `lsblk -rnpo`, and a test runs the real lsblk with every
+    option set the scripts use. Found by practice run 30.
+- Practice run 30 (Dec 23, VirtualBox, offline, normal mode, no nested virtualization): stick, disk choice (the
+  disk's current partitions listed before ERASE), partitioning, unattended Windows ISO, click-free Ubuntu install,
+  reboot, root on the first line, staged payload used, the Windows recovery passphrase asked up front, VM packages,
+  Claude Code and the Windows VM volume; it stopped at the Windows install as expected for a VM without nested
+  virtualization (AI workbench, launcher, boot picker and cleanup come after it and did not run).
 - Code review fixes (Dec 22, the review's top five, each with a test in `tests/test-review-fixes.sh`):
   - **One disk only.** Partitions are found by name on the disk being installed (the installed system: the disk its
     /boot is on), never through /dev/disk/by-partlabel, which could point at an attached old DonkeyBox SSD. A fresh

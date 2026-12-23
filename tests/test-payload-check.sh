@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The ready-to-go stick checks that run before anything is wiped (payload_check in scripts/lib/payload.sh), on a
-# made-up payload folder: good stick, damaged file (stop or carry on), missing pieces, test runs, a bad apt repo;
+# made-up payload folder: good stick, damaged file (stop or carry on), missing pieces, test runs, a bad apt repo,
+# an apt signature that no longer verifies (stop or carry on);
 # and payload_stage (what gets copied to staging for each VM choice).
 #   bash tests/test-payload-check.sh
 # shellcheck disable=SC2034  # settings below are read by the sourced library
@@ -21,7 +22,12 @@ ask_yes() { echo "ASKED: $1"; [[ $ANSWER == y ]]; }
 # payload_recheck drops the page cache (root only, whole machine): point it at a file here instead
 eval "$(declare -f payload_recheck | sed "s|/proc/sys/vm/drop_caches|$t/drop_caches|")"
 mkdir -p "$t/repo/scripts"
-printf '#!/usr/bin/env python3\nimport sys, os\nif os.path.exists(sys.argv[1] + "/apt/BAD"): print("FAIL apt/Packages: no signature"); sys.exit(1)\nprint("apt OK: repo traces back to Ubuntu and Anthropic")\n' >"$t/repo/scripts/payload-verify.py"
+cat >"$t/repo/scripts/payload-verify.py" <<'PY'
+import sys, os
+if os.path.exists(sys.argv[1] + "/apt/BAD"): print("FAIL apt/Packages: no signature"); sys.exit(1)
+if os.path.exists(sys.argv[1] + "/apt/EXPIRED"): print("FAIL ubuntu-noble: no index signature verifies (InRelease): gpgv: key expired"); sys.exit(1)
+print("apt OK: repo traces back to Ubuntu and Anthropic")
+PY
 REPO=$t/repo CLAUDE_FPR=X ROMS=$t/roms
 
 make_payload() { # a small stick: apt repo, ROM, Windows ISO, VirtIO, macOS recovery, claude, ai
@@ -55,7 +61,9 @@ out=$(TM=yes TG=fake run); rc=$?
 check "fake guests: Windows pieces not needed" '(( rc == 0 ))'
 make_payload; rm "$t/p/macos/BaseSystem.dmg"; (cd "$t/p" && grep -v macos SHA256SUMS >S && mv S SHA256SUMS)
 out=$(run); rc=$?
-check "no macOS recovery image: warns, carries on (network fetch)" '(( rc == 0 )) && [[ $out == *"No macOS recovery image"* ]]'
+check "no macOS recovery image: stops before the wipe and names it (M13)" '(( rc != 0 )) && [[ $out == *"missing: macos/BaseSystem.dmg"* && $out == *"Nothing was wiped"* ]]'
+out=$(MAC=no run); rc=$?
+check "  macOS off: no recovery image needed" '(( rc == 0 ))'
 make_payload; rm "$t/p/roms/dkong.zip"; (cd "$t/p" && grep -v roms SHA256SUMS >S && mv S SHA256SUMS)
 out=$(run); rc=$?
 check "no Donkey Kong ROM: stops and names it" '(( rc != 0 )) && [[ $out == *"missing: roms/dkong.zip"* ]]'
@@ -65,6 +73,12 @@ make_payload; rm "$t/p/SHA256SUMS"; out=$(run); rc=$?
 check "no SHA256SUMS: stops" '(( rc != 0 )) && [[ $out == *"has no SHA256SUMS"* ]]'
 make_payload; touch "$t/p/apt/BAD"; out=$(run); rc=$?
 check "apt repo not signed: stops before the wipe" '(( rc != 0 )) && [[ $out == *"doesn'"'"'t trace back"* && $out == *"no signature"* ]]'
+make_payload; touch "$t/p/apt/EXPIRED"; out=$(ANS=n run); rc=$?
+check "apt signature doesn't verify (old stick, wrong clock), answer no: stops (M12)" '(( rc != 0 )) && [[ $out == *"ASKED: The apt repo"* && $out == *"clock says"* && $out == *"key expired"* ]]'
+out=$(ANS=y run); rc=$?
+check "  answer yes: carries on and says so" '(( rc == 0 )) && [[ $out == *"signature failure kept"* && $out == *"Payload complete"* ]]'
+touch "$t/p/apt/BAD"; out=$(ANS=y run); rc=$?
+check "  a wrong hash as well: stops without asking" '(( rc != 0 )) && [[ $out != *"ASKED: The apt repo"* ]]'
 make_payload; out=$( (OFFLINE=no; payload_check; echo "done") 2>&1)
 check "no stick (online install): nothing checked" '[[ $out == done ]]'
 

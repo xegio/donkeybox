@@ -28,9 +28,9 @@ lsblk() {
 /dev/sda5 donkeybox-ubuntu /dev/sda
 /dev/sdb1 DONKEYBOX /dev/sdb'
   case "$*" in
-    "-lnrpo NAME,PARTLABEL "*) awk -v d="${*: -1}" '$3 == d {print $1, $2}' <<<"$rows" ;;
-    "-lnrpo NAME,PARTLABEL") awk '{print $1, $2}' <<<"$rows" ;;
-    "-lnrpo PKNAME,PARTLABEL") awk '{print $3, $2}' <<<"$rows"; printf ' \n' ;;
+    "-rnpo NAME,PARTLABEL "*) awk -v d="${*: -1}" '$3 == d {print $1, $2}' <<<"$rows" ;;
+    "-rnpo NAME,PARTLABEL") awk '{print $1, $2}' <<<"$rows" ;;
+    "-rnpo PKNAME,PARTLABEL") awk '{print $3, $2}' <<<"$rows"; printf ' \n' ;;
     *) echo x ;;
   esac
 }
