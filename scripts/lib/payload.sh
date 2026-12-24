@@ -48,12 +48,19 @@ payload_check() {
   fi
   payload_check_macinst
   # The offline apt repo must trace back to Ubuntu's and Anthropic's signatures.
-  if ! python3 -I "$REPO/scripts/payload-verify.py" "$PAYLOAD" "$CLAUDE_FPR" >/tmp/donkeybox-apt-check.txt 2>&1; then
-    { grep FAIL /tmp/donkeybox-apt-check.txt || tail -n 5 /tmp/donkeybox-apt-check.txt; } | head -10 | sed 's/^/    /'
-    cat /tmp/donkeybox-apt-check.txt >>"$LOG_FILE"
-    # Only a signature that doesn't verify may be waved through (review M12): a key that expired while the stick sat in
-    # a drawer, or a wrong clock, fails here although nothing was changed. A hash that doesn't match never is.
-    if apt_check_sig_only /tmp/donkeybox-apt-check.txt; then
+  # Goes by the checker's exit code only (review N1): 0 good, 3 only a signature doesn't verify, anything else stops.
+  local vrc=0
+  python3 -I "$REPO/scripts/payload-verify.py" "$PAYLOAD" "$CLAUDE_FPR" >/tmp/donkeybox-apt-check.txt 2>&1 || vrc=$?
+  cat /tmp/donkeybox-apt-check.txt >>"$LOG_FILE"
+  if ((vrc == 0)); then
+    ok "$(tail -n 1 /tmp/donkeybox-apt-check.txt | cut -d' ' -f2-)"
+  else
+    # grep -m stops by itself (no pipe closed under it), and || true: showing the lines never decides anything.
+    { grep -m 10 '^FAIL' /tmp/donkeybox-apt-check.txt || tail -n 5 /tmp/donkeybox-apt-check.txt; } >/tmp/donkeybox-apt-shown.txt || true
+    sed 's/^/    /' /tmp/donkeybox-apt-shown.txt
+    # Only a signature that doesn't verify may be waved through (review M12): a key that expired or was replaced while
+    # the stick sat in a drawer, or a wrong clock, fails here although nothing was changed. A hash that doesn't match never is.
+    if ((vrc == 3)); then
       warn "This machine's clock says $(date -u '+%Y-%m-%d %H:%M UTC'). A wrong clock or a key that expired since the stick was built gives exactly this."
       ask_yes "The apt repo's signature doesn't verify (above). Nothing is wiped yet. Continue anyway?" n ||
         die "The payload's apt repo signature doesn't verify (above). Nothing was wiped. Fix the clock, or rebuild the stick (donkeybox.ps1 -Refresh)."
@@ -61,8 +68,6 @@ payload_check() {
     else
       die "The payload's apt repo doesn't trace back to Ubuntu's/Anthropic's signatures (above). Nothing was wiped."
     fi
-  else
-    cat /tmp/donkeybox-apt-check.txt >>"$LOG_FILE"; ok "$(tail -n 1 /tmp/donkeybox-apt-check.txt | cut -d' ' -f2-)"
   fi
   # Required pieces for what this run will build.
   local miss=()
@@ -80,9 +85,6 @@ payload_check() {
   fi
   ok "Payload complete for this run (offline install)"
 }
-
-# True if every FAIL line of payload-verify.py is a signature that didn't verify (nothing whose hash is wrong).
-apt_check_sig_only() { grep -q '^FAIL' "$1" && ! grep '^FAIL' "$1" | grep -qv 'no index signature verifies'; }
 
 # The stick's DBXMACINST partition (macOS full installer + install.sh, read by the Mac VM straight from the stick):
 # checked like the payload, before anything is wiped. Older sticks don't have it (the installer is in the payload).

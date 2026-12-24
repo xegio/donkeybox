@@ -83,6 +83,7 @@ unset -f blkid mountpoint mount
 
 # ---- M8: both recovery passphrases asked before the long part ----
 eval "$(fn vm_recovery_ask; fn vm_recovery_ask_all; fn done_phase; fn bylabel)"
+trace_pause() { :; }; trace_resume() { :; }   # ui.sh's (the --debug trace): nothing to pause here
 declare -A VM_RECOVERY=()
 asked=""; ask_secret() { asked+="$2|"; printf -v "$1" '%s' "pw-$RANDOM"; }
 tm() { return 1; }; cryptsetup() { return 1; }; lsblk() { :; }; DBX_DISK=/dev/null
@@ -94,7 +95,7 @@ check "M8 the macOS step later doesn't ask again" '[[ $asked == "$n" && -n ${VM_
 VM_RECOVERY=(); asked=""; echo win_prep >"$STATE"; ENABLE_MACOS=no
 vm_recovery_ask_all
 check "M8 a resume asks only for volumes still to make (and not for a VM switched off)" '[[ -z $asked ]]'
-check "M8 make_volume uses the passphrase asked up front" 'fn make_volume | grep -q "vm_recovery_ask \"\$vm\"; rp=\${VM_RECOVERY\[\$vm\]}"'
+check "M8 make_volume uses the passphrase asked up front" 'fn make_volume | grep -q "tm || vm_recovery_ask \"\$vm\"" && fn make_volume | grep -q "rp=\${VM_RECOVERY\[\$vm\]}"'
 check "M8 asked before the first long step" 'fn installed_main | awk "/vm_recovery_ask_all/{a=NR} /phase deps_host/{b=NR} END{exit !(a && b && a < b)}"'
 unset -f ask_secret tm cryptsetup lsblk
 
@@ -105,15 +106,19 @@ cat >"$T/m9.sh" <<EOF
 set -Eeuo pipefail
 T=$T
 $(declare -f info ok warn soft_phase phase mark done_phase banner elevator _ship)
+$(grep -E '^(soft_clear|soft_failed)\(\)' scripts/donkeybox.sh)
+$(fn finished)
+e2e_result() { echo "RESULT \$*" >>"\$T/log"; }   # as payload.sh's: the practice-run host's serial line
 _die_plain() { echo "DIE: \$*" >>"\$T/log"; exit 1; }   # as ui.sh's die
 die() { echo "E2E FAIL" >>"\$T/log"; _die_plain "\$@"; }  # as donkeybox.sh's: tells the practice-run host
 trap 'die "line \$LINENO: \$BASH_COMMAND"' ERR
-LOG_FILE=$T/m9.log STATE=$T/m9.state; : >"\$STATE"; FLOORS=()
+LOG_FILE=$T/m9.log STATE=$T/m9.state; : >"\$STATE"; FLOORS=(); C_DIM="" C_0=""
 p_bad() { false; echo after-false; }
 p_good() { :; }
 soft_phase ai "AI workbench" p_bad
 echo "reached the next step"
 soft_phase claude "Claude Code" p_good
+finished "DonkeyBox finished."
 EOF
 : >"$T/log"; out=$(bash "$T/m9.sh" 2>&1); rc=$?
 check "M9 a failed step doesn't end the run" '(( rc == 0 )) && [[ $out == *"reached the next step"* ]]'
@@ -121,6 +126,18 @@ check "  ...it stops at its own first error (not carried on past it)" '[[ $out !
 check "  ...says so, and isn't marked done (the next start tries again)" 'grep -q "AI workbench failed" "$T/log" && ! grep -qx ai "$T/m9.state"'
 check "  a step that works is marked done" 'grep -qx claude "$T/m9.state"'
 check "  no FAIL line for the practice-run host (the run went on)" '! grep -q "E2E FAIL" "$T/log"'
+check "N3 the failure is kept in the state file" 'grep -qx "softfail ai AI workbench" "$T/m9.state"'
+check "N3 ...the run's last line names it (not a plain finished)" '[[ $(tail -n 1 "$T/log") == "WARN: DonkeyBox finished. Except: AI workbench (failed)."* ]]'
+check "N3 ...the practice-run host gets a result line for it" 'grep -q "^RESULT linux SOFTFAIL AI workbench failed" "$T/log"'
+sed -i -e 's/^soft_phase ai "AI workbench" p_bad$/soft_phase ai "AI workbench" p_good/' \
+  -e 's/; : >"\$STATE"; FLOORS=()/; FLOORS=()/' "$T/m9.sh"   # the next start: the same state file, the step works now
+: >"$T/log"; out=$(bash "$T/m9.sh" 2>&1); rc=$?
+check "N3 the next start retries it: done, off the list, a plain finished line" \
+  '(( rc == 0 )) && [[ $out == *"Claude Code (already done)"* ]] && grep -qx ai "$T/m9.state" && ! grep -q "^softfail" "$T/m9.state" && [[ $(tail -n 1 "$T/log") == "OK: DonkeyBox finished." ]]'
+already=$(fn installed_main | sed -n '/donkeybox-exchange) ]]; then/,/exit 0$/p')
+check "N3 after cleanup (already finished) Claude and AI are retried as soft steps, never hard" \
+  '[[ $already == *"soft_phase claude"* && $already == *"soft_phase ai "* && $already != *" phase claude"* ]] && fn p_ai_later | grep -q "soft_phase ai_online"'
+check "N3 every way a run ends names a failed soft step" '[[ $(fn installed_main | grep -c "finished \"DonkeyBox") == 3 ]] && ! fn installed_main | grep -q "ok \"DonkeyBox"'
 check "M9 the Claude and AI steps are soft, the VMs and boot menu are not" \
   'fn installed_main | grep -q "soft_phase claude" && fn installed_main | grep -q "soft_phase ai " && fn installed_main | grep -q "phase win_install"'
 

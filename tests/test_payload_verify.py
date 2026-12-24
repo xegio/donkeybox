@@ -70,9 +70,28 @@ class T(unittest.TestCase):
         rc, out = self.verify(self.build(), fpr=self.other)
         self.assertEqual(rc, 1); self.assertIn("not Anthropic's", out)
 
-    def test_signed_by_someone_else_fails(self):
+    def test_signed_by_someone_else_is_a_signature_only_failure(self):
+        # The stand-in for a key that expired or was replaced since the stick was built (gpgv itself ignores expiry):
+        # the packages still match that index, so exit 3 (DonkeyBox may ask), and no per-package FAIL lines (review N1).
         rc, out = self.verify(self.build(signer=self.other))
-        self.assertEqual(rc, 1); self.assertIn("no index signature verifies", out)
+        self.assertEqual(rc, 3, out); self.assertIn("no index signature verifies", out)
+        self.assertNotIn("package not from a signed index", out); self.assertNotIn("FAIL apt repo", out)
+        self.assertIn("2 package(s) match its index", out)
+
+    def test_signature_failure_plus_a_changed_package_is_a_hard_failure(self):
+        flat = [STANZAS[0].replace("a" * 64, "c" * 64), STANZAS[1]]
+        rc, out = self.verify(self.build(signer=self.other, flat=flat))
+        self.assertEqual(rc, 1, out); self.assertIn("package not from a signed index: claude-code", out)
+
+    def test_signature_failure_plus_a_packages_file_that_does_not_match_is_a_hard_failure(self):
+        rc, out = self.verify(self.build(signer=self.other, packages_hash="0" * 64))
+        self.assertEqual(rc, 1, out); self.assertIn("hash does not match", out)
+
+    def test_many_packages_with_a_signature_failure_still_exit_3(self):
+        # Over 64 KB of output in the old code flipped the answer through a pipe (review N1).
+        many = [STANZAS[0].replace("claude-code", f"pkg{i}").replace("a" * 64, f"{i:064x}") for i in range(3000)]
+        rc, out = self.verify(self.build(stanzas=many, signer=self.other))
+        self.assertEqual(rc, 3, out[-500:]); self.assertIn("3000 package(s)", out)
 
     def test_bad_inrelease_falls_back_to_the_detached_signature(self):
         rc, out = self.verify(self.build(bad_inrelease=True))
@@ -84,4 +103,12 @@ class T(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:2] == ["--build"]:   # --build PAYLOAD good|othersig|othersig-changed: an apt/ folder for the shell tests
+        T.setUpClass(); t = T("test_good_repo_passes"); mode = sys.argv[3]
+        flat = [STANZAS[0].replace("a" * 64, "c" * 64), STANZAS[1]] if mode == "othersig-changed" else None
+        root = t.build(signer=None if mode == "good" else t.other, flat=flat)
+        shutil.rmtree(os.path.join(sys.argv[2], "apt"), ignore_errors=True)
+        shutil.move(os.path.join(root, "apt"), os.path.join(sys.argv[2], "apt"))
+        print(t.fpr, t.home)   # the shell test passes GNUPGHOME=home (same keys) and the fingerprint
+    else:
+        unittest.main()

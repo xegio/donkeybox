@@ -24,9 +24,18 @@ eval "$(declare -f payload_recheck | sed "s|/proc/sys/vm/drop_caches|$t/drop_cac
 mkdir -p "$t/repo/scripts"
 cat >"$t/repo/scripts/payload-verify.py" <<'PY'
 import sys, os
-if os.path.exists(sys.argv[1] + "/apt/BAD"): print("FAIL apt/Packages: no signature"); sys.exit(1)
-if os.path.exists(sys.argv[1] + "/apt/EXPIRED"): print("FAIL ubuntu-noble: no index signature verifies (InRelease): gpgv: key expired"); sys.exit(1)
-print("apt OK: repo traces back to Ubuntu and Anthropic")
+a = sys.argv[1] + "/apt/"
+big = os.path.exists(a + "BIG")   # over 64 KB of output: the old text check flipped through a pipe (review N1)
+if os.path.exists(a + "BAD"):
+    print("FAIL apt/Packages: no signature")
+    for i in range(3000 if big else 0): print(f"FAIL package not from a signed index: pkg{i}-with-a-long-name-to-fill-the-pipe")
+    print("FAIL apt repo: 3 packages, not all traced to signed indexes"); sys.exit(1)
+if os.path.exists(a + "EXPIRED"):
+    print("FAIL ubuntu-noble: no index signature verifies (InRelease): gpgv: key expired")
+    for i in range(3000 if big else 0): print(f"OK padding line {i} to fill the pipe past 64 KB, nothing failed here")
+    print("NOTE ubuntu-noble: 3 package(s) match its index, whose signature doesn't verify")
+    print("SIGNATURE apt repo: 3 packages match their indexes, but 1 index signature(s) don't verify"); sys.exit(3)
+print("OK apt repo: repo traces back to Ubuntu and Anthropic")
 PY
 REPO=$t/repo CLAUDE_FPR=X ROMS=$t/roms
 
@@ -79,6 +88,31 @@ out=$(ANS=y run); rc=$?
 check "  answer yes: carries on and says so" '(( rc == 0 )) && [[ $out == *"signature failure kept"* && $out == *"Payload complete"* ]]'
 touch "$t/p/apt/BAD"; out=$(ANS=y run); rc=$?
 check "  a wrong hash as well: stops without asking" '(( rc != 0 )) && [[ $out != *"ASKED: The apt repo"* ]]'
+make_payload; touch "$t/p/apt/BAD" "$t/p/apt/BIG"; out=$(ANS=y run); rc=$?
+check "  a wrong hash with over 64 KB of output: still stops without asking (N1)" '(( rc != 0 )) && [[ $out != *"ASKED: The apt repo"* && $out == *"doesn'"'"'t trace back"* ]]'
+make_payload; touch "$t/p/apt/EXPIRED" "$t/p/apt/BIG"; out=$(ANS=y run); rc=$?
+check "  a signature failure with over 64 KB of output: still asks (N1)" '(( rc == 0 )) && [[ $out == *"ASKED: The apt repo"* ]]'
+check "  payload.sh decides by the exit code, not by grepping the text" '! grep -q "no index signature verifies" scripts/lib/payload.sh && grep -q "vrc == 3" scripts/lib/payload.sh'
+
+# The real checker (scripts/payload-verify.py) on a real signed apt folder made by its own test's helper (N1).
+if command -v gpg >/dev/null && command -v gpgv >/dev/null; then
+  real() { # real good|othersig|othersig-changed: payload_check with the real checker
+    make_payload; local f h; read -r f h < <(python3 -I tests/test_payload_verify.py --build "$t/p" "$1")
+    (cd "$t/p" && find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | xargs sha256sum >SHA256SUMS)
+    out=$( (export GNUPGHOME=$h; REPO=$PWD CLAUDE_FPR=$f; BIGSAD=no TEST_MODE=no TEST_GUESTS=real ENABLE_WINDOWS=yes ENABLE_MACOS=yes ANSWER=${ANS:-n}; payload_check) 2>&1); rc=$?
+    GNUPGHOME=$h gpgconf --kill all 2>/dev/null; rm -rf "$h"
+  }
+  real good
+  check "real checker, signed repo: passes" '(( rc == 0 )) && [[ $out == *"2 packages traced to signed indexes"* ]]'
+  ANS=n real othersig
+  check "real checker, signature doesn't verify (a key replaced or expired): asks, answer no stops (N1)" '(( rc != 0 )) && [[ $out == *"ASKED: The apt repo"* && $out == *"Nothing was wiped"* ]]'
+  ANS=y real othersig
+  check "  answer yes: carries on" '(( rc == 0 )) && [[ $out == *"signature failure kept"* ]]'
+  ANS=y real othersig-changed
+  check "  and a package changed as well: stops without asking" '(( rc != 0 )) && [[ $out != *"ASKED: The apt repo"* && $out == *"not from a signed index: claude-code"* ]]'
+else
+  echo "SKIP real apt checker cases (no gpg/gpgv)"
+fi
 make_payload; out=$( (OFFLINE=no; payload_check; echo "done") 2>&1)
 check "no stick (online install): nothing checked" '[[ $out == done ]]'
 

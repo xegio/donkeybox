@@ -142,7 +142,7 @@ test_pubkey() { local f; for f in "$(dirname "$REPO")/donkeybox-test.pub" /mnt/d
 test_ssh() {
   tm || return 0
   command -v sshd >/dev/null || run_apt "Install SSH (test mode)" install -y openssh-server
-  printf '%s:%s\n' "$LIVE_USER" "$TEST_PASSWORD" | chpasswd
+  trace_pause; printf '%s:%s\n' "$LIVE_USER" "$TEST_PASSWORD" | chpasswd; trace_resume
   local pub h; pub=$(test_pubkey); h=$(eval echo "~$LIVE_USER")
   if [[ -n $pub ]]; then   # key login from the laptop (test-vm.ps1 made the key)
     install -d -m 700 -o "$LIVE_USER" "$h/.ssh"; grep -qxF "$pub" "$h/.ssh/authorized_keys" 2>/dev/null ||
@@ -221,16 +221,28 @@ phase() { # phase NAME "Title" function
 # Like phase, but a failure is a warning, not the end of the run (review M9): the Claude and AI steps are extras, and
 # one of them failing (an apt hiccup, run 12) must not keep the VMs, the boot menu and cleanup from happening. The
 # step runs in a subshell with DonkeyBox's own error handling; it isn't marked done, so the next start tries it again.
+# A failure is also kept in the state file ("softfail NAME Title", review N3): the run's last line names it, a practice
+# run reports it to the host, and a later start (also after cleanup) retries it, as a soft step again.
 soft_phase() { # soft_phase NAME "Title" function
-  done_phase "$1" && { phase "$@"; return; }
+  done_phase "$1" && { soft_clear "$1"; phase "$@"; return; }
   local rc=0
   trap - ERR; set +e
   ( trap 'die "line $LINENO: $BASH_COMMAND"' ERR; set -e
     die() { _die_plain "$@"; }   # no FAIL line for the practice-run host: the run goes on
     phase "$@" ); rc=$?
   set -e; trap 'die "line $LINENO: $BASH_COMMAND"' ERR
-  ((rc == 0)) || warn "$2 failed (above; log: $LOG_FILE). The rest of the install goes on; run DonkeyBox again later to retry this step."
+  if ((rc == 0)); then soft_clear "$1"; return 0; fi
+  soft_clear "$1"; echo "softfail $1 $2" >>"$STATE"; sync -f "$STATE" 2>/dev/null || sync
+  warn "$2 failed (above; log: $LOG_FILE). The rest of the install goes on; run sudo donkeybox again later (with a network) to retry this step."
+  e2e_result "${E2E_GUEST:-linux}" SOFTFAIL "$2 failed, the run went on (see /var/log/donkeybox.log)"
   return 0
+}
+soft_clear() { [[ -f $STATE ]] && grep -q "^softfail $1 " "$STATE" && sed -i "/^softfail $1 /d" "$STATE"; return 0; }
+soft_failed() { [[ -f $STATE ]] && sed -n 's/^softfail [^ ]* //p' "$STATE" | paste -sd ';' | sed 's/;/; /g'; return 0; }
+finished() { # finished "message": the run's last line, naming any soft step that failed
+  local f; f=$(soft_failed)
+  if [[ -n $f ]]; then warn "$1 Except: $f (failed). Run sudo donkeybox again (with a network) to retry."
+  else ok "$1"; fi
 }
 # Web pages: inside the all-in-one window they swap in there (the game pauses); otherwise Firefox opens.
 open_page() {
@@ -699,8 +711,8 @@ p_winiso() {
   [[ $OFFLINE == yes && -f $(pl windows/autounattend.xml) ]] && xml=$(pl windows/autounattend.xml)
   if [[ -n $xml ]]; then info "Using your XML: $(basename "$xml")"; else xml=$REPO/windows/autounattend.sample.xml; info "Using the sample XML"; fi
   if grep -q '@@DONKEYBOX_PASSWORD_B64@@' "$xml"; then
-    local pw; if tm; then pw=$TEST_PASSWORD; else ask_secret pw "Windows account password"; fi
-    export DONKEYBOX_WIN_PASSWORD=$pw
+    local pw; trace_pause; if tm; then pw=$TEST_PASSWORD; else ask_secret pw "Windows account password"; fi
+    export DONKEYBOX_WIN_PASSWORD=$pw; unset pw; trace_resume
   fi
   DONKEYBOX_WIN_SHUTDOWN=yes \
   DONKEYBOX_WIN_AUTO_ACTIVATE=${WIN_AUTO_ACTIVATE:-no} python3 -I "$REPO/scripts/prep_xml.py" "$xml" "$tree/autounattend.xml" "$REPO/windows/disk-layout.fragment.xml" | tee -a "$LOG_FILE"
@@ -729,7 +741,7 @@ p_ubuntu_install() {
   [[ -f $STATE_DIR/menu.conf ]] && { printf '\n# ---- from the setup menu ----\n'; cat "$STATE_DIR/menu.conf"; } >>"$STATE_DIR/repo/donkeybox.conf"
 
   local user pw pass hash disk
-  if tm; then user=$TEST_USER pw=$TEST_PASSWORD pass=$TEST_PASSWORD
+  if tm; then user=$TEST_USER; trace_pause; pw=$TEST_PASSWORD pass=$TEST_PASSWORD; trace_resume
   else
     # Ubuntu takes only small letters, digits, - and _ here; anything else would stop its installer after the wipe.
     while :; do
@@ -741,7 +753,7 @@ p_ubuntu_install() {
     ask_secret pw "Ubuntu login password for $user"
     ask_secret pass "Ubuntu disk encryption passphrase (LUKS, asked at every boot)"
   fi
-  hash=$(openssl passwd -6 -stdin <<<"$pw"); unset pw
+  trace_pause; hash=$(openssl passwd -6 -stdin <<<"$pw"); unset pw; trace_resume
   disk=$(lsblk -no PKNAME "$(bylabel donkeybox-ubuntu)"); disk=/dev/$disk
   psize() { lsblk -bno SIZE "$(bylabel "$1")"; }
   # The answer file holds the disk passphrase: in RAM (/run), never on the unencrypted staging partition, where a
@@ -754,7 +766,7 @@ p_ubuntu_install() {
     TEST_YAML="  ssh: {install-server: true, allow-pw: true${pub:+, authorized-keys: ['$pub']}}"
     local kf=/etc/cryptsetup-keys.d/donkeybox-root.key
     # The installer logs every late-command in full: hand it the test password in a file, never on the command line.
-    ( umask 077; printf %s "$TEST_PASSWORD" >"$ai/test-pass" )
+    trace_pause; ( umask 077; printf %s "$TEST_PASSWORD" >"$ai/test-pass" ); trace_resume
     TEST_LATE="    - mkdir -p /target/etc/cryptsetup-keys.d && dd if=/dev/urandom of=/target$kf bs=64 count=1 status=none && chmod 400 /target$kf
     - cryptsetup luksAddKey --key-file=$ai/test-pass $(bylabel donkeybox-ubuntu) /target$kf
     - shred -u $ai/test-pass
@@ -767,7 +779,7 @@ p_ubuntu_install() {
     - printf 'GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT bgrt_disable\"\\n' >/target/etc/default/grub.d/donkeybox-test.cfg && curtin in-target -- update-grub
 "
   fi
-  local q=${pass//\'/\'\'}
+  local q; trace_pause; q=${pass//\'/\'\'}; unset pass; trace_resume
   # Offline (ready-to-go stick): the installer has only the ISO, so no extra packages and no SSH server here;
   # installed_main installs them from the payload after the reboot. Test runs get the SSH key now.
   # No Ubuntu updates during the install (the installer runs unattended-upgrades whenever it has a network: ~15 min):
@@ -892,10 +904,10 @@ live_main() {
   [[ $FRESH == yes ]] || dbx_disk_find   # a resume: the one disk with DonkeyBox's partitions (two: stops, nothing changed)
   if [[ $FRESH != yes && -e $(bylabel donkeybox-staging) ]]; then mount_staging; info "Resuming from $STATE on $(disk_desc "$DBX_DISK") (start over with --fresh)"
     # shellcheck source=/dev/null
-    [[ -f $STATE_DIR/menu.conf ]] && source "$STATE_DIR/menu.conf"
+    trace_pause; [[ ! -f $STATE_DIR/menu.conf ]] || source "$STATE_DIR/menu.conf"; trace_resume   # can hold TEST_PASSWORD
   else
     rm -f "$MENU_CONF"; setup_menu "$MENU_CONF"
-    [[ -n $CLI_CONF ]] && printf '# from the command line\n%s' "$CLI_CONF" >>"$MENU_CONF"
+    trace_pause; [[ -z $CLI_CONF ]] || printf '# from the command line\n%s' "$CLI_CONF" >>"$MENU_CONF"; trace_resume
     p_preflight
     [[ -n ${DONKEYBOX_UI_DIR:-} ]] && { payload_apt; p_donkey_kong; }   # in the window, the game from here on (its apt/ was checked when the window started; sudo dropped APT_CONFIG)
     payload_check   # ready-to-go stick: every file checked against SHA256SUMS; stops here, BEFORE any wipe
@@ -941,7 +953,7 @@ p_deps_host() {
 declare -A VM_RECOVERY=()
 vm_recovery_ask() { # vm_recovery_ask win|mac: ask unless asked already
   [[ -n ${VM_RECOVERY[$1]:-} ]] && return 0
-  local rp; ask_secret rp "RECOVERY passphrase for the $1 volume (write it down)"; VM_RECOVERY[$1]=$rp
+  local rp; ask_secret rp "RECOVERY passphrase for the $1 volume (write it down)"; trace_pause; VM_RECOVERY[$1]=$rp; trace_resume
 }
 vm_recovery_ask_all() { # before the first long step: every VM volume this run still has to create
   tm && return 0
@@ -969,9 +981,10 @@ make_volume() { # make_volume win|mac STATE_GIB
   fi
   mkdir -p "$KEYS"; chmod 700 "$KEYS"
   [[ -f $KEYS/$vm.key ]] || { dd if=/dev/urandom of="$KEYS/$vm.key" bs=512 count=8 status=none; chmod 400 "$KEYS/$vm.key"; }
-  local rp; if tm; then rp=$TEST_PASSWORD; else vm_recovery_ask "$vm"; rp=${VM_RECOVERY[$vm]}; fi
+  local rp; tm || vm_recovery_ask "$vm"
+  trace_pause; if tm; then rp=$TEST_PASSWORD; else rp=${VM_RECOVERY[$vm]}; fi
   printf '%s' "$rp" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$part"
-  printf '%s' "$rp" | cryptsetup luksAddKey --key-file=- "$part" "$KEYS/$vm.key"; unset rp
+  printf '%s' "$rp" | cryptsetup luksAddKey --key-file=- "$part" "$KEYS/$vm.key"; unset rp; trace_resume
   cryptsetup open --key-file "$KEYS/$vm.key" "$part" "donkeybox-$vm"
   grep -q "donkeybox-$vm" /etc/crypttab 2>/dev/null ||
     echo "donkeybox-$vm UUID=$(blkid -s UUID -o value "$part") $KEYS/$vm.key luks,discard" >>/etc/crypttab
@@ -1504,7 +1517,7 @@ p_ai_later() { # after an offline install: "sudo donkeybox" with a network adds 
   if ! curl -fsI --max-time 15 https://ollama.com >/dev/null 2>&1; then
     warn "The rest of the AI workbench (Open WebUI, Lemonade, more models) needs the network: connect, then run sudo donkeybox again."; return 0
   fi
-  phase ai_online "AI workbench: the parts that need the network" p_ai
+  soft_phase ai_online "AI workbench: the parts that need the network" p_ai
 }
 
 p_cleanup() {
@@ -1556,6 +1569,7 @@ p_cleanup() {
   # Test runs: the test password stays nowhere once the install is done.
   # (|| true: a real install has no such line, and "nothing found" must not count as a failure)
   { grep -rlZ '^TEST_PASSWORD=' /opt/donkeybox /var/lib/donkeybox /etc/donkeybox 2>/dev/null || true; } | xargs -0r sed -i '/^TEST_PASSWORD=/d'
+  trace_shred   # --debug: the trace of the install so far goes too (review N4)
   # Back to Ubuntu's normal Wayland desktop from the next login.
   [[ -f /etc/gdm3/custom.conf ]] && sed -i '/^# DonkeyBox: X11 while installing/{N;d}' /etc/gdm3/custom.conf
   ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
@@ -1809,8 +1823,8 @@ installed_main() {
   dbx_disk_find "$(installed_disk)"   # this system's own disk only, whatever else is plugged in
   if [[ -e $(bylabel donkeybox-exchange) ]]; then
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
-    # Finished before Claude was part of DonkeyBox: add it now.
-    if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then phase claude "Claude Code + desktop app" p_claude; fi
+    # Finished before Claude was part of DonkeyBox, or its step failed (soft): add it now, still as a soft step (N3).
+    if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then soft_phase claude "Claude Code + desktop app" p_claude; else soft_clear claude; fi
     dk_shortcut; extras_iso
     phase battery "Battery charge limit" p_battery
     hwcheck
@@ -1820,14 +1834,18 @@ installed_main() {
       phase bootmenu2 "Boot menu"    p_bootmenu
       phase bootpicker "Boot picker" p_bootpicker
     fi
+    # The AI step failed (soft) before cleanup: retry it, online now (the stick's copy on staging is gone).
+    if [[ $ENABLE_AI == yes ]]; then
+      done_phase ai || soft_phase ai "AI workbench (Lemonade, Ollama, Open WebUI, models)" p_ai
+    else soft_clear ai; soft_clear ai_online; fi
     p_ai_later
-    ok "DonkeyBox already finished. Pick Windows or macOS in the boot menu, or run /opt/donkeybox/scripts/vm/run-*.sh"; exit 0
+    finished "DonkeyBox already finished. Pick Windows or macOS in the boot menu, or run /opt/donkeybox/scripts/vm/run-*.sh"; exit 0
   fi
   if [[ ! -e $(bylabel donkeybox-staging) && -f /var/lib/donkeybox/state ]]; then   # stopped halfway through cleanup
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log
     phase cleanup "Delete staging, create exchange" p_cleanup
     phase battery "Battery charge limit" p_battery
-    banner "Done"; play "done"; exit 0
+    banner "Done"; play "done"; finished "DonkeyBox finished."; exit 0
   fi
   mount_staging
   scrub_secrets
@@ -1871,7 +1889,21 @@ installed_main() {
   local vms=""   # only the VMs this install set up
   [[ $ENABLE_WINDOWS == yes ]] && vms+="  Windows: /opt/donkeybox/scripts/vm/run-windows.sh"
   [[ $ENABLE_MACOS == yes ]] && vms+="  macOS: /opt/donkeybox/scripts/vm/run-macos.sh"
-  ok "DonkeyBox finished.$vms"
+  finished "DonkeyBox finished.$vms"
+}
+
+# --debug (review N4): the trace is root's only (it shows every command), and cleanup shreds it: a new one then holds
+# only the steps after cleanup. Secrets never reach it in the first place (trace_pause, ask_secret).
+TRACE_FILE=/var/log/donkeybox.trace
+trace_open() {
+  ( umask 077; : >>"$TRACE_FILE" ); chmod 600 "$TRACE_FILE"   # an older trace from before this fix was 644
+  exec 9>>"$TRACE_FILE"; BASH_XTRACEFD=9
+  PS4='+ $(date +%T) ${BASH_SOURCE[0]##*/}:$LINENO: '; set -x
+}
+trace_shred() {
+  [[ ${DEBUG:-no} == yes && -f $TRACE_FILE ]] || return 0
+  set +x; exec 9>&-; shred -u "$TRACE_FILE" 2>>"$LOG_FILE" || rm -f "$TRACE_FILE"
+  trace_open; info "Debug trace up to cleanup shredded; the rest goes to a new $TRACE_FILE"
 }
 
 launch_window "$@" && exit 0
@@ -1885,8 +1917,6 @@ exec 8>/run/donkeybox.lock
 flock -n 8 || { echo "DonkeyBox is already running (another window). This one stops; nothing was changed." >&2; exit 1; }
 touch "$LOG_FILE"
 if [[ ${DEBUG:-no} == yes ]]; then   # every command, timestamped, in its own file (the normal log stays readable)
-  exec 9>>/var/log/donkeybox.trace; BASH_XTRACEFD=9
-  PS4='+ $(date +%T) ${BASH_SOURCE[0]##*/}:$LINENO: '; set -x
-  info "Debug trace: /var/log/donkeybox.trace"
+  trace_open; info "Debug trace: $TRACE_FILE (root only)"
 fi
 if is_live; then live_main; else installed_main; fi
