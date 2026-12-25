@@ -173,8 +173,6 @@ Still open, in rough order of value:
 - **L8-L10:** a few steps go online by design even after an offline install (the Windows VM's first-logon Claude
   install, Open WebUI and the full model list). L9: in an install that already finished, a Claude or Extras step
   that runs late (a retried soft step, or one turned on afterwards) downloads from the network, not from the stick.
-- **Downloads still on "latest"** (low): the WebView2 package for the Windows installer's window (NuGet, signed by
-  Microsoft), FastFlowLM's .deb and the macOS VM's SDL for MAME. They were not part of M6's list.
 - M8's other questions: cleanup yes/no and the battery window still come at the end (they are the end).
 
 ## Open questions

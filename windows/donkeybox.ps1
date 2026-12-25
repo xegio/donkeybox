@@ -55,6 +55,9 @@ $PyEmbed  = 'https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.
 $PyEmbedSha256 = '8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb'
 $MameUrl       = 'https://github.com/mamedev/mame/releases/download/mame0289/mame0289b_x64.exe'
 $MameSha256    = 'a1aa7912168c9d1b05e611906bc21b8b9be3935822aead36d12a1da363150b7d'
+# WebView2 SDK for the window: one NuGet release, the hash checked against NuGet's own SHA512 when it was pinned.
+$WebView2Ver    = '1.0.4402.50'
+$WebView2Sha256 = 'ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b'
 $TestMsdm = Join-Path $Work 'test\msdm.bin'
 $script:Attached = $null; $script:Missing = New-Object System.Collections.Generic.List[string]
 
@@ -192,9 +195,8 @@ function Get-WebView2 {   # Microsoft's WebView2 SDK (NuGet): the browser engine
     $dir = Join-Path $Work 'webview2'
     if (Test-Path "$dir\Microsoft.Web.WebView2.WinForms.dll") { return $dir }
     if ($NoFetch) { return $null }
-    $vers = (Invoke-RestMethod 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/index.json').versions | Where-Object { $_ -notmatch '-' }
-    $v = $vers[-1]; $pkg = "$Work\webview2-$v.nupkg"
-    Get-Download "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$v/microsoft.web.webview2.$v.nupkg" $pkg
+    $v = $WebView2Ver; $pkg = "$Work\webview2-$v.nupkg"
+    Get-Download "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$v/microsoft.web.webview2.$v.nupkg" $pkg $WebView2Sha256
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $z = [IO.Compression.ZipFile]::OpenRead($pkg)
     try {

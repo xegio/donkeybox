@@ -73,4 +73,15 @@ check "M6 Windows MAME and the embedded Python are downloaded with their hash" \
 check "M6 the Windows VM's MAME is checked by hash, not by size" 'grep -q "Get-FileHash -Algorithm SHA256 \$sfx).Hash -ne \$sha" scripts/vm-extras/install-donkey-kong.ps1'
 check "M6 the bundled installer is up to date (tools/bundle.sh was run)" 'grep -q "^\$MameSha256 *= .$s1." dist/donkeybox.ps1'
 
+# ---- The downloads still on "latest" after round three, pinned the same way (Dec 25) ----
+check "pinned: WebView2 SDK is one NuGet release with its SHA256 (no index lookup)" \
+  'grep -q "^\$WebView2Ver *= .[0-9.]*.$" windows/donkeybox.ps1 && grep -q "nupkg\" \$pkg \$WebView2Sha256$" windows/donkeybox.ps1 && ! grep -q "webview2/index.json" windows/donkeybox.ps1'
+check "pinned: FastFlowLM is one release, checked by SHA256, no latest lookup" \
+  'fn p_ai | grep -q "releases/download/v[0-9.]*/fastflowlm_[0-9.]*_ubuntu24.04_amd64.deb" && fn p_ai | grep -q "sha256_is /tmp/fastflowlm.deb \"\$deb_sha\"" && ! grep -q "FastFlowLM/releases/latest" scripts/donkeybox.sh'
+mac=scripts/vm-extras/install-donkey-kong-macos.command
+check "pinned: the Mac VM's MAME and SDL3 are fixed builds checked by SHA256" \
+  '[[ $(grep -c "sha_is \"\$tmp/[a-z]*\.[a-z]*\" [0-9a-f]\{64\} ||" $mac) == 2 ]] && ! grep -q "releases/latest\|grep -oE .stable/mame" $mac'
+eval "$(sed -n '/^sha_is()/p' $mac | sed 's/shasum -a 256/sha256sum/')"
+check "  sha_is: a match and a mismatch" 'sha_is "$T/f" ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad && ! sha_is "$T/f" 00'
+
 echo; if ((fails)); then echo "$fails FAILED"; exit 1; else echo "All review round-three checks passed"; fi

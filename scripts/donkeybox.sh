@@ -1476,15 +1476,16 @@ p_ai() {
     info "Installing Lemonade from ppa:lemonade-team/stable (apt shows its own progress)"
     { add-apt-repository -y ppa:lemonade-team/stable && apt-get update && apt-get install -y lemonade-server; } 2>&1 | tee -a "$LOG_FILE" \
       || warn "Lemonade install failed (PPA may not cover 24.04 yet). Ollama still works."
-    # FastFlowLM = the NPU runtime; not in the PPA, so take the newest .deb from its GitHub releases.
-    local deb; deb=$(curl -fsSL https://api.github.com/repos/FastFlowLM/FastFlowLM/releases/latest |   # jq picks the one: no grep -m1 race under pipefail
-      jq -r '[.assets[].browser_download_url | select(endswith(".deb")) | select(test("24\\.04|noble"))][0] // empty' 2>/dev/null || true)
-    if [[ -n $deb ]]; then
-      download "$deb" /tmp/fastflowlm.deb "FastFlowLM (NPU runtime)"
+    # FastFlowLM = the NPU runtime; not in the PPA. One pinned release for Ubuntu 24.04 (now under ROCm on GitHub),
+    # checked by the SHA256 GitHub lists for it. A newer one: change both lines.
+    local deb=https://github.com/ROCm/FastFlowLM/releases/download/v1.0.17/fastflowlm_1.0.17_ubuntu24.04_amd64.deb
+    local deb_sha=a31c0063a43cdc62d3044a486b79558c79da27071bc5bc0ea802a22d9f74904b
+    if download "$deb" /tmp/fastflowlm.deb "FastFlowLM (NPU runtime)" && sha256_is /tmp/fastflowlm.deb "$deb_sha"; then
       apt-get install -y /tmp/fastflowlm.deb >>"$LOG_FILE" 2>&1 && ok "NPU runtime installed" || warn "FastFlowLM install failed: Lemonade runs on the GPU only."
     else
-      warn "No FastFlowLM build for Ubuntu 24.04 found: Lemonade runs on the GPU only for now."
+      warn "FastFlowLM download failed or doesn't match its pinned SHA256: Lemonade runs on the GPU only for now."
     fi
+    rm -f /tmp/fastflowlm.deb
     if ! grep -q '^lemonade' <<<"$(systemctl list-unit-files)"; then
       cat >/etc/systemd/system/lemonade.service <<'UNIT'
 [Unit]
