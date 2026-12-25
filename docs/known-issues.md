@@ -25,8 +25,9 @@ time, and the video driver, headless mode, nested paging, large pages and guest 
 
 **Why the macOS installer and not the Windows ISO.** The Windows VM read its ISO straight from the stick. The macOS
 installer was *copied* inside Ubuntu (stick to staging, then into an install disk image), and the copy is where a
-page held in memory got hit. DonkeyBox's own checksums caught it every time; from run 21 a mismatch only warns and
-the run carries on (the owner's call), so the damaged copy then failed in Apple's installer instead.
+page held in memory got hit. DonkeyBox's own checksums caught it every time; from run 21 a mismatch could be waved
+through (Continue anyway), so the damaged copy then failed in Apple's installer instead. Since Dec 25 a mismatch
+stops the run again, practice runs included.
 
 **Fixes.**
 - Practice VM uses AC97 sound (`--audio-controller ac97`).

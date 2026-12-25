@@ -77,4 +77,60 @@ check "M6 Windows MAME and the embedded Python are downloaded with their hash" \
 check "M6 the Windows VM's MAME is checked by hash, not by size" 'grep -q "Get-FileHash -Algorithm SHA256 \$sfx).Hash -ne \$sha" $T/lf/scripts/vm-extras/install-donkey-kong.ps1'
 check "M6 the bundled installer is up to date (tools/bundle.sh was run)" 'grep -q "^\$MameSha256 *= .$s1." $T/lf/dist/donkeybox.ps1'
 
+# ---- The downloads still on "latest" after round three, pinned the same way (Dec 25) ----
+check "pinned: WebView2 SDK is one NuGet release with its SHA256 (no index lookup)" \
+  'grep -q "^\$WebView2Ver *= .[0-9.]*.$" $T/lf/windows/donkeybox.ps1 && grep -q "nupkg\" \$pkg \$WebView2Sha256$" $T/lf/windows/donkeybox.ps1 && ! grep -q "webview2/index.json" $T/lf/windows/donkeybox.ps1'
+check "pinned: FastFlowLM is one release, checked by SHA256, no latest lookup" \
+  'fn p_ai | grep -q "releases/download/v[0-9.]*/fastflowlm_[0-9.]*_ubuntu24.04_amd64.deb" && fn p_ai | grep -q "sha256_is /tmp/fastflowlm.deb \"\$deb_sha\"" && ! grep -q "FastFlowLM/releases/latest" scripts/donkeybox.sh'
+mac=scripts/vm-extras/install-donkey-kong-macos.command
+check "pinned: the Mac VM's MAME and SDL3 are fixed builds checked by SHA256" \
+  '[[ $(grep -c "sha_is \"\$tmp/[a-z]*\.[a-z]*\" [0-9a-f]\{64\} ||" $mac) == 2 ]] && ! grep -q "releases/latest\|grep -oE .stable/mame" $mac'
+eval "$(sed -n '/^sha_is()/p' $mac | sed 's/shasum -a 256/sha256sum/')"
+check "  sha_is: a match and a mismatch" 'sha_is "$T/f" ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad && ! sha_is "$T/f" 00'
+
+# ---- M4 (owner's call, Dec 25): a boot PIN for the VM volumes, typed by the launcher itself in practice runs ----
+eval "$(sed -n '/^VM_PIN_VALUE=""$/,/^}$/p' scripts/donkeybox.sh)"   # vm_pin_wanted + vm_pin_ask
+trace_pause() { :; }; trace_resume() { :; }
+tm() { [[ ${STUB_TM:-no} == yes ]]; }; TEST_PASSWORD=Pr4ct1ce
+ask_secret() { printf -v "$1" '%s' "${STUB_PINS[0]}"; STUB_PINS=("${STUB_PINS[@]:1}"); }
+VM_PIN_VALUE=""; STUB_TM=yes; vm_pin_ask
+check "M4 a practice run's PIN is its test password (no question)" '[[ $VM_PIN_VALUE == Pr4ct1ce ]]'
+VM_PIN_VALUE=""; STUB_TM=no; STUB_PINS=(123 2468); vm_pin_ask
+check "M4 a PIN under 4 characters is asked again" '[[ $VM_PIN_VALUE == 2468 ]]'
+check "M4 the PIN is asked up front with the recovery passphrases" \
+  'fn vm_recovery_ask_all | grep -q "if vm_pin_wanted && ! done_phase launcher; then vm_pin_ask; fi"'
+check "M4 enrolment seals the key with the PIN (VM_PIN=yes), handed over in NEWPIN" \
+  'fn p_launcher | grep -q "pin=(--tpm2-with-pin=yes)" && fn p_launcher | grep -q "NEWPIN=\$VM_PIN_VALUE systemd-cryptenroll"'
+check "M4 VM_PIN=yes is the default in donkeybox.conf" 'grep -q "^VM_PIN=yes " donkeybox.conf'
+check "M4 only a practice run writes TEST_PIN into the launcher, before it is unmounted" \
+  'fn p_launcher | awk "/if tm && vm_pin_wanted; then/{a=NR} /TEST_PIN=/{b=NR} /umount -R/{c=NR} END{exit !(a && b > a && c > b)}"'
+unset -f tm ask_secret
+# The launcher's unlock, lifted out with its calls stubbed: STUB_OK_PIN opens the TPM key, PIN_ON says one is sealed.
+{ echo 'fail() { echo "FAIL: $*"; exit 1; }'
+  sed -n '/^# TPM unlock\./,/^fi$/p' scripts/launcher/donkeybox-launch |
+    sed "s|/usr/lib/systemd/systemd-cryptsetup attach|stub_attach|; s|/etc/donkeybox/launcher.conf|$T/launcher.conf|g"; } >"$T/unlock.sh"
+stub_attach() { [[ ${PIN:-} == "${STUB_OK_PIN:-}" ]] && : >"$T/mapped"; [[ -e $T/mapped ]]; }
+cryptsetup() {
+  case $1 in
+    luksDump) [[ $PIN_ON == yes ]] && echo '{"tokens":{"0":{"type":"systemd-tpm2", "tpm2-pin": true}}}' || echo '{"tokens":{}}' ;;
+    open) echo "RECOVERY ASKED"; : >"$T/mapped" ;;
+  esac
+}
+unlock() { rm -f "$T/mapped"; ( v=win vm=windows dev=/dev/null; eval "$(sed "s|/dev/mapper/donkeybox-\$v|$T/mapped|g" "$T/unlock.sh")" ) 2>&1; }
+: >"$T/launcher.conf"
+out=$(PIN_ON=no STUB_OK_PIN="" unlock </dev/null)
+check "M4 launcher: no PIN sealed, the TPM opens it without a question" '[[ $out != *"Boot PIN"* && $out != *RECOVERY* ]]'
+out=$(PIN_ON=yes STUB_OK_PIN=2468 unlock <<<"2468")
+check "M4 launcher: the right PIN opens it" '[[ $out != *RECOVERY* && $out != *Wrong* ]]'
+out=$(PIN_ON=yes STUB_OK_PIN=2468 unlock <<<$'1111\n2468')
+check "M4 launcher: a wrong PIN, then the right one" '[[ $out == *"Wrong PIN (1 of 3)"* && $out != *RECOVERY* ]]'
+out=$(PIN_ON=yes STUB_OK_PIN=2468 unlock <<<$'1\n2\n3')
+check "M4 launcher: three wrong PINs, then the recovery passphrase" '[[ $out == *"Wrong PIN (3 of 3)"* && $out == *RECOVERY* ]]'
+echo "TEST_PIN=Pr4ct1ce" >"$T/launcher.conf"
+out=$(PIN_ON=yes STUB_OK_PIN=Pr4ct1ce unlock </dev/null)
+check "M4 launcher: a practice VM types its PIN itself (hands-off)" '[[ $out == *"typing the boot PIN"* && $out != *Wrong* && $out != *RECOVERY* ]]'
+out=$(PIN_ON=no STUB_OK_PIN=never unlock </dev/null)
+check "M4 launcher: no TPM key at all, straight to the recovery passphrase" '[[ $out != *"PIN"* && $out == *RECOVERY* ]]'
+unset -f cryptsetup
+
 echo; if ((fails)); then echo "$fails FAILED"; exit 1; else echo "All review round-three checks passed"; fi

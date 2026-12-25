@@ -11,6 +11,16 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   it and puts the font and size back. A plain terminal shows it only when it's already big enough. `SPLASH=no` skips
   it; test mode doesn't pause. The art comes from `tools/make-splash.py` (rerun it after changes; a test checks).
   Tested in the real window under a virtual screen (docs/media/splash-*.png), not yet in a practice run.
+- Dec 25, the owner's decisions and the last "latest" downloads (tested in `tests/test-payload-check.sh` and
+  `tests/test-review-fixes-3.sh`):
+  - **A boot PIN for Windows and macOS** (M4): the VM volumes' TPM key is sealed with a PIN you pick at setup (asked
+    up front with the recovery passphrases) and type in the launcher at every Windows or macOS boot; three wrong
+    tries fall back to the recovery passphrase. Practice runs use their test password and the launcher types it
+    itself. `VM_PIN=no` keeps the old no-PIN unlock.
+  - **A checksum mismatch stops the run** (S3): no more "Continue anyway" for the payload or the macOS installer
+    partition, and practice runs check the payload too (they used to skip it).
+  - **Every download is pinned now:** the WebView2 SDK (1.0.4402.50), FastFlowLM (1.0.17, now under ROCm on
+    GitHub) and the Mac VM's MAME (0.286) and SDL3 (3.4.22), each with its SHA256.
 - Review fixes, round three (Dec 25, what was still open and needed no decision; tested in the new
   `tests/test-review-fixes-3.sh` and `tests/test_payload.py`):
   - **Pinned downloads with a checked SHA256** (rest of M6): virtio-win is release 0.1.302 (no longer the moving
