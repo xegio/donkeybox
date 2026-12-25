@@ -11,6 +11,19 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   it and puts the font and size back. A plain terminal shows it only when it's already big enough. `SPLASH=no` skips
   it; test mode doesn't pause. The art comes from `tools/make-splash.py` (rerun it after changes; a test checks).
   Tested in the real window under a virtual screen (docs/media/splash-*.png), not yet in a practice run.
+- Review fixes, round three (Dec 25, what was still open and needed no decision; tested in the new
+  `tests/test-review-fixes-3.sh` and `tests/test_payload.py`):
+  - **Pinned downloads with a checked SHA256** (rest of M6): virtio-win is release 0.1.302 (no longer the moving
+    "stable" link) in the stick builder and the online path; the Windows installer's embedded Python is checked
+    against python.org's hash; Windows MAME is release 0.289 with its hash, in the installer and in the Windows VM
+    (no more "latest" lookups). A file that doesn't match is deleted and the run stops. A newer release means
+    changing the URL and the hash together (the test checks the copies agree).
+  - **A half-made VM volume is made again** (D4): a stop between `luksFormat` and adding the key file, or before the
+    volume's LVM and state part were there, no longer needs a hand fix. A volume that is finished, or whose key file
+    fails while it has more than its recovery key, is never remade: the run stops and says why.
+  - **The built Windows ISO goes as soon as Windows is in** (rest of L1): it holds the answer file with the Windows
+    password, on the unencrypted staging part, so it is deleted and the freed blocks trimmed right after a good
+    install instead of at cleanup.
 - Re-review fixes (Dec 24, three findings from the second review of main 0059d0c; tested in
   `tests/test-payload-check.sh`, `tests/test_payload_verify.py`, `tests/test-review-fixes-2.sh` and the new
   `tests/test-debug-trace.sh`):

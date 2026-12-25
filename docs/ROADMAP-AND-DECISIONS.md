@@ -161,22 +161,22 @@ Fixed on Dec 23 (round two): M2 disk pin and stick refusal, M3 stick maker defau
 OSX-KVM pinned to a commit, M7 staged payload first after the reboot, M8 recovery passphrases asked up front, M9 a
 failed Claude or AI step is a warning, M10 the Windows retry lock, M11 sticks read back after building, M12 apt
 signature Continue/Stop, M13 the macOS recovery image checked before the wipe; lows L1-L5.
+Fixed on Dec 25 (round three): the rest of M6 (virtio-win, the embedded Python and Windows MAME pinned with a SHA256),
+D4 (a half-made VM volume is made again) and the built Windows ISO deleted right after the install (L1).
 
 Still open, in rough order of value:
 - **M4, theft (documented, not fixed):** with Secure Boot off, the TPM unlock (PCR 7, no PIN) opens the Windows and
   macOS volumes for anyone who boots another Linux on the laptop. Only the Ubuntu partition (passphrase) is really
   protected until Secure Boot is done (the README says so now). A TPM PIN would fix it but ends the no-login launcher:
   the owner's call.
-- **M6, the rest:** virtio-win, the embedded Python and MAME downloads still have no pinned SHA256 (their URLs point at
-  "latest", so a pinned hash breaks with every release; pinning means pinning versions too).
 - **S3, checksums in test runs:** practice runs still skip the payload checksums. The review suggests checking and
   warning there too (it would catch a copy regression); that undoes an earlier decision, so it waits for the owner.
-- **L1, the rest:** the Windows answer file (with its password) sits in the built ISO on staging until cleanup, and the
-  exchange partition is unencrypted exFAT by design.
+- **L1, the rest:** the exchange partition is unencrypted exFAT by design (the VMs and Ubuntu share it).
 - **L8-L10:** a few steps go online by design even after an offline install (the Windows VM's first-logon Claude
-  install, a late Claude step in an already-finished install, Open WebUI and the full model list).
-- **Crash windows (D4):** a stop between `luksFormat` and adding the key file in `make_volume` still needs a hand fix
-  (narrow window). A stop right after partitioning now says to start over with `--fresh`.
+  install, Open WebUI and the full model list). L9: in an install that already finished, a Claude or Extras step
+  that runs late (a retried soft step, or one turned on afterwards) downloads from the network, not from the stick.
+- **Downloads still on "latest"** (low): the WebView2 package for the Windows installer's window (NuGet, signed by
+  Microsoft), FastFlowLM's .deb and the macOS VM's SDL for MAME. They were not part of M6's list.
 - M8's other questions: cleanup yes/no and the battery window still come at the end (they are the end).
 
 ## Open questions

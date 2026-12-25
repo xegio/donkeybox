@@ -15,16 +15,15 @@ try {
   if (-not (Test-Path $rom)) { throw "No dkong.zip on the DonkeyBox Extras disc ($rom)" }
   if (-not (Test-Path (Join-Path $mame 'mame.exe'))) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/mamedev/mame/releases/latest' -Headers @{ 'User-Agent' = 'DonkeyBox' }
-    $asset = $rel.assets | Where-Object { $_.name -match '^mame\d+b_x64\.exe$' } | Select-Object -First 1
-    if (-not $asset) { throw "No 64-bit Windows MAME in release $($rel.tag_name)" }
-    $sfx = Join-Path $env:TEMP $asset.name
-    Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB)) MB)"
-    Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -OutFile $sfx
+    # Pinned release and SHA256 (review M6), the same as windows/donkeybox.ps1.
+    $url = 'https://github.com/mamedev/mame/releases/download/mame0289/mame0289b_x64.exe'
+    $sha = 'a1aa7912168c9d1b05e611906bc21b8b9be3935822aead36d12a1da363150b7d'
+    $sfx = Join-Path $env:TEMP (Split-Path -Leaf $url)
+    Write-Host "Downloading $(Split-Path -Leaf $url) (84 MB)"
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $sfx
     # A dropped connection can end the download early without an error. A cut-off self-extractor then shows a
-    # "Can not open the file" box and waits for a click forever (seen in the practice VM), so check the size first.
-    $got = (Get-Item $sfx).Length
-    if ($got -ne $asset.size) { Remove-Item $sfx -Force; throw "MAME download stopped early ($got of $($asset.size) bytes)" }
+    # "Can not open the file" box and waits for a click forever (seen in the practice VM), so check the file first.
+    if ((Get-FileHash -Algorithm SHA256 $sfx).Hash -ne $sha) { Remove-Item $sfx -Force; throw "MAME download is cut off or not the pinned file (SHA256 mismatch)" }
     New-Item -ItemType Directory -Force -Path $mame | Out-Null
     $p = Start-Process -FilePath $sfx -ArgumentList "-o`"$mame`"", '-y' -Wait -PassThru   # 7-Zip self-extractor
     if ($p.ExitCode -ne 0 -or -not (Test-Path (Join-Path $mame 'mame.exe'))) { throw "MAME didn't unpack (exit $($p.ExitCode))" }

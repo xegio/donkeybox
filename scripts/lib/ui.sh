@@ -304,6 +304,8 @@ download() { # download URL FILE LABEL
   if declare -F cache_put >/dev/null; then cache_put "$out"; fi
 }
 
+sha256_is() { [[ $(sha256sum "$1" | cut -d' ' -f1) == "$2" ]]; }   # sha256_is FILE HEX
+
 # Bytes written to a block device since boot (for metering dd/mkfs/VM installs).
 dev_written() { local d; d=$(basename "$(readlink -f "$1")"); awk '{print $7*512}' "/sys/class/block/$d/stat"; }
 
