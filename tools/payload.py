@@ -35,7 +35,12 @@ UA = "DonkeyBox-payload/1"
 UBUNTU = "https://releases.ubuntu.com/24.04"
 ARCHIVE = "http://archive.ubuntu.com/ubuntu"
 SECURITY = "http://security.ubuntu.com/ubuntu"
-VIRTIO_URL = "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+# virtio-win pinned to one release (review M6: "stable-virtio" moves, so a hash could not be checked). Newer release:
+# change all three here and in scripts/donkeybox.sh (the test checks that they agree).
+VIRTIO_URL = ("https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/"
+              "virtio-win-0.1.302-1/virtio-win-0.1.302.iso")
+VIRTIO_SHA256 = "303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d"
+VIRTIO_SIZE = 877373440
 # OSX-KVM pinned to one commit (review M6: its fetch script runs as Administrator, so not a moving branch). This is the
 # "Support for macOS Tahoe" commit (2026-01-26) that every practice run used. Same pin in scripts/donkeybox.sh.
 OSXKVM_COMMIT = "4c378a4b5e0b219783683012bec680325eb40719"
@@ -359,17 +364,14 @@ def item_windows(pl, a):
 
 def item_virtio(pl, a):
     rel = "virtio/virtio-win.iso"
-    hits = find_local(a.dirs, r"virtio-win.*\.iso", 100 << 20)
-    if hits and not pl.have(rel):
-        place(pl, hits[0], rel); return
-    if a.no_fetch:
-        if not pl.have(rel):
-            pl.missing.append(("virtio-win.iso", VIRTIO_URL, "~0.7 GB"))
-        return
-    size = int(http(VIRTIO_URL).headers.get("Content-Length") or 0)
-    if pl.have(rel) and os.path.getsize(pl.p(rel)) == size:
+    if pl.have(rel) and pl.ensure_hash(rel) == VIRTIO_SHA256:
         say(f"OK {rel} up to date"); return
-    pl.record(rel, fetch(VIRTIO_URL, pl.p(rel), size=size or None), VIRTIO_URL)
+    for hit in find_local(a.dirs, r"virtio-win.*\.iso", 100 << 20):   # another release doesn't match the pin: skipped
+        if place(pl, hit, rel, VIRTIO_SHA256):
+            return
+    if a.no_fetch:
+        pl.missing.append(("virtio-win.iso", VIRTIO_URL, "~0.9 GB")); return
+    pl.record(rel, fetch(VIRTIO_URL, pl.p(rel), size=VIRTIO_SIZE, sha256=VIRTIO_SHA256), VIRTIO_URL)
 
 
 def item_macos(pl, a):

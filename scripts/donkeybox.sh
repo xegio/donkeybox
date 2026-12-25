@@ -159,7 +159,8 @@ STATE=$STATE_DIR/state
 LIVE_USER=${SUDO_USER:-ubuntu}
 ROMS=$REPO/roms                          # on the stick: donkeybox/roms/dkong.zip (never committed)
 PRIVATE=$REPO/private                    # on the stick: MSDM copy (never committed)
-VIRTIO_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso
+VIRTIO_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso
+VIRTIO_SHA256=303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d   # pinned release (review M6); same as tools/payload.py
 WIN_URL=https://www.microsoft.com/software-download/windows11
 OSXKVM_URL=https://github.com/kholia/OSX-KVM
 OSXKVM_COMMIT=4c378a4b5e0b219783683012bec680325eb40719   # pinned, not master (review M6); same as tools/payload.py
@@ -618,6 +619,9 @@ p_downloads() {
     return 0
   fi
   download "$VIRTIO_URL" "$STAGING/downloads/virtio-win.iso" "virtio-win.iso"
+  sha256_is "$STAGING/downloads/virtio-win.iso" "$VIRTIO_SHA256" ||
+    { rm -f "$STAGING/downloads/virtio-win.iso"; die "virtio-win.iso: SHA256 MISMATCH with the pinned release (deleted). Run DonkeyBox again to download it again."; }
+  ok "virtio-win.iso: SHA256 MATCH (pinned release)"
   # Windows ISO: Microsoft's links expire, so you click through it in Firefox.
   # Downloads goes straight to the SSD (bind mount), never to RAM or the stick.
   local dl; dl=$(eval echo "~$LIVE_USER")/Downloads
@@ -965,19 +969,38 @@ vm_recovery_ask_all() { # before the first long step: every VM volume this run s
     vm_recovery_ask "$vm"
   done
 }
+# vol_half win|mac PART: did an earlier run stop while making this volume (review D4)? Then nothing is in it yet and it
+# is made again. The two stops: after luksFormat, before the key file was added (only the recovery slot exists), and
+# after that, before its ext4 state part was made. Anything else that looks wrong stops the run rather than wipe it.
+vol_half() {
+  local vm=$1 part=$2 map; map=/dev/mapper/donkeybox-$vm
+  if ! cryptsetup open --test-passphrase --key-file "$KEYS/$vm.key" "$part" 2>/dev/null; then
+    (( $(cryptsetup luksDump "$part" | grep -c -E '^ +[0-9]+: luks2') == 1 )) && return 0
+    die "The $vm volume doesn't open with $KEYS/$vm.key, and it has more than its recovery key. Nothing was changed. Open it with its recovery passphrase, or start over with --fresh."
+  fi
+  [[ -e $map ]] || cryptsetup open --key-file "$KEYS/$vm.key" "$part" "donkeybox-$vm"
+  if pvs "$map" >/dev/null 2>&1; then
+    vgchange -q -ay "vg_$vm" >/dev/null || die "The $vm volume's LVM group (vg_$vm) won't start. Nothing was changed. See $LOG_FILE"
+    [[ $(blkid -s TYPE -o value "/dev/vg_$vm/state" 2>/dev/null) == ext4 ]] && return 1
+    vgchange -q -an "vg_$vm" >/dev/null
+  fi
+  cryptsetup close "donkeybox-$vm" || die "The half-made $vm volume is still in use and can't be made again. See $LOG_FILE"
+}
 make_volume() { # make_volume win|mac STATE_GIB
   local vm=$1 sgib=$2 part; part=$(bylabel "donkeybox-$vm")
   if [[ -f $KEYS/$vm.key ]] && cryptsetup isLuks "$part" 2>/dev/null; then
-    # A resumed run: the volume exists already. Reuse it, and grow the state part if it is too small
-    # (this runs before the VM install, so the disk part holds nothing yet and can be remade).
-    [[ -e /dev/mapper/donkeybox-$vm ]] || cryptsetup open --key-file "$KEYS/$vm.key" "$part" "donkeybox-$vm"
-    vgchange -q -ay "vg_$vm" >/dev/null
-    mkdir -p "$VM_DIR/$vm"; mountpoint -q "$VM_DIR/$vm" || mount "$VM_DIR/$vm"
-    local have; have=$(lvs --noheadings --units b --nosuffix -o lv_size "vg_$vm/state" | tr -d ' ')
-    if (( have < sgib * 1024**3 )); then
-      lvremove -q -y "vg_$vm/disk"; lvextend -q -r -L "${sgib}G" "vg_$vm/state"; lvcreate -q -y -l 100%FREE -n disk "vg_$vm"
+    if vol_half "$vm" "$part"; then
+      warn "The $vm volume was only half made when the last run stopped: making it again (nothing was in it yet)"
+    else
+      # A resumed run: the volume exists already (vol_half opened it). Reuse it, and grow the state part if it is too
+      # small (this runs before the VM install, so the disk part holds nothing yet and can be remade).
+      mkdir -p "$VM_DIR/$vm"; mountpoint -q "$VM_DIR/$vm" || mount "$VM_DIR/$vm"
+      local have; have=$(lvs --noheadings --units b --nosuffix -o lv_size "vg_$vm/state" | tr -d ' ')
+      if (( have < sgib * 1024**3 )); then
+        lvremove -q -y "vg_$vm/disk"; lvextend -q -r -L "${sgib}G" "vg_$vm/state"; lvcreate -q -y -l 100%FREE -n disk "vg_$vm"
+      fi
+      ok "$vm volume reused (state at least $(human $((sgib * 1024**3))), disk = the rest)"; return 0
     fi
-    ok "$vm volume reused (state at least $(human $((sgib * 1024**3))), disk = the rest)"; return 0
   fi
   mkdir -p "$KEYS"; chmod 700 "$KEYS"
   [[ -f $KEYS/$vm.key ]] || { dd if=/dev/urandom of="$KEYS/$vm.key" bs=512 count=8 status=none; chmod 400 "$KEYS/$vm.key"; }
@@ -986,8 +1009,8 @@ make_volume() { # make_volume win|mac STATE_GIB
   printf '%s' "$rp" | cryptsetup luksFormat --type luks2 --batch-mode --key-file=- "$part"
   printf '%s' "$rp" | cryptsetup luksAddKey --key-file=- "$part" "$KEYS/$vm.key"; unset rp; trace_resume
   cryptsetup open --key-file "$KEYS/$vm.key" "$part" "donkeybox-$vm"
-  grep -q "donkeybox-$vm" /etc/crypttab 2>/dev/null ||
-    echo "donkeybox-$vm UUID=$(blkid -s UUID -o value "$part") $KEYS/$vm.key luks,discard" >>/etc/crypttab
+  sed -i "/^donkeybox-$vm /d" /etc/crypttab 2>/dev/null   # a volume made again has a new UUID
+  echo "donkeybox-$vm UUID=$(blkid -s UUID -o value "$part") $KEYS/$vm.key luks,discard" >>/etc/crypttab
   pvcreate -q "/dev/mapper/donkeybox-$vm"; vgcreate -q "vg_$vm" "/dev/mapper/donkeybox-$vm"
   lvcreate -q -L "${sgib}G" -n state "vg_$vm"; lvcreate -q -l 100%FREE -n disk "vg_$vm"
   mkfs.ext4 -q -L "donkeybox-$vm-state" "/dev/vg_$vm/state"
@@ -1110,6 +1133,9 @@ p_win_install() {
   local w=$(( $(dev_written /dev/vg_win/disk) - w0 ))
   (( w > 10 * 1024**3 )) || die "Windows VM stopped after writing only $(human "$w") (an install writes over 10 GiB). Run DonkeyBox again: it starts Windows over."
   rm -f "$mk"
+  # The built ISO holds the answer file with the Windows password, on the unencrypted staging part (review L1): gone as
+  # soon as Windows is in, not at cleanup. fstrim discards the freed blocks on the SSD, the answer file's included.
+  rm -f "$STAGING/downloads/Win11_donkeybox_autounattend.iso"; fstrim "$STAGING" >>"$LOG_FILE" 2>&1 || true
   if tm; then e2e_result windows PASS "installed, first logon ran, powered off ($(human "$w") written)"; fi
 }
 
