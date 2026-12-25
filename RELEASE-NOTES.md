@@ -6,6 +6,10 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
 - Dec 25, the owner's decisions and the last "latest" downloads (tested in `tests/test-payload-check.sh` and
   `tests/test-review-fixes-3.sh`):
+  - **A boot PIN for Windows and macOS** (M4): the VM volumes' TPM key is sealed with a PIN you pick at setup (asked
+    up front with the recovery passphrases) and type in the launcher at every Windows or macOS boot; three wrong
+    tries fall back to the recovery passphrase. Practice runs use their test password and the launcher types it
+    itself. `VM_PIN=no` keeps the old no-PIN unlock.
   - **A checksum mismatch stops the run** (S3): no more "Continue anyway" for the payload or the macOS installer
     partition, and practice runs check the payload too (they used to skip it).
   - **Every download is pinned now:** the WebView2 SDK (1.0.4402.50), FastFlowLM (1.0.17, now under ROCm on

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DonkeyBox launcher: the only job of this stripped-down Ubuntu. Unlock the picked VM's volume (TPM first,
+# DonkeyBox launcher: the only job of this stripped-down Ubuntu. Unlock the picked VM's volume (TPM + boot PIN first,
 # else its recovery passphrase), run that VM full screen, power off when it shuts down. No desktop, no login.
 set -uo pipefail
 off() { systemctl --no-block poweroff; sleep 30; poweroff -f; }   # -f: never hang on the way out
@@ -26,8 +26,23 @@ clear; echo "DonkeyBox: starting ${vm^}..."
 dev=""
 for _ in $(seq 20); do dev=$(vol); [[ -n $dev && -e $dev ]] && break; sleep 0.5; done
 [[ -n $dev && -e $dev ]] || fail "no donkeybox-$v partition on this disk."
-if [[ ! -e /dev/mapper/donkeybox-$v ]]; then
-  /usr/lib/systemd/systemd-cryptsetup attach "donkeybox-$v" "$dev" - tpm2-device=auto,headless=true 2>/dev/null ||
+# TPM unlock. With a boot PIN (VM_PIN=yes, review M4) the TPM also wants that PIN: asked here, 3 tries, handed over
+# in $PIN (headless: systemd-cryptsetup asks nothing itself). A practice VM's launcher.conf has TEST_PIN, typed for you.
+tpm_attach() { PIN=${1:-} /usr/lib/systemd/systemd-cryptsetup attach "donkeybox-$v" "$dev" - tpm2-device=auto,headless=true 2>/dev/null; }
+needs_pin() { local j; j=$(cryptsetup luksDump --dump-json-metadata "$dev" 2>/dev/null); [[ ${j//[[:space:]]/} == *'"tpm2-pin":true'* ]]; }
+if [[ ! -e /dev/mapper/donkeybox-$v ]] && ! tpm_attach; then   # no PIN needed: in already
+  TEST_PIN=""; [[ -f /etc/donkeybox/launcher.conf ]] && TEST_PIN=$(sed -n 's/^TEST_PIN=//p' /etc/donkeybox/launcher.conf)
+  if ! needs_pin; then :   # no TPM key with a PIN on this volume: straight to the recovery passphrase
+  elif [[ -n $TEST_PIN ]]; then echo "Practice run: typing the boot PIN"; tpm_attach "$TEST_PIN"
+  else
+    for try in 1 2 3; do
+      read -r -s -p "Boot PIN for ${vm^}: " pin; echo
+      tpm_attach "$pin" && break
+      echo "Wrong PIN ($try of 3)."
+    done
+    unset pin
+  fi
+  [[ -e /dev/mapper/donkeybox-$v ]] ||
     { echo "No TPM unlock for this volume: type the ${vm^} volume's RECOVERY passphrase."
       cryptsetup open --tries 3 "$dev" "donkeybox-$v" || fail "couldn't unlock the ${vm^} volume."; }
 fi

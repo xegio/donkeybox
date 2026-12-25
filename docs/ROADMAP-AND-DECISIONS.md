@@ -163,12 +163,10 @@ failed Claude or AI step is a warning, M10 the Windows retry lock, M11 sticks re
 signature Continue/Stop, M13 the macOS recovery image checked before the wipe; lows L1-L5.
 Fixed on Dec 25 (round three): the rest of M6 (virtio-win, the embedded Python and Windows MAME pinned with a SHA256),
 D4 (a half-made VM volume is made again) and the built Windows ISO deleted right after the install (L1).
+Decided by the owner on Dec 25: M4, a boot PIN for the Windows and macOS volumes (TPM + PIN, `VM_PIN=yes`; practice
+runs type it themselves), and S3, payload checksums in practice runs too, with a mismatch stopping the run.
 
 Still open, in rough order of value:
-- **M4, theft (documented, not fixed):** with Secure Boot off, the TPM unlock (PCR 7, no PIN) opens the Windows and
-  macOS volumes for anyone who boots another Linux on the laptop. Only the Ubuntu partition (passphrase) is really
-  protected until Secure Boot is done (the README says so now). A TPM PIN would fix it but ends the no-login launcher:
-  the owner's call.
 - **L1, the rest:** the exchange partition is unencrypted exFAT by design (the VMs and Ubuntu share it).
 - **L8-L10:** a few steps go online by design even after an offline install (the Windows VM's first-logon Claude
   install, Open WebUI and the full model list). L9: in an install that already finished, a Claude or Extras step
