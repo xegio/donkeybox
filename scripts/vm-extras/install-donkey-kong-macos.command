@@ -10,29 +10,28 @@ here=$(cd "$(dirname "$0")" && pwd)
 sup="$HOME/Library/Application Support/DonkeyBox"
 roms="$sup/roms"
 fail() { echo "✗ $*"; read -r -p "Press Return to close."; exit 1; }
+sha_is() { [[ $(shasum -a 256 "$1" | cut -d' ' -f1) == "$2" ]]; }   # macOS has shasum, not sha256sum
 [[ -f $here/roms/dkong.zip ]] || fail "No dkong.zip on the disc."
 
 if [[ $(uname -m) == x86_64 ]]; then
   mame="$sup/MAME/mame"
   if [[ ! -x $mame ]]; then
-    page=$(curl -fsSL https://sdlmame.lngn.net/) || fail "Can't reach sdlmame.lngn.net (no internet?)."
-    rel=$(grep -oE 'stable/mame[0-9]+-x86\.zip' <<<"$page" | head -1)
-    [[ -n $rel ]] || fail "No Intel MAME build listed on sdlmame.lngn.net."
+    # Pinned builds with their SHA256 (review M6). The MAME zip's MD5 matches the one sdlmame.lngn.net lists.
     tmp=$(mktemp -d)
-    echo "Downloading ${rel#stable/} (about 125 MB)..."
-    curl -fL --progress-bar -o "$tmp/mame.zip" "https://sdlmame.lngn.net/$rel" || fail "MAME download failed."
+    echo "Downloading MAME 0.286 for Intel Macs (about 125 MB)..."
+    curl -fL --progress-bar -o "$tmp/mame.zip" https://sdlmame.lngn.net/stable/mame0286-x86.zip || fail "MAME download failed."
+    sha_is "$tmp/mame.zip" 2da21818c9102de6420de227367d523ee66708f7116169ac20b60961ddcade20 || fail "MAME download is cut off or not the pinned file (SHA256)."
     ditto -xk "$tmp/mame.zip" "$tmp/x" || fail "MAME didn't unpack."
     mkdir -p "$sup" && rm -rf "$sup/MAME" && mv "$tmp"/x/mame*/ "$sup/MAME" || fail "Couldn't put MAME in $sup."
     rm -rf "$tmp"
   fi
   # MAME looks for SDL3 at /Library/Frameworks/SDL3.xcframework/macos-arm64_x86_64/SDL3.framework.
   if [[ ! -d /Library/Frameworks/SDL3.xcframework ]]; then
-    dmg=$(curl -fsSL https://api.github.com/repos/libsdl-org/SDL/releases/latest |
-          grep -oE '"browser_download_url": *"[^"]*/SDL3-[0-9.]+\.dmg"' | head -1 | grep -oE 'https://[^"]+')
-    [[ -n $dmg ]] || fail "Couldn't find the SDL3 download on github.com/libsdl-org/SDL."
+    dmg=https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.dmg
     tmp=$(mktemp -d)
     echo "Downloading ${dmg##*/} (about 30 MB)..."
     curl -fL --progress-bar -o "$tmp/sdl.dmg" "$dmg" || fail "SDL3 download failed."
+    sha_is "$tmp/sdl.dmg" 9f5e89a9280b25ed82fc74f647d56fc75e5aac10da3e79851db43c9725365231 || fail "SDL3 download is cut off or not the pinned file (SHA256)."
     mnt=$(hdiutil attach -nobrowse -readonly "$tmp/sdl.dmg" | awk -F'\t' '/\/Volumes\//{print $NF; exit}')
     [[ -n $mnt && -d $mnt/SDL3.xcframework ]] || { [[ -n $mnt ]] && hdiutil detach -quiet "$mnt"; fail "No SDL3.xcframework in ${dmg##*/}."; }
     echo "Putting SDL3 in /Library/Frameworks (your Mac password, if asked):"

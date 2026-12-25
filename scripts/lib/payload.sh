@@ -30,22 +30,17 @@ pl_glob() { local f; for f in "$PAYLOAD"/$1; do [[ -f $f ]] && { echo "$f"; retu
 payload_check() {
   [[ $OFFLINE == yes ]] || return 0
   [[ -f $(pl SHA256SUMS) ]] || die "The payload has no SHA256SUMS. Rebuild it (donkeybox.ps1 -Refresh). Nothing was changed."
-  if tm; then   # test runs boot a fake stick: an image file on the host PC, nothing a real USB stick could mangle
-    info "Test run (fake stick image): payload checksums skipped"
-  else          # a real USB stick can mangle big files: check once, and ask before carrying on with a bad one
-    local total; total=$(awk '{print substr($0, 67)}' "$(pl SHA256SUMS)" | (cd "$PAYLOAD" && xargs -d '\n' stat -c %s 2>/dev/null || true) | awk '{s+=$1} END{print s+0}')
-    info "Checking every payload file against SHA256SUMS ($(human "$total")) before anything is wiped"
-    : >/tmp/donkeybox-payload-check.txt
-    run_metered_ok "Payload checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
-      bash -c "cd '$PAYLOAD' && sha256sum --quiet --strict -c SHA256SUMS >/tmp/donkeybox-payload-check.txt 2>&1" \
-      || payload_recheck \
-      || { sed 's/^/    /' /tmp/donkeybox-payload-check.txt | head -20
-           ask_yes "Payload checksum FAILED (list above). Nothing is wiped yet. Continue anyway?" n ||
-             die "Payload checksum FAILED (list above). Nothing was wiped. Rebuild or refresh the payload (donkeybox.ps1 -Refresh)."
-           warn "Checksum mismatch above kept: carrying on (your call)"
-           local bad=1; }
-    [[ -n ${bad:-} ]] || ok "Payload checksums: all $(wc -l <"$(pl SHA256SUMS)") files MATCH"
-  fi
+  # Practice runs too (S3): a fake stick image is copied around like any big file, and a copy is what went wrong in
+  # the VirtualBox sound-chip runs. A file that still fails after one fresh re-read stops the run, nothing wiped.
+  local total; total=$(awk '{print substr($0, 67)}' "$(pl SHA256SUMS)" | (cd "$PAYLOAD" && xargs -d '\n' stat -c %s 2>/dev/null || true) | awk '{s+=$1} END{print s+0}')
+  info "Checking every payload file against SHA256SUMS ($(human "$total")) before anything is wiped"
+  : >/tmp/donkeybox-payload-check.txt
+  run_metered_ok "Payload checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
+    bash -c "cd '$PAYLOAD' && sha256sum --quiet --strict -c SHA256SUMS >/tmp/donkeybox-payload-check.txt 2>&1" \
+    || payload_recheck \
+    || { sed 's/^/    /' /tmp/donkeybox-payload-check.txt | head -20
+         die "Payload checksum FAILED (list above). Nothing was wiped. Rebuild or refresh the payload (donkeybox.ps1 -Refresh)."; }
+  ok "Payload checksums: all $(wc -l <"$(pl SHA256SUMS)") files MATCH"
   payload_check_macinst
   # The offline apt repo must trace back to Ubuntu's and Anthropic's signatures.
   # Goes by the checker's exit code only (review N1): 0 good, 3 only a signature doesn't verify, anything else stops.
@@ -95,17 +90,13 @@ payload_check_macinst() {
   if [[ ! -f $m/SHA256SUMS ]] || ! compgen -G "$m/InstallAssistant*.pkg" >/dev/null; then
     umount "$m"; die "The stick's DBXMACINST partition has no macOS installer. Refresh the stick (donkeybox.ps1 -Refresh). Nothing was wiped."
   fi
-  if tm; then umount "$m"; info "Test run: macOS installer checksums skipped"; return 0; fi
   local total; total=$(du -sb "$m" | cut -f1)
   info "Checking the macOS installer partition against its SHA256SUMS ($(human "$total"))"
-  if ! run_metered_ok "macOS installer checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
-      bash -c "cd '$m' && sha256sum --quiet --strict -c SHA256SUMS >/tmp/donkeybox-macinst-check.txt 2>&1"; then
-    sed 's/^/    /' /tmp/donkeybox-macinst-check.txt | head -10
-    if ! ask_yes "macOS installer checksum FAILED (above). Nothing is wiped yet. Continue anyway?" n; then
-      umount "$m"; die "macOS installer checksum FAILED. Nothing was wiped. Refresh the stick (donkeybox.ps1 -Refresh)."
-    fi
-    warn "macOS installer checksum mismatch kept: carrying on (your call)"
-  else ok "macOS installer partition: all $(wc -l <"$m/SHA256SUMS") files MATCH"; fi
+  run_metered_ok "macOS installer checksums" "$total" "awk '/^rchar/{print \$2}' /proc/\$(pgrep -n -x sha256sum)/io" -- \
+    bash -c "cd '$m' && sha256sum --quiet --strict -c SHA256SUMS >/tmp/donkeybox-macinst-check.txt 2>&1" ||
+    { sed 's/^/    /' /tmp/donkeybox-macinst-check.txt | head -10
+      umount "$m"; die "macOS installer checksum FAILED (above). Nothing was wiped. Refresh the stick (donkeybox.ps1 -Refresh)."; }
+  ok "macOS installer partition: all $(wc -l <"$m/SHA256SUMS") files MATCH"
   umount "$m"
 }
 

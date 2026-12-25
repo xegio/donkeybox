@@ -82,10 +82,11 @@ Known issues: [docs/known-issues.md](docs/known-issues.md). Where it stands, dec
 You need: the new laptop, a USB stick of 64 GB or more, internet on the machine that builds the stick, and your
 `dkong.zip`. Before you boot the stick, go into the firmware setup (F1 at the Lenovo logo on a ThinkPad) and turn
 **Secure Boot off** and **virtualization on**: the boot picker's Windows and macOS entries aren't signed yet, and
-DonkeyBox stops before wiping anything if virtualization is off. **What that means for theft, until Secure Boot is
-done:** only the Ubuntu partition (your passphrase at every boot) is really protected. The Windows and macOS volumes
-unlock by TPM with no PIN, and with Secure Boot off the TPM would unlock them for anyone who boots another Linux from
-USB on this laptop (they hold the VMs and the Wi-Fi passwords copied into them).
+DonkeyBox stops before wiping anything if virtualization is off. **Theft:** the Ubuntu partition asks its passphrase at
+every boot, and the Windows and macOS volumes unlock by TPM **plus a boot PIN** you pick at setup and type each time
+you start Windows or macOS (`VM_PIN=yes`, the default). Without the PIN, Secure Boot being off would let anyone who
+boots another Linux from USB get the TPM to unlock them; the TPM's own lockout stops PIN guessing. `VM_PIN=no` drops
+the PIN (no-login launcher again), which is only safe once Secure Boot is done.
 
 Open PowerShell **as Administrator** on the new laptop and paste:
 

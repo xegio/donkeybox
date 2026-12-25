@@ -47,8 +47,8 @@ Status as of 2026-12-23 (main after PR 8 and the second round of code review fix
 - *macOS installs straight from the stick* (Dec 17): a third stick partition, DBXMACINST (exFAT, read-only to the Mac
   VM), holds the full installer, so the 17 GB copy inside Ubuntu is gone. The stick stays in until macOS is installed.
 - *Copies are not re-verified after copying* (Dec 16, owner's call). On a real machine the stick's contents are
-  checked once, before anything is wiped, and a checksum mismatch asks Continue or Stop (Stop is the default). Test
-  runs skip that check. The copy onto staging gets no checksum pass, but it is flushed and its total size compared
+  checked once, before anything is wiped, and a file that still fails after one fresh re-read stops the run (Dec 25,
+  owner's call: no Continue anyway, and practice runs are checked the same way, review S3). The copy onto staging gets no checksum pass, but it is flushed and its total size compared
   before it counts as done (Dec 22, from the code review: a hard reset could otherwise leave it short).
 - *Resumable*: a state file on the SSD; run DonkeyBox again and it continues. `--fresh` starts over. Every step is
   flushed to disk before it is marked done. Two narrow crash windows still need `--fresh` or a hand fix (a crash
@@ -163,20 +163,14 @@ failed Claude or AI step is a warning, M10 the Windows retry lock, M11 sticks re
 signature Continue/Stop, M13 the macOS recovery image checked before the wipe; lows L1-L5.
 Fixed on Dec 25 (round three): the rest of M6 (virtio-win, the embedded Python and Windows MAME pinned with a SHA256),
 D4 (a half-made VM volume is made again) and the built Windows ISO deleted right after the install (L1).
+Decided by the owner on Dec 25: M4, a boot PIN for the Windows and macOS volumes (TPM + PIN, `VM_PIN=yes`; practice
+runs type it themselves), and S3, payload checksums in practice runs too, with a mismatch stopping the run.
 
 Still open, in rough order of value:
-- **M4, theft (documented, not fixed):** with Secure Boot off, the TPM unlock (PCR 7, no PIN) opens the Windows and
-  macOS volumes for anyone who boots another Linux on the laptop. Only the Ubuntu partition (passphrase) is really
-  protected until Secure Boot is done (the README says so now). A TPM PIN would fix it but ends the no-login launcher:
-  the owner's call.
-- **S3, checksums in test runs:** practice runs still skip the payload checksums. The review suggests checking and
-  warning there too (it would catch a copy regression); that undoes an earlier decision, so it waits for the owner.
 - **L1, the rest:** the exchange partition is unencrypted exFAT by design (the VMs and Ubuntu share it).
 - **L8-L10:** a few steps go online by design even after an offline install (the Windows VM's first-logon Claude
   install, Open WebUI and the full model list). L9: in an install that already finished, a Claude or Extras step
   that runs late (a retried soft step, or one turned on afterwards) downloads from the network, not from the stick.
-- **Downloads still on "latest"** (low): the WebView2 package for the Windows installer's window (NuGet, signed by
-  Microsoft), FastFlowLM's .deb and the macOS VM's SDL for MAME. They were not part of M6's list.
 - M8's other questions: cleanup yes/no and the battery window still come at the end (they are the end).
 
 ## Open questions

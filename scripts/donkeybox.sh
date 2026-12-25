@@ -959,7 +959,24 @@ vm_recovery_ask() { # vm_recovery_ask win|mac: ask unless asked already
   [[ -n ${VM_RECOVERY[$1]:-} ]] && return 0
   local rp; ask_secret rp "RECOVERY passphrase for the $1 volume (write it down)"; trace_pause; VM_RECOVERY[$1]=$rp; trace_resume
 }
+# The boot PIN for the Windows and macOS volumes (review M4): one PIN for both, sealed in the TPM with the key in
+# p_launcher. Asked up front with the recovery passphrases. A practice run uses its TEST_PASSWORD, which the
+# launcher types for itself (TEST_PIN in its launcher.conf, practice VMs only; test passwords are letters and digits).
+VM_PIN_VALUE=""
+vm_pin_wanted() { [[ ${VM_PIN:-yes} == yes && -e /dev/tpmrm0 ]] && { [[ $ENABLE_WINDOWS == yes ]] || [[ $ENABLE_MACOS == yes ]]; }; }
+vm_pin_ask() {
+  [[ -n $VM_PIN_VALUE ]] && return 0
+  if tm; then trace_pause; VM_PIN_VALUE=$TEST_PASSWORD; trace_resume; return 0; fi
+  local p
+  while :; do
+    ask_secret p "Boot PIN for Windows and macOS (typed at every VM boot, 4 characters or more)"
+    (( ${#p} >= 4 )) && break
+    warn "At least 4 characters."
+  done
+  trace_pause; VM_PIN_VALUE=$p; unset p; trace_resume
+}
 vm_recovery_ask_all() { # before the first long step: every VM volume this run still has to create
+  if vm_pin_wanted && ! done_phase launcher; then vm_pin_ask; fi
   tm && return 0
   local vm
   for vm in win mac; do
@@ -1476,15 +1493,16 @@ p_ai() {
     info "Installing Lemonade from ppa:lemonade-team/stable (apt shows its own progress)"
     { add-apt-repository -y ppa:lemonade-team/stable && apt-get update && apt-get install -y lemonade-server; } 2>&1 | tee -a "$LOG_FILE" \
       || warn "Lemonade install failed (PPA may not cover 24.04 yet). Ollama still works."
-    # FastFlowLM = the NPU runtime; not in the PPA, so take the newest .deb from its GitHub releases.
-    local deb; deb=$(curl -fsSL https://api.github.com/repos/FastFlowLM/FastFlowLM/releases/latest |   # jq picks the one: no grep -m1 race under pipefail
-      jq -r '[.assets[].browser_download_url | select(endswith(".deb")) | select(test("24\\.04|noble"))][0] // empty' 2>/dev/null || true)
-    if [[ -n $deb ]]; then
-      download "$deb" /tmp/fastflowlm.deb "FastFlowLM (NPU runtime)"
+    # FastFlowLM = the NPU runtime; not in the PPA. One pinned release for Ubuntu 24.04 (now under ROCm on GitHub),
+    # checked by the SHA256 GitHub lists for it. A newer one: change both lines.
+    local deb=https://github.com/ROCm/FastFlowLM/releases/download/v1.0.17/fastflowlm_1.0.17_ubuntu24.04_amd64.deb
+    local deb_sha=a31c0063a43cdc62d3044a486b79558c79da27071bc5bc0ea802a22d9f74904b
+    if download "$deb" /tmp/fastflowlm.deb "FastFlowLM (NPU runtime)" && sha256_is /tmp/fastflowlm.deb "$deb_sha"; then
       apt-get install -y /tmp/fastflowlm.deb >>"$LOG_FILE" 2>&1 && ok "NPU runtime installed" || warn "FastFlowLM install failed: Lemonade runs on the GPU only."
     else
-      warn "No FastFlowLM build for Ubuntu 24.04 found: Lemonade runs on the GPU only for now."
+      warn "FastFlowLM download failed or doesn't match its pinned SHA256: Lemonade runs on the GPU only for now."
     fi
+    rm -f /tmp/fastflowlm.deb
     if ! grep -q '^lemonade' <<<"$(systemctl list-unit-files)"; then
       cat >/etc/systemd/system/lemonade.service <<'UNIT'
 [Unit]
@@ -1647,6 +1665,9 @@ FSTAB
   chroot "$r" systemctl enable donkeybox-launch.service >>"$LOG_FILE" 2>&1
   chroot "$r" systemctl set-default multi-user.target >>"$LOG_FILE" 2>&1
   if fake; then echo FAKE=1 >"$r/etc/donkeybox/launcher.conf"; cp -R "$VM_DIR/fake" "$r/var/lib/donkeybox/"; fi
+  if tm && vm_pin_wanted; then   # practice VM only: the launcher types the boot PIN itself, so runs stay hands-off
+    vm_pin_ask; trace_pause; echo "TEST_PIN=$VM_PIN_VALUE" >>"$r/etc/donkeybox/launcher.conf"; trace_resume
+  fi
   local used; used=$(du -sbx "$r" 2>/dev/null | cut -f1) || true
   # mmdebstrap's hooks can leave /proc (etc.) mounted inside: take everything down, lazily if something holds on.
   umount -R "$r" 2>/dev/null || umount -lR "$r"
@@ -1657,12 +1678,18 @@ FSTAB
   python3 -I "$REPO/scripts/wifi-sync.py" >>"$LOG_FILE" 2>&1 && ok "Saved Wi-Fi networks copied to the VM volumes (the launcher joins them)" ||
     warn "Couldn't copy the Wi-Fi networks for the launcher (see $LOG_FILE)."
   # TPM unlock for each VM volume, so the launcher never needs a key on disk (else it asks the recovery passphrase).
+  # With VM_PIN=yes the TPM also wants the boot PIN (review M4): without it, anyone who boots another Linux on the
+  # laptop gets the same PCR 7 and so the key. systemd-cryptenroll reads the new PIN from $NEWPIN.
   if [[ -e /dev/tpmrm0 ]]; then
+    local pin=() how="by TPM"
+    if vm_pin_wanted; then vm_pin_ask; pin=(--tpm2-with-pin=yes); how="by TPM + boot PIN"; fi
     for v in win mac; do
       [[ -e $(bylabel "donkeybox-$v") && -f $KEYS/$v.key ]] || continue
-      systemd-cryptenroll --wipe-slot=tpm2 --unlock-key-file="$KEYS/$v.key" --tpm2-device=auto --tpm2-pcrs=7 \
-        "$(bylabel "donkeybox-$v")" >>"$LOG_FILE" 2>&1 && ok "$v volume unlocks by TPM in the launcher" ||
+      trace_pause
+      NEWPIN=$VM_PIN_VALUE systemd-cryptenroll --wipe-slot=tpm2 --unlock-key-file="$KEYS/$v.key" --tpm2-device=auto \
+        --tpm2-pcrs=7 "${pin[@]}" "$(bylabel "donkeybox-$v")" >>"$LOG_FILE" 2>&1 && ok "$v volume unlocks $how in the launcher" ||
         warn "TPM enrolment for the $v volume failed: the launcher will ask for its recovery passphrase."
+      trace_resume
     done
   else
     warn "No TPM: the launcher asks for the VM volume's recovery passphrase each time."
