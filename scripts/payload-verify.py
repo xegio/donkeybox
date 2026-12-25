@@ -8,19 +8,29 @@
 2. every cached upstream Packages file matches the SHA256 its InRelease lists.
 3. every stanza of the flat apt/Packages is byte-for-byte a stanza of a signed upstream index (Filename aside),
    so each .deb's SHA256 (checked by apt itself at install, and by SHA256SUMS before that) traces to a signature.
-Prints OK/FAIL lines; exit 0 only if everything checks out.
+Prints OK/FAIL lines. Exit 0: everything checks out. Exit 3: the only problem is an index signature that doesn't
+verify (a rotated or expired key, a wrong clock): that source's packages still match its own (unverified) index, so
+nothing was changed since the stick was built, and DonkeyBox may ask before going on. Exit 1: anything else (a hash
+that doesn't match, a package in no index, an untrusted key). DonkeyBox goes by the exit code, never by the text.
 """
 import bz2, glob, gzip, hashlib, json, lzma, os, re, subprocess, sys, tempfile
 
 root, fpr = sys.argv[1], sys.argv[2].upper()
 apt = os.path.join(root, "apt")
 UBUNTU_KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
-bad = 0
+bad = 0        # failures nothing may wave through
+sig_bad = 0    # index signatures that don't verify (exit 3 if these are the only failures)
 
 
 def fail(m):
     global bad
     bad += 1
+    print("FAIL", m, flush=True)
+
+
+def sig_fail(m):
+    global sig_bad
+    sig_bad += 1
     print("FAIL", m, flush=True)
 
 
@@ -39,7 +49,8 @@ for asc in sorted(glob.glob(os.path.join(apt, "keys", "*.asc"))):
     print("OK key", os.path.basename(asc), "fingerprint matches", flush=True)
 
 sources = json.load(open(os.path.join(apt, "sources.json")))
-signed = set()
+signed = set()     # stanzas of indexes whose signature verifies
+unverified = {}    # stanza hash -> source id, for indexes whose signature doesn't (counted once, as that source)
 for s in sources:
     up = os.path.join(apt, "upstream", s["id"])
     inrel = os.path.join(up, "InRelease")
@@ -62,12 +73,18 @@ for s in sources:
             good = f
             break
         why = why or (r.stderr.strip().splitlines() or [""])[-1]   # gpgv's reason, e.g. an expired key
-    if not good:
-        fail(f"{s['id']}: no index signature verifies ({', '.join(os.path.basename(f) for f, _ in tries) or 'none cached'})"
-             + (f": {why}" if why else ""))
+    if not tries:
+        fail(f"{s['id']}: no index signature verifies (none cached)")
         continue
-    if good == rel and os.path.exists(inrel):
-        print(f"OK {s['id']}: InRelease signature is bad, the detached Release.gpg verifies: using Release", flush=True)
+    if not good:
+        sig_fail(f"{s['id']}: no index signature verifies ({', '.join(os.path.basename(f) for f, _ in tries)})"
+                 + (f": {why}" if why else ""))
+        # Its packages are still checked against that index's own hashes: only the signature may be waved through.
+        good, target = tries[0][0], None
+    else:
+        target = signed
+        if good == rel and os.path.exists(inrel):
+            print(f"OK {s['id']}: InRelease signature is bad, the detached Release.gpg verifies: using Release", flush=True)
     inrel = good
     text = open(inrel, encoding="utf-8", errors="replace").read()
     sums, insha = {}, False
@@ -94,16 +111,35 @@ for s in sources:
         for block in re.split(r"\n\s*\n", dec(data).decode("utf-8", "replace")):
             b = re.sub(r"(?m)^Filename: .*\n?", "", block.strip("\n"))
             if b:
-                signed.add(hashlib.sha256(b.encode()).hexdigest())
-    print("OK signed index", s["id"], flush=True)
+                h = hashlib.sha256(b.encode()).hexdigest()
+                if target is None:
+                    unverified.setdefault(h, s["id"])
+                else:
+                    target.add(h)
+    if target is not None:
+        print("OK signed index", s["id"], flush=True)
 
 n = 0
+waved = {}   # source id -> packages that trace only to its unverified index
 for block in re.split(r"\n\s*\n", open(os.path.join(apt, "Packages"), encoding="utf-8").read()):
     b = re.sub(r"(?m)^Filename: .*\n?", "", block.strip("\n"))
     if not b:
         continue
     n += 1
-    if hashlib.sha256(b.encode()).hexdigest() not in signed:
-        fail("package not from a signed index: " + re.search(r"(?m)^Package: (.*)$", b).group(1))
-print(("OK" if not bad else "FAIL"), f"apt repo: {n} packages traced to signed indexes", flush=True)
-sys.exit(1 if bad else 0)
+    h = hashlib.sha256(b.encode()).hexdigest()
+    if h in signed:
+        continue
+    if h in unverified:
+        waved[unverified[h]] = waved.get(unverified[h], 0) + 1
+        continue
+    fail("package not from a signed index: " + re.search(r"(?m)^Package: (.*)$", b).group(1))
+for sid, k in sorted(waved.items()):
+    print(f"NOTE {sid}: {k} package(s) match its index, whose signature doesn't verify", flush=True)
+if bad:
+    print("FAIL", f"apt repo: {n} packages, not all traced to signed indexes", flush=True)
+    sys.exit(1)
+if sig_bad:
+    print("SIGNATURE", f"apt repo: {n} packages match their indexes, but {sig_bad} index signature(s) don't verify", flush=True)
+    sys.exit(3)
+print("OK", f"apt repo: {n} packages traced to signed indexes", flush=True)
+sys.exit(0)

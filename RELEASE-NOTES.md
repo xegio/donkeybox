@@ -11,6 +11,19 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   it and puts the font and size back. A plain terminal shows it only when it's already big enough. `SPLASH=no` skips
   it; test mode doesn't pause. The art comes from `tools/make-splash.py` (rerun it after changes; a test checks).
   Tested in the real window under a virtual screen (docs/media/splash-*.png), not yet in a practice run.
+- Re-review fixes (Dec 24, three findings from the second review of main 0059d0c; tested in
+  `tests/test-payload-check.sh`, `tests/test_payload_verify.py`, `tests/test-review-fixes-2.sh` and the new
+  `tests/test-debug-trace.sh`):
+  - **The apt signature question goes by the checker's exit code** (N1): `payload-verify.py` exits 3 when the only
+    problem is an index signature that doesn't verify (that source's packages are still checked against its own index
+    and are not listed one by one), 1 for anything else. `payload.sh` no longer greps the text, which used to skip the
+    question for a key that no longer verifies and, with over 64 KB of output, could ask it for a wrong hash.
+  - **A failed Claude or AI step is remembered** (N3): it is kept in the state file, named on the run's last line
+    ("DonkeyBox finished. Except: ..."), sent to the practice-run host as a SOFTFAIL line, and retried by the next
+    `sudo donkeybox`, also after cleanup, as a soft step (Claude was a hard step there and could block the rest).
+  - **`--debug` keeps secrets out of its trace** (N4): no typed password or passphrase reaches
+    `/var/log/donkeybox.trace` (tracing pauses in `ask_secret` and on each line that holds one), the trace is
+    root's only (mode 600), and cleanup shreds it (a new one holds only the steps after cleanup).
 - Code review fixes, round two (Dec 23, the review's medium and low findings that were simple to fix, tested in
   `tests/test-review-fixes-2.sh`, `tests/test-payload-check.sh`, `tests/test-windows-watchdog.sh` and
   `windows/tests/stick-default.Tests.ps1`):
