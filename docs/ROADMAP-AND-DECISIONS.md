@@ -56,7 +56,8 @@ Status as of 2026-12-23 (main after PR 8 and the second round of code review fix
   and adding its key file).
 - *Questions first* (Dec 23, code review M8): both VM recovery passphrases are asked at the start of the installed
   stage and held in memory, so nothing waits for you in the long unattended part. A failed Claude or AI step is a
-  warning (the VMs, boot menu and cleanup still happen; the next start retries it).
+  warning (the VMs, boot menu and cleanup still happen). It is kept in the state file: the run's last line names it,
+  a practice run reports it to the host, and the next `sudo donkeybox` retries it, after cleanup too (Dec 24, N3).
 - *One disk only* (Dec 22, code review): DonkeyBox finds its partitions by name on the disk it is installing to, never
   on another attached disk, and stops before the wipe if another disk carries DonkeyBox partition names.
 - *A stick with another machine's key table* (Dec 22): decided before the wipe. You either use this machine's own

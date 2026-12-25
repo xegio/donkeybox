@@ -92,7 +92,13 @@ ask_exact() { # ask_exact "Prompt" "WORD"  -> must type WORD exactly
   [[ $a == "$2" ]]
 }
 
+# --debug traces every command to /var/log/donkeybox.trace (review N4): nothing secret may reach it. Lines that hold a
+# password or passphrase sit between trace_pause and trace_resume (never nested); ask_secret pauses by itself.
+trace_pause() { _TRACE_WAS=${-//[^x]/}; set +x; }
+trace_resume() { [[ -z ${_TRACE_WAS:-} ]] || set -x; _TRACE_WAS=""; }
+
 ask_secret() { # ask_secret VAR "Prompt" (asks twice)
+  local -; set +x   # no trace of what is typed (review N4); "local -" turns it back on when this returns
   local __v=$1 a b
   _waiting
   while :; do
