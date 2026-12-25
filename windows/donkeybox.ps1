@@ -50,6 +50,11 @@ $Work     = Join-Path $env:LOCALAPPDATA 'DonkeyBox'   # laptop SSD: downloads + 
 $Release  = 'https://releases.ubuntu.com/24.04'
 $Kit      = '@@DONKEYBOX_KIT@@'                       # base64 zip of the repo, filled in by tools/bundle.sh
 $PyEmbed  = 'https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip'
+# Pinned downloads with their SHA256 (review M6). Python's is python.org's own (the file's .spdx.json). MAME's was taken
+# from the release file, whose SHA-1 matches the one SourceForge publishes. Newer MAME: change URL and hash together.
+$PyEmbedSha256 = '8d3f33be9eb810f23c102f08475af2854e50484b8e4e06275e937be61ce3d2fb'
+$MameUrl       = 'https://github.com/mamedev/mame/releases/download/mame0289/mame0289b_x64.exe'
+$MameSha256    = 'a1aa7912168c9d1b05e611906bc21b8b9be3935822aead36d12a1da363150b7d'
 $TestMsdm = Join-Path $Work 'test\msdm.bin'
 $script:Attached = $null; $script:Missing = New-Object System.Collections.Generic.List[string]
 
@@ -95,8 +100,16 @@ function Show-Meter($Label, [long]$Done, [long]$Total, [ref]$Ema, [ref]$Last, [s
     Write-Host ("`r{0} [{1}] {2,3}%  {3}   " -f $Label, $bar, $pct, $detail) -NoNewline -ForegroundColor Yellow
     Set-Panel $Label $pct $detail
 }
-# Resumable download with a live meter.
-function Get-Download($Url, $Out) {
+# Resumable download with a live meter. With -Sha256 the file must match it, or it is deleted and the run stops.
+function Get-Download($Url, $Out, [string]$Sha256) {
+    Get-DownloadOnce $Url $Out
+    if ($Sha256) {
+        $got = (Get-FileHash -Algorithm SHA256 $Out).Hash
+        if ($got -ne $Sha256) { Remove-Item $Out -Force; throw "$(Split-Path -Leaf $Out): SHA256 MISMATCH with the pinned file (deleted). Run DonkeyBox again to download it again." }
+        Say "$(Split-Path -Leaf $Out): SHA256 MATCH" Green
+    }
+}
+function Get-DownloadOnce($Url, $Out) {
     if ($NoFetch) { throw "Would download $Url but -NoFetch is set." }
     Add-Type -AssemblyName System.Net.Http
     $h = New-Object System.Net.Http.HttpClient; $h.Timeout = [TimeSpan]::FromHours(6)
@@ -252,12 +265,10 @@ if (-not $NoGame) {
     $MameDir = Join-Path $Work 'mame'
     if (-not (Test-Path "$MameDir\mame.exe")) {
         Say 'Fetching MAME for Windows (mamedev.org, via its GitHub releases)'
-        $rel = Invoke-RestMethod 'https://api.github.com/repos/mamedev/mame/releases/latest' -Headers @{ 'User-Agent' = 'DonkeyBox' }
-        $asset = $rel.assets | Where-Object { $_.name -match '(_x64|_64bit)\.exe$' } | Select-Object -First 1
-        if (-not $asset) { throw "No 64-bit Windows MAME in release $($rel.tag_name). No MAME, no DonkeyBox." }
-        Get-Download $asset.browser_download_url "$Work\$($asset.name)"
-        Say "Unpacking $($asset.name)"
-        $p = Start-Process "$Work\$($asset.name)" -ArgumentList "-o`"$MameDir`"", '-y' -Wait -PassThru -WindowStyle Hidden
+        $sfx = Join-Path $Work (Split-Path -Leaf $MameUrl)
+        Get-Download $MameUrl $sfx $MameSha256
+        Say "Unpacking $(Split-Path -Leaf $sfx)"
+        $p = Start-Process $sfx -ArgumentList "-o`"$MameDir`"", '-y' -Wait -PassThru -WindowStyle Hidden
         if ($p.ExitCode -or -not (Test-Path "$MameDir\mame.exe")) { throw 'MAME did not unpack. No MAME, no DonkeyBox.' }
     }
     Push-Location $MameDir; $ErrorActionPreference = 'Continue'    # PS 5.1 turns native stderr into errors
@@ -284,7 +295,7 @@ function Find-Python {
     $emb = Join-Path $Work 'python\python.exe'
     if (Test-Path $emb) { return $emb }
     if ($NoFetch) { $script:Missing.Add("MISSING python (payload builder) | $PyEmbed | ~11 MB"); return $null }
-    Get-Download $PyEmbed "$Work\python-embed.zip"; Expand-Archive "$Work\python-embed.zip" (Join-Path $Work 'python') -Force
+    Get-Download $PyEmbed "$Work\python-embed.zip" $PyEmbedSha256; Expand-Archive "$Work\python-embed.zip" (Join-Path $Work 'python') -Force
     return $emb
 }
 function Invoke-Payload([string[]]$PArgs) {   # payload.py with its PROGRESS lines turned into the girder meter

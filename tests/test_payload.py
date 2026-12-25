@@ -164,6 +164,33 @@ class TestMain(Tmp):
         self.assertIn("MISSING Windows 11 ISO", out)
 
 
+class TestVirtioPin(Tmp):
+    """review M6: virtio-win is one pinned release, and only a file with its hash goes in."""
+    def setUp(self):
+        super().setUp(); self.src = os.path.join(self.d, "Downloads"); self.old = pay.VIRTIO_SHA256
+        self.good = b"g" * (100 << 20); pay.VIRTIO_SHA256 = sha(self.good)
+    def tearDown(self): pay.VIRTIO_SHA256 = self.old; super().tearDown()
+    def build(self):
+        args = type("A", (), {"dirs": [self.src], "no_fetch": True})()
+        pl = pay.Payload(self.root); out = quiet(pay.item_virtio, pl, args)[1]
+        return pl, out
+
+    def test_the_url_names_a_release_not_stable(self):
+        self.assertRegex(pay.VIRTIO_URL, r"/archive-virtio/virtio-win-[\d.]+-\d+/virtio-win-[\d.]+\.iso$")
+        self.assertRegex(self.old, r"^[0-9a-f]{64}$")
+
+    def test_a_local_copy_of_another_release_is_skipped(self):
+        write(os.path.join(self.src, "virtio-win-0.1.1.iso"), b"o" * (100 << 20))
+        pl, out = self.build()
+        self.assertFalse(pl.have("virtio/virtio-win.iso")); self.assertIn("MISMATCH", out)
+        self.assertEqual(pl.missing[0][1], pay.VIRTIO_URL)
+
+    def test_the_pinned_release_goes_in_and_then_counts_as_up_to_date(self):
+        write(os.path.join(self.src, "virtio-win-0.1.302.iso"), self.good)
+        pl, _ = self.build(); self.assertEqual(read(pl.p("virtio/virtio-win.iso")), self.good); self.assertFalse(pl.missing)
+        self.assertIn("up to date", self.build()[1])
+
+
 class TestApt(unittest.TestCase):
     ORDER = ["1.0~~", "1.0~", "1.0~rc1", "1.0", "1.0-0ubuntu1", "1.0-1", "1.0-1ubuntu1", "1.0-1.9", "1.0-1.10",
              "1.0a", "1.0+b1", "1.0+dfsg-2", "1.0.1", "9.2p1-2", "9.2p1-2ubuntu0.1", "20240101", "1:0.9",
