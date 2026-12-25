@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The ready-to-go stick checks that run before anything is wiped (payload_check in scripts/lib/payload.sh), on a
-# made-up payload folder: good stick, damaged file (stop or carry on), missing pieces, test runs, a bad apt repo,
+# made-up payload folder: good stick, damaged file (always stops, practice runs too), missing pieces, test runs, a bad apt repo,
 # an apt signature that no longer verifies (stop or carry on);
 # and payload_stage (what gets copied to staging for each VM choice).
 #   bash tests/test-payload-check.sh
@@ -53,14 +53,16 @@ make_payload; out=$(run); rc=$?
 check "good stick passes" '(( rc == 0 )) && [[ $out == *"all 8 files MATCH"* && $out == *"Payload complete"* ]]'
 check "  apt repo signature line shown" '[[ $out == *"repo traces back"* ]]'
 echo damaged >"$t/p/ai/model.gguf"
-out=$(ANS=n run); rc=$?
-check "damaged file, answer no: stops, nothing wiped" '(( rc != 0 )) && [[ $out == *"ai/model.gguf: FAILED"* && $out == *"Nothing was wiped"* ]]'
-check "  re-reads the failed file before asking" '[[ $out == *"Re-reading 1 file(s)"* && $out == *"ASKED: Payload checksum FAILED"* ]]'
-check "  only the failed file is re-read" '[[ $(grep -c FAILED <<<"$out") -le 3 ]]'
 out=$(ANS=y run); rc=$?
-check "damaged file, answer yes: carries on and says so" '(( rc == 0 )) && [[ $out == *"mismatch above kept"* && $out != *"all 8 files MATCH"* ]]'
+check "damaged file: stops, nothing wiped, even with a yes to hand (S3: no carrying on)" \
+  '(( rc != 0 )) && [[ $out == *"ai/model.gguf: FAILED"* && $out == *"Nothing was wiped"* && $out != *ASKED* ]]'
+check "  re-reads the failed file before stopping" '[[ $out == *"Re-reading 1 file(s)"* ]]'
+check "  only the failed file is re-read" '[[ $(grep -c FAILED <<<"$out") -le 3 ]]'
 out=$(TM=yes run); rc=$?
-check "test run (fake stick image) skips checksums" '(( rc == 0 )) && [[ $out == *"checksums skipped"* && $out != *ASKED* ]]'
+check "practice run: checksums checked too, a damaged file stops it (S3)" \
+  '(( rc != 0 )) && [[ $out == *"ai/model.gguf: FAILED"* && $out != *"checksums skipped"* ]]'
+make_payload; out=$(TM=yes run); rc=$?
+check "  practice run, good stick: passes with every file checked" '(( rc == 0 )) && [[ $out == *"all 8 files MATCH"* ]]'
 make_payload; rm "$t/p/virtio/virtio-win.iso"; (cd "$t/p" && grep -v virtio SHA256SUMS >S && mv S SHA256SUMS)
 out=$(run); rc=$?
 check "Windows on, VirtIO missing: stops and names it" '(( rc != 0 )) && [[ $out == *"missing: virtio/virtio-win.iso"* ]]'

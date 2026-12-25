@@ -47,8 +47,8 @@ Status as of 2026-12-23 (main after PR 8 and the second round of code review fix
 - *macOS installs straight from the stick* (Dec 17): a third stick partition, DBXMACINST (exFAT, read-only to the Mac
   VM), holds the full installer, so the 17 GB copy inside Ubuntu is gone. The stick stays in until macOS is installed.
 - *Copies are not re-verified after copying* (Dec 16, owner's call). On a real machine the stick's contents are
-  checked once, before anything is wiped, and a checksum mismatch asks Continue or Stop (Stop is the default). Test
-  runs skip that check. The copy onto staging gets no checksum pass, but it is flushed and its total size compared
+  checked once, before anything is wiped, and a file that still fails after one fresh re-read stops the run (Dec 25,
+  owner's call: no Continue anyway, and practice runs are checked the same way, review S3). The copy onto staging gets no checksum pass, but it is flushed and its total size compared
   before it counts as done (Dec 22, from the code review: a hard reset could otherwise leave it short).
 - *Resumable*: a state file on the SSD; run DonkeyBox again and it continues. `--fresh` starts over. Every step is
   flushed to disk before it is marked done. Two narrow crash windows still need `--fresh` or a hand fix (a crash
@@ -169,8 +169,6 @@ Still open, in rough order of value:
   macOS volumes for anyone who boots another Linux on the laptop. Only the Ubuntu partition (passphrase) is really
   protected until Secure Boot is done (the README says so now). A TPM PIN would fix it but ends the no-login launcher:
   the owner's call.
-- **S3, checksums in test runs:** practice runs still skip the payload checksums. The review suggests checking and
-  warning there too (it would catch a copy regression); that undoes an earlier decision, so it waits for the owner.
 - **L1, the rest:** the exchange partition is unencrypted exFAT by design (the VMs and Ubuntu share it).
 - **L8-L10:** a few steps go online by design even after an offline install (the Windows VM's first-logon Claude
   install, Open WebUI and the full model list). L9: in an install that already finished, a Claude or Extras step
