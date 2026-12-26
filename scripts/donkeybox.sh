@@ -21,6 +21,8 @@ source "$REPO/scripts/lib/ui.sh"
 source "$REPO/scripts/lib/menu.sh"
 # shellcheck source=lib/payload.sh
 source "$REPO/scripts/lib/payload.sh"   # ready-to-go stick: offline install from the DBXPAYLOAD partition
+# shellcheck source=lib/check.sh
+source "$REPO/scripts/lib/check.sh"     # donkeybox --check: is this laptop and stick ready? (changes nothing)
 MENU_CONF=/tmp/donkeybox-menu.conf   # the setup menu's choices; moved onto the SSD once it's partitioned
 export DONKEYBOX_ART=$REPO/art/ape.txt   # optional: your own banner art on the stick (donkeybox/art/ape.txt)
 export DONKEYBOX_PAC_ART=$REPO/art/pacman.txt   # the same for the bigsad Pac-Man theme (donkeybox/art/pacman.txt)
@@ -50,6 +52,8 @@ Usage: donkeybox [options]          (from the web: wget -qO- .../live | bash -s 
   -f, --fresh       start over (wipes the SSD again; you'll type ERASE)
   -l, --log URL     also send logs to a Grafana Loki server, e.g. -l http://pi.local:3100
   -n, --no-window   stay in this terminal (no all-in-one window with Donkey Kong, terminal and web pages)
+  -c, --check       check this laptop and the stick (virtualization, RAM, disk, TPM, clock, key table...):
+                    PASS / WARN / FAIL per item, nothing is changed or written
       bigsad        Pac-Man instead of Donkey Kong: game, banners, meters, sounds (your pacman.zip in donkeybox/roms/;
                     without it, a big frown fills the game's place)
   -h, --help        this help
@@ -69,6 +73,7 @@ for ((_i = 0; _i < ${#_args[@]}; _i++)); do
     -l|--log) _i=$((_i + 1)); LOG_SINK=${_args[$_i]:-}; [[ $LOG_SINK == http* ]] || { echo "--log needs a URL like http://host:3100" >&2; exit 2; }
               CLI_CONF+="LOG_SINK=$LOG_SINK"$'\n' ;;
     -n|--no-window) WINDOW=no ;;
+    -c|--check) CHECK=yes; WINDOW=no ;;
     bigsad|--bigsad) BIGSAD=yes; CLI_CONF+=$'BIGSAD=yes\n' ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'Unknown option: %s\n\n' "${_args[$_i]}" >&2; usage >&2; exit 2 ;;
@@ -350,14 +355,17 @@ is_live() { [[ -d /cdrom/casper || -d /run/live || $(findmnt -no FSTYPE /) == ov
 
 # ============================== LIVE SESSION ==============================
 
+boot_dev() { lsblk -no PKNAME "$(findmnt -no SOURCE /cdrom 2>/dev/null || echo /dev/null)" 2>/dev/null || true; }
+disk_guess() { # disk_guess BOOT_DEV: the biggest fixed internal disk that isn't the stick or the test cache
+  lsblk -dnbpo NAME,SIZE,RM,TYPE,TRAN | awk -v b="/dev/$1" \
+    '$4=="disk" && $3==0 && $1!=b && $5!="usb" {print $2, $1}' | sort -rn | while read -r _ d; do
+      [[ $(blkid -s LABEL -o value "$d" 2>/dev/null) == DBXCACHE ]] && continue; echo "$d"; break; done
+}
 pick_disk() {
-  local boot_dev; boot_dev=$(lsblk -no PKNAME "$(findmnt -no SOURCE /cdrom 2>/dev/null || echo /dev/null)" 2>/dev/null || true)
+  local boot_dev; boot_dev=$(boot_dev)
   info "Disks found:"
   lsblk -dno NAME,SIZE,MODEL,SERIAL,TRAN | grep -v '^loop' | sed 's/^/    /'
-  # Best guess: the biggest fixed internal disk that isn't the stick or the test cache.
-  local guess; guess=$(lsblk -dnbpo NAME,SIZE,RM,TYPE,TRAN | awk -v b="/dev/$boot_dev" \
-    '$4=="disk" && $3==0 && $1!=b && $5!="usb" {print $2, $1}' | sort -rn | while read -r _ d; do
-      [[ $(blkid -s LABEL -o value "$d" 2>/dev/null) == DBXCACHE ]] && continue; echo "$d"; break; done)
+  local guess; guess=$(disk_guess "$boot_dev")
   local d
   if tm; then d=${TEST_DISK:-${guess:-/dev/nvme0n1}}; info "Test mode: target disk $d"
   else _waiting; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}; _resumed; fi
@@ -1959,6 +1967,9 @@ trace_shred() {
   trace_open; info "Debug trace up to cleanup shredded; the rest goes to a new $TRACE_FILE"
 }
 
+if [[ ${CHECK:-no} == yes ]]; then   # before the window, the lock and the log: it changes nothing
+  _rc=0; dbx_check || _rc=$?; E2E_SENT=1; exit $_rc   # E2E_SENT: a FAIL here is no failed run for the EXIT trap to log
+fi
 launch_window "$@" && exit 0
 # No sleep, suspend or idle action while DonkeyBox runs (a suspend would freeze a VM install).
 if [[ -z ${DONKEYBOX_INHIBITED:-} ]] && command -v systemd-inhibit >/dev/null; then
