@@ -80,6 +80,34 @@ banner() {
   _logfile "==== $t"; dash_status "Phase: $t"; play phase
 }
 
+# splash: the big start-up art (scripts/lib/splash-dkong.ans or splash-pacman.ans, drawn by tools/make-splash.py), once
+# per stage. It is 132 x 40, wider than a normal terminal: in DonkeyBox's window, ui/splash asks the window to make the
+# terminal tall and its font small enough to fit, and to put both back when the file goes. A plain terminal shows it only
+# when it is already big enough. SPLASH=no in donkeybox.conf skips it; test mode shows it without the pause.
+SPLASH_COLS=132 SPLASH_ROWS=40
+splash() {
+  [[ ${SPLASH:-yes} == no ]] && return 0
+  local art secs=${SPLASH_SECONDS:-4} ui=${DONKEYBOX_UI_DIR:-}
+  art=$(dirname "${BASH_SOURCE[0]}")/splash-$(dbx_theme).ans
+  [[ -f $art ]] || return 0
+  [[ ${TEST_MODE:-no} == yes ]] && secs=0
+  if [[ -n $ui && -f $ui/active ]]; then
+    printf '%s %s\n' "$SPLASH_COLS" "$SPLASH_ROWS" >"$ui/splash"
+    sleep 1     # the window takes about half a second to grow the terminal and shrink the font
+  elif (( $(tput cols 2>/dev/null || echo 80) < SPLASH_COLS || $(tput lines 2>/dev/null || echo 24) < SPLASH_ROWS )); then
+    return 0    # too small for it: the normal banner follows anyway
+  fi
+  local cols lines pad top
+  cols=$(tput cols 2>/dev/null || echo "$SPLASH_COLS"); lines=$(tput lines 2>/dev/null || echo "$SPLASH_ROWS")
+  pad=$(( cols > SPLASH_COLS ? (cols - SPLASH_COLS) / 2 : 0 )); top=$(( lines > SPLASH_ROWS ? (lines - SPLASH_ROWS) / 2 : 0 ))
+  printf '\033[?25l\033[2J\033[H'; printf '%*s' "$top" '' | tr ' ' '\n'    # cursor off, centred on the screen
+  sed "s/@VERSION@/${VERSION:-}/; s/^/$(printf '%*s' "$pad" '')/" "$art"
+  sleep "$secs"
+  printf '\033[2J\033[3J\033[H\033[?25h'   # wipe it before the font grows back, or the wide lines would wrap into a mess
+  [[ -n $ui ]] && rm -f "$ui/splash"
+  return 0
+}
+
 ask_yes() { # ask_yes "Question" [default y|n]
   local q=$1 d=${2:-n} a hint='[y/N]'
   [[ $d == y ]] && hint='[Y/n]'

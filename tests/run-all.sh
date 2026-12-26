@@ -22,6 +22,7 @@ step "code review fixes, round three (half-made VM volume, pinned downloads, ISO
 step "donkeybox --check" bash tests/test-check.sh
 step "--debug trace keeps secrets out" bash tests/test-debug-trace.sh
 step "bigsad switch" python3 -I tests/test_bigsad.py
+step "start-up splash" python3 -I tests/test_splash.py
 step "live setup menu" python3 -I tests/test-menu.py
 step "payload builder" python3 -I tests/test_payload.py
 step "Windows answer file" python3 -I tests/test_prep_xml.py

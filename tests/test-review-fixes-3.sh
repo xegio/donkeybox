@@ -63,19 +63,23 @@ eval "$(sed -n '/^sha256_is()/p' scripts/lib/ui.sh)"
 printf 'abc' >"$T/f"
 check "M6 sha256_is: a match and a mismatch" \
   'sha256_is "$T/f" ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad && ! sha256_is "$T/f" 00'
-m1=$(sed -n "s/^\$MameUrl *= '\(.*\)'$/\1/p" windows/donkeybox.ps1); s1=$(sed -n "s/^\$MameSha256 *= '\([0-9a-f]\{64\}\)'$/\1/p" windows/donkeybox.ps1)
-m2=$(sed -n "s/^ *\$url = '\(.*\)'$/\1/p" scripts/vm-extras/install-donkey-kong.ps1); s2=$(sed -n "s/^ *\$sha = '\([0-9a-f]\{64\}\)'$/\1/p" scripts/vm-extras/install-donkey-kong.ps1)
+# The .ps1 files are checked out with CRLF (.gitattributes): compare LF copies, or the line-end anchors never match.
+for f in windows/donkeybox.ps1 scripts/vm-extras/install-donkey-kong.ps1 dist/donkeybox.ps1; do
+  mkdir -p "$T/lf/$(dirname "$f")"; tr -d '\r' <"$f" >"$T/lf/$f"
+done
+m1=$(sed -n "s/^\$MameUrl *= '\(.*\)'$/\1/p" $T/lf/windows/donkeybox.ps1); s1=$(sed -n "s/^\$MameSha256 *= '\([0-9a-f]\{64\}\)'$/\1/p" $T/lf/windows/donkeybox.ps1)
+m2=$(sed -n "s/^ *\$url = '\(.*\)'$/\1/p" $T/lf/scripts/vm-extras/install-donkey-kong.ps1); s2=$(sed -n "s/^ *\$sha = '\([0-9a-f]\{64\}\)'$/\1/p" $T/lf/scripts/vm-extras/install-donkey-kong.ps1)
 check "M6 Windows MAME: one release, the same URL and SHA256 in the installer and the Windows VM" \
   '[[ -n $s1 && $s1 == "$s2" && $m1 == "$m2" && $m1 == */releases/download/mame0*/mame0*b_x64.exe ]]'
-check "M6 Windows MAME: no more \"latest\" release lookups" '! grep -q "mamedev/mame/releases/latest" windows/donkeybox.ps1 scripts/vm-extras/install-donkey-kong.ps1'
+check "M6 Windows MAME: no more \"latest\" release lookups" '! grep -q "mamedev/mame/releases/latest" $T/lf/windows/donkeybox.ps1 $T/lf/scripts/vm-extras/install-donkey-kong.ps1'
 check "M6 Windows MAME and the embedded Python are downloaded with their hash" \
-  'grep -q "Get-Download \$MameUrl \$sfx \$MameSha256" windows/donkeybox.ps1 && grep -q "Get-Download \$PyEmbed \"\$Work\\\\python-embed.zip\" \$PyEmbedSha256" windows/donkeybox.ps1 && grep -q "^\$PyEmbedSha256 = .[0-9a-f]\{64\}.$" windows/donkeybox.ps1'
-check "M6 the Windows VM's MAME is checked by hash, not by size" 'grep -q "Get-FileHash -Algorithm SHA256 \$sfx).Hash -ne \$sha" scripts/vm-extras/install-donkey-kong.ps1'
-check "M6 the bundled installer is up to date (tools/bundle.sh was run)" 'grep -q "^\$MameSha256 *= .$s1." dist/donkeybox.ps1'
+  'grep -q "Get-Download \$MameUrl \$sfx \$MameSha256" $T/lf/windows/donkeybox.ps1 && grep -q "Get-Download \$PyEmbed \"\$Work\\\\python-embed.zip\" \$PyEmbedSha256" $T/lf/windows/donkeybox.ps1 && grep -q "^\$PyEmbedSha256 = .[0-9a-f]\{64\}.$" $T/lf/windows/donkeybox.ps1'
+check "M6 the Windows VM's MAME is checked by hash, not by size" 'grep -q "Get-FileHash -Algorithm SHA256 \$sfx).Hash -ne \$sha" $T/lf/scripts/vm-extras/install-donkey-kong.ps1'
+check "M6 the bundled installer is up to date (tools/bundle.sh was run)" 'grep -q "^\$MameSha256 *= .$s1." $T/lf/dist/donkeybox.ps1'
 
 # ---- The downloads still on "latest" after round three, pinned the same way (Dec 25) ----
 check "pinned: WebView2 SDK is one NuGet release with its SHA256 (no index lookup)" \
-  'grep -q "^\$WebView2Ver *= .[0-9.]*.$" windows/donkeybox.ps1 && grep -q "nupkg\" \$pkg \$WebView2Sha256$" windows/donkeybox.ps1 && ! grep -q "webview2/index.json" windows/donkeybox.ps1'
+  'grep -q "^\$WebView2Ver *= .[0-9.]*.$" $T/lf/windows/donkeybox.ps1 && grep -q "nupkg\" \$pkg \$WebView2Sha256$" $T/lf/windows/donkeybox.ps1 && ! grep -q "webview2/index.json" $T/lf/windows/donkeybox.ps1'
 check "pinned: FastFlowLM is one release, checked by SHA256, no latest lookup" \
   'fn p_ai | grep -q "releases/download/v[0-9.]*/fastflowlm_[0-9.]*_ubuntu24.04_amd64.deb" && fn p_ai | grep -q "sha256_is /tmp/fastflowlm.deb \"\$deb_sha\"" && ! grep -q "FastFlowLM/releases/latest" scripts/donkeybox.sh'
 mac=scripts/vm-extras/install-donkey-kong-macos.command

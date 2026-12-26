@@ -13,6 +13,8 @@ DonkeyBox talks to this window through files in $DONKEYBOX_UI_DIR:
   pause   reason text while the game should be paused            (written here, read by the MAME plugin)
   active  exists while this window runs                          (written here)
   nogame  bigsad with no working Pac-Man: a big frown takes the game's place  (written by DonkeyBox)
+  splash  "COLS ROWS" while the start-up art shows: the terminal grows tall and its font shrinks until that many
+          columns and rows fit; both go back when the file is removed      (written by DonkeyBox)
 
 bigsad (DONKEYBOX_BIGSAD=yes): Pac-Man instead of Donkey Kong, same window.
 """
@@ -44,6 +46,7 @@ DEBUG = bool(os.environ.get("DBX_DEBUG"))
 HINT = "F1 game   F2 terminal   F3 web page   F4 let other windows on top"
 # MAME names its window e.g. "Donkey Kong (US set 1) [dkong] - MAME 0.264 (LP64)", "Pac-Man (Midway) [pacman] - MAME ..."
 MAME_TITLE = r"\[dkong\]|\[pacman\]|MAME"
+TERM_HEIGHT = 320   # the terminal's normal height in pixels
 
 
 def ui_file(name):
@@ -65,6 +68,18 @@ FROWN_CSS = b"#dbx-sad { color: #ffcc1a; font-size: 320px; }"
 
 def placeholder_text(bigsad, frown=False):
     return FROWN if frown else f"{game_name(bigsad)} is on its way..."
+
+
+def splash_scale(spec, cell_w, cell_h, avail_w, avail_h):
+    """Font scale that fits a "COLS ROWS" splash into avail_w x avail_h pixels, given the cell size at scale 1.
+    Never larger than 1 (the art is only ever shrunk), never below 0.3 (unreadable); None for a bad spec."""
+    try:
+        cols, rows = (int(v) for v in spec.split()[:2])
+    except ValueError:
+        return None
+    if cols <= 0 or rows <= 0 or cell_w <= 0 or cell_h <= 0:
+        return None
+    return max(0.3, min(1.0, avail_w / (cols * cell_w), avail_h / (rows * cell_h)))
 
 
 def read(name):
@@ -133,7 +148,9 @@ class DonkeyBoxWindow(Gtk.Window):
         self.term.connect("child-exited", self.on_child_exit)
         scroll = Gtk.ScrolledWindow()
         scroll.add(self.term)
-        scroll.set_size_request(-1, 320)
+        scroll.set_size_request(-1, TERM_HEIGHT)
+        self.term_scroll = scroll
+        self.splash = ""
         self.term_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP, transition_duration=300)
         self.term_rev.add(scroll)
 
@@ -336,6 +353,25 @@ class DonkeyBoxWindow(Gtk.Window):
         except OSError:
             pass
 
+    # ---- the start-up splash ----
+    def set_splash(self, spec):
+        """Make room for the big start-up art: a tall terminal with a small font. An empty spec puts both back."""
+        if spec:
+            alloc = self.get_allocation()
+            avail_h = max(TERM_HEIGHT, alloc.height - self.status.get_allocated_height() - 8)
+            scale = self.term.get_font_scale() or 1.0
+            want = splash_scale(spec, self.term.get_char_width() / scale, self.term.get_char_height() / scale,
+                                alloc.width - 4, avail_h - 4)
+            if want is None:
+                return
+            self.term_scroll.set_size_request(-1, avail_h)
+            self.term_rev.set_reveal_child(True)
+            self.term.set_font_scale(want)
+        else:
+            self.term.set_font_scale(1.0)
+            self.term_scroll.set_size_request(-1, TERM_HEIGHT)
+        self.refit_later()
+
     # ---- switching views ----
     def show_game(self, user=False):
         self.stack.set_visible_child_name("game")
@@ -430,6 +466,10 @@ class DonkeyBoxWindow(Gtk.Window):
     # ---- DonkeyBox's requests ----
     def poll(self):
         self.embed_game()
+        sp = read("splash")
+        if sp != self.splash:
+            self.splash = sp
+            self.set_splash(sp)
         state, url = read("state"), read("web")
         if state != self.state:
             self.state = state

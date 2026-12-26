@@ -9,7 +9,7 @@ Status is one of **idea**, **planned** or **done**.
 ## Ideas
 
 - **"bigsad" theme switch** (2026-12-08, done 2026-12-22: frown first, then the full Pac-Man theme): a command-line argument `bigsad` (or an in-install trigger) swaps the whole Donkey Kong theme for Pac-Man: MAME game, banners and sounds. The Easter egg that is really a feature.
-- **ASCII art splash** (2026-12-21, idea): shrink the terminal font for a big ASCII art splash, then restore it. Needs better ASCII art than the first try.
+- **ASCII art splash** (2026-12-21, first version 2026-12-23, waiting for review): shrink the terminal font for a big ASCII art splash, then restore it. New art: DONKEYBOX over a girder stage, and BIG SAD over a maze for bigsad (docs/media/splash-*.png).
 - **All-in-one window polish** (2026-12-09, idea): MAME, slide-up terminal and web view in one window; make it feel finished.
 - **Modular laptop setter-upper** (2026-12-19, idea, future release): OS modules (Windows 11 Pro and latest Intel macOS first, others pluggable), package profiles picked from a menu (dev tools, media, gaming) and a core (partitioning, bootloader, recovery). Spares people the tedious triple-boot work; the Donkey Kong theme is fun, not core.
 - **AI plays Donkey Kong attract mode** (2026-12-09, idea): reinforcement learning through MAME's Lua scripting, shown as an attract mode while installs run.
