@@ -11,6 +11,10 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   it and puts the font and size back. A plain terminal shows it only when it's already big enough. `SPLASH=no` skips
   it; test mode doesn't pause. The art comes from `tools/make-splash.py` (rerun it after changes; a test checks).
   Tested in the real window under a virtual screen (docs/media/splash-*.png), not yet in a practice run.
+- **`donkeybox --check`** (Dec 26, review idea 2): checks the laptop and the stick before the real install, one line
+  per item (PASS / WARN / FAIL): UEFI, virtualization, Secure Boot, TPM, RAM, CPU threads, clock, the install disk
+  and its TARGET_SERIAL pin, other DonkeyBox disks plugged in, the firmware key table against the stick's copy, the
+  payload and the ROM. Nothing is mounted, written or downloaded; exit 1 on any FAIL. Tested in `tests/test-check.sh`.
 - Dec 25, the owner's decisions and the last "latest" downloads (tested in `tests/test-payload-check.sh` and
   `tests/test-review-fixes-3.sh`):
   - **A boot PIN for Windows and macOS** (M4): the VM volumes' TPM key is sealed with a PIN you pick at setup (asked

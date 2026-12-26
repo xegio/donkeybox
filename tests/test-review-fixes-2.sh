@@ -16,7 +16,7 @@ LOG_FILE=$T/donkeybox.log
 fn() { sed -n "/^$1() {/,/^}/p" "${2:-scripts/donkeybox.sh}"; }
 
 # ---- M2: the stick is never a target, and an optional serial pins the disk ----
-eval "$(fn pick_disk)"
+eval "$(fn pick_disk)"; eval "$(fn disk_guess)"; eval "$(sed -n '/^boot_dev() {/p' scripts/donkeybox.sh)"
 plan_sizes() { :; }; findmnt() { return 1; }; tm() { return 0; }   # tm: no question, TEST_DISK is the answer
 eval "$(declare -f pick_disk | sed 's/\[\[ -b \$d \]\]/[[ -e $d ]]/')"   # /dev/null stands in for a disk
 lsblk() {

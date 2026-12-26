@@ -120,6 +120,9 @@ curl -fsSL https://raw.githubusercontent.com/xegio/donkeybox/main/install.sh | b
 Run it again at any point and it resumes where it stopped. To start over from a blank disk, boot the stick and run
 it with `--fresh`. Progress is on screen and on a phone dashboard at `http://<laptop-ip>:8080/`.
 
+Before the real install, boot the stick and run `sudo ./donkeybox/scripts/donkeybox.sh --check`: it lists what is ready
+and what isn't (virtualization, Secure Boot, TPM, the disk, the Windows key table, the ROM...) and changes nothing.
+
 <a id="practice-run"></a>
 ### Practice run (recommended first)
 `windows/test-vm.ps1` builds a VirtualBox VM that looks like the laptop (your real Windows key table in its
