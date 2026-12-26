@@ -116,21 +116,32 @@ cryptsetup() {
     open) echo "RECOVERY ASKED"; : >"$T/mapped" ;;
   esac
 }
-unlock() { rm -f "$T/mapped"; ( v=win vm=windows dev=/dev/null; eval "$(sed "s|/dev/mapper/donkeybox-\$v|$T/mapped|g" "$T/unlock.sh")" ) 2>&1; }
+unlock() { rm -f "$T/mapped"; ( v=win vm=windows dev=/dev/null; eval "$(sed "s|/dev/mapper/donkeybox-\$v|$T/mapped|g" "$T/unlock.sh")"; echo "${how:-}" >"$T/how" ) 2>&1; }  # how: set by the lifted code
+how() { cat "$T/how"; }
 : >"$T/launcher.conf"
 out=$(PIN_ON=no STUB_OK_PIN="" unlock </dev/null)
 check "M4 launcher: no PIN sealed, the TPM opens it without a question" '[[ $out != *"Boot PIN"* && $out != *RECOVERY* ]]'
+check "  ...and launcher.log says: TPM (no PIN)" '[[ $(how) == "TPM (no PIN)" ]]'
 out=$(PIN_ON=yes STUB_OK_PIN=2468 unlock <<<"2468")
 check "M4 launcher: the right PIN opens it" '[[ $out != *RECOVERY* && $out != *Wrong* ]]'
 out=$(PIN_ON=yes STUB_OK_PIN=2468 unlock <<<$'1111\n2468')
 check "M4 launcher: a wrong PIN, then the right one" '[[ $out == *"Wrong PIN (1 of 3)"* && $out != *RECOVERY* ]]'
+check "  ...and launcher.log says which try opened it" '[[ $(how) == "TPM + boot PIN (try 2 of 3)" ]]'
 out=$(PIN_ON=yes STUB_OK_PIN=2468 unlock <<<$'1\n2\n3')
 check "M4 launcher: three wrong PINs, then the recovery passphrase" '[[ $out == *"Wrong PIN (3 of 3)"* && $out == *RECOVERY* ]]'
+check "  ...and launcher.log says why" '[[ $(how) == "recovery passphrase (3 wrong boot PINs)" ]]'
 echo "TEST_PIN=Pr4ct1ce" >"$T/launcher.conf"
 out=$(PIN_ON=yes STUB_OK_PIN=Pr4ct1ce unlock </dev/null)
 check "M4 launcher: a practice VM types its PIN itself (hands-off)" '[[ $out == *"typing the boot PIN"* && $out != *Wrong* && $out != *RECOVERY* ]]'
+check "  ...and launcher.log says the launcher typed it" '[[ $(how) == "TPM + boot PIN (practice run: typed by the launcher)" ]]'
+out=$(PIN_ON=yes STUB_OK_PIN=other unlock </dev/null)
+check "M4 launcher: a refused practice PIN falls back to recovery, and the log says so" \
+  '[[ $out == *RECOVERY* && $(how) == "recovery passphrase (practice boot PIN refused)" ]]'
 out=$(PIN_ON=no STUB_OK_PIN=never unlock </dev/null)
 check "M4 launcher: no TPM key at all, straight to the recovery passphrase" '[[ $out != *"PIN"* && $out == *RECOVERY* ]]'
+check "  ...and launcher.log says: no TPM key with a PIN" '[[ $(how) == "recovery passphrase (no TPM key with a PIN)" ]]'
+check "M4 launcher.log gets the unlock line once the volume is mounted" \
+  'grep -q "^lsay \"\${vm^} volume unlocked by: \$how\"" scripts/launcher/donkeybox-launch'
 unset -f cryptsetup
 
 echo; if ((fails)); then echo "$fails FAILED"; exit 1; else echo "All review round-three checks passed"; fi

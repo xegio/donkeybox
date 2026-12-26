@@ -34,3 +34,25 @@ stops the run again, practice runs included.
 - The macOS installer copy is read back and retried until identical (64ee2b8).
 - New sticks keep the macOS installer on its own partition (DBXMACINST) that the Mac VM reads straight from the
   stick, read-only: no 17 GB copy at all.
+
+## One Ubuntu boot stopped in emergency mode after two hard resets (practice run 32)
+
+**Status:** seen once, not reproduced, not a blocker. Dec 26, practice VM on Gamma (VirtualBox, nested).
+
+**What happened.** After the practice VM had been hard-reset twice, one boot of the installed Ubuntu stopped in
+emergency mode: systemd waited for the `/boot` partition and udev never reported it, although the partition itself
+was intact. The next boot was normal. The VM was deleted afterwards, so its journal is gone.
+
+**What we know.** `/boot` is plain ext4 on `donkeybox-boot`, mounted by UUID from the fstab the Ubuntu installer
+writes; DonkeyBox never changes that partition after the install. The only later partition-table change is the
+cleanup step (staging out, exchange in), which ends with the new partition checked, and it ran long before the resets.
+A disk that shows up late or not at all after a hard reset of a nested VM fits VirtualBox, not DonkeyBox, but that is
+a guess.
+
+**If it happens again** (practice VM or the real laptop), before rebooting, from the emergency shell:
+
+    journalctl -b -o short-monotonic | grep -iE 'boot.mount|dev-disk|timed out|nvme|ata|ahci' > /root/emergency.txt
+    lsblk -o NAME,PARTLABEL,UUID,FSTYPE; blkid; cat /etc/fstab
+
+Then `reboot`. If `/boot` is listed by `lsblk` but has no UUID in `blkid`, it is the disk; if it has another UUID than
+the fstab line, it is DonkeyBox.
