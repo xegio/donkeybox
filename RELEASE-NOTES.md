@@ -11,6 +11,9 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   it and puts the font and size back. A plain terminal shows it only when it's already big enough. `SPLASH=no` skips
   it; test mode doesn't pause. The art comes from `tools/make-splash.py` (rerun it after changes; a test checks).
   Tested in the real window under a virtual screen (docs/media/splash-*.png), not yet in a practice run.
+- **Launcher log says how each VM volume was unlocked** (Dec 26, from practice run 32): `launcher.log` gets
+  "Windows volume unlocked by: TPM + boot PIN (practice run: typed by the launcher)" or which PIN try, or why the
+  recovery passphrase was needed. Also: a note on the one emergency-mode boot in run 32 (docs/known-issues.md).
 - **`donkeybox --check`** (Dec 26, review idea 2): checks the laptop and the stick before the real install, one line
   per item (PASS / WARN / FAIL): UEFI, virtualization, Secure Boot, TPM, RAM, CPU threads, clock, the install disk
   and its TARGET_SERIAL pin, other DonkeyBox disks plugged in, the firmware key table against the stick's copy, the

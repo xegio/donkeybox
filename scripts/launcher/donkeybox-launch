@@ -30,21 +30,28 @@ for _ in $(seq 20); do dev=$(vol); [[ -n $dev && -e $dev ]] && break; sleep 0.5;
 # in $PIN (headless: systemd-cryptsetup asks nothing itself). A practice VM's launcher.conf has TEST_PIN, typed for you.
 tpm_attach() { PIN=${1:-} /usr/lib/systemd/systemd-cryptsetup attach "donkeybox-$v" "$dev" - tpm2-device=auto,headless=true 2>/dev/null; }
 needs_pin() { local j; j=$(cryptsetup luksDump --dump-json-metadata "$dev" 2>/dev/null); [[ ${j//[[:space:]]/} == *'"tpm2-pin":true'* ]]; }
-if [[ ! -e /dev/mapper/donkeybox-$v ]] && ! tpm_attach; then   # no PIN needed: in already
-  TEST_PIN=""; [[ -f /etc/donkeybox/launcher.conf ]] && TEST_PIN=$(sed -n 's/^TEST_PIN=//p' /etc/donkeybox/launcher.conf)
-  if ! needs_pin; then :   # no TPM key with a PIN on this volume: straight to the recovery passphrase
-  elif [[ -n $TEST_PIN ]]; then echo "Practice run: typing the boot PIN"; tpm_attach "$TEST_PIN"
+how="already open"   # how the volume was unlocked: written to launcher.log once the volume is open
+if [[ -e /dev/mapper/donkeybox-$v ]]; then :
+elif tpm_attach; then how="TPM (no PIN)"
+else
+  how=""; TEST_PIN=""; [[ -f /etc/donkeybox/launcher.conf ]] && TEST_PIN=$(sed -n 's/^TEST_PIN=//p' /etc/donkeybox/launcher.conf)
+  if ! needs_pin; then how="no TPM key with a PIN"   # straight to the recovery passphrase
+  elif [[ -n $TEST_PIN ]]; then echo "Practice run: typing the boot PIN"
+    if tpm_attach "$TEST_PIN"; then how="TPM + boot PIN (practice run: typed by the launcher)"
+    else how="practice boot PIN refused"; fi
   else
     for try in 1 2 3; do
       read -r -s -p "Boot PIN for ${vm^}: " pin; echo
-      tpm_attach "$pin" && break
+      if tpm_attach "$pin"; then how="TPM + boot PIN (try $try of 3)"; break; fi
       echo "Wrong PIN ($try of 3)."
     done
+    [[ -e /dev/mapper/donkeybox-$v ]] || how="3 wrong boot PINs"
     unset pin
   fi
   [[ -e /dev/mapper/donkeybox-$v ]] ||
     { echo "No TPM unlock for this volume: type the ${vm^} volume's RECOVERY passphrase."
-      cryptsetup open --tries 3 "$dev" "donkeybox-$v" || fail "couldn't unlock the ${vm^} volume."; }
+      cryptsetup open --tries 3 "$dev" "donkeybox-$v" || fail "couldn't unlock the ${vm^} volume."
+      how="recovery passphrase${how:+ ($how)}"; }
 fi
 vgchange -q -ay "vg_$v" >/dev/null || fail "no vg_$v inside the volume."
 mountpoint -q "/var/lib/donkeybox/$v" || mount "/dev/vg_$v/state" "/var/lib/donkeybox/$v" || fail "couldn't mount the VM's state."
@@ -59,6 +66,7 @@ fake=(); [[ -f /etc/donkeybox/launcher.conf ]] && grep -q '^FAKE=1' /etc/donkeyb
 qmp_port=4444; [[ $vm == macos ]] && qmp_port=4445
 LLOG=/var/lib/donkeybox/$v/launcher.log   # on the VM's own encrypted volume (the launcher's disk is read-only)
 lsay() { echo "$(date '+%F %T') $*" >>"$LLOG" 2>/dev/null || true; }
+lsay "${vm^} volume unlocked by: $how"
 qmp_powerdown() {
   local r=""
   { exec 5<>"/dev/tcp/127.0.0.1/$qmp_port" && read -r -t 5 _ <&5 && echo '{"execute":"qmp_capabilities"}' >&5 &&
