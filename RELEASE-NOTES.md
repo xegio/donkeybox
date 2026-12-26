@@ -4,6 +4,10 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **`donkeybox --check`** (Dec 26, review idea 2): checks the laptop and the stick before the real install, one line
+  per item (PASS / WARN / FAIL): UEFI, virtualization, Secure Boot, TPM, RAM, CPU threads, clock, the install disk
+  and its TARGET_SERIAL pin, other DonkeyBox disks plugged in, the firmware key table against the stick's copy, the
+  payload and the ROM. Nothing is mounted, written or downloaded; exit 1 on any FAIL. Tested in `tests/test-check.sh`.
 - Dec 25, the owner's decisions and the last "latest" downloads (tested in `tests/test-payload-check.sh` and
   `tests/test-review-fixes-3.sh`):
   - **A boot PIN for Windows and macOS** (M4): the VM volumes' TPM key is sealed with a PIN you pick at setup (asked

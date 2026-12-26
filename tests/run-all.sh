@@ -19,6 +19,7 @@ step "Windows VM watchdog" bash tests/test-windows-watchdog.sh
 step "code review fixes (wrong disk, msdm.bin, test settings, flushed markers)" bash tests/test-review-fixes.sh
 step "code review fixes, medium and low (disk pin, stick default, soft AI step, ...)" bash tests/test-review-fixes-2.sh
 step "code review fixes, round three (half-made VM volume, pinned downloads, ISO with the password)" bash tests/test-review-fixes-3.sh
+step "donkeybox --check" bash tests/test-check.sh
 step "--debug trace keeps secrets out" bash tests/test-debug-trace.sh
 step "bigsad switch" python3 -I tests/test_bigsad.py
 step "live setup menu" python3 -I tests/test-menu.py
