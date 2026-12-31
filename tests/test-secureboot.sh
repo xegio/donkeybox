@@ -111,6 +111,32 @@ check "seal check: a signed-policy token can't be judged here -> left alone" '((
 rm -f "$T/pcr/7"; seal_matches "$TOKEN_PIN"; rc=$?
 check "seal check: no PCR to read -> left alone" '(( rc == 2 ))'
 
+# ---- re-seal: the kept boot PIN (SB_RESEAL_PIN=keep, the default) means no prompt ----
+reseal_run() { # reseal_run MODE ASKED_PIN: cmd_reseal with one volume that needs it; prints the PIN systemd-cryptenroll got
+  ( eval "$(sb_in say)"; eval "$(sb_in news)"; eval "$(sb_in sb_on)"; eval "$(sb_in keep_pin)"; eval "$(sb_in cmd_reseal)"
+    KEYS=$T/keys STATE=$T/state LOG=$T/sb.log SBVAR=$T/sbvar quiet=yes RESEAL_PIN=$1 DBX_PCR_DIR=$T/pcr
+    touch "$T/keys/win.key"; n=0
+    vol_dev() { [[ $1 == win ]] && echo /dev/fake-win; }
+    tpm_token() { echo '{"tpm2-pin":true}'; }
+    seal_matches() { ((n++ == 0)) && return 1; return 0; }   # changed at first, matches after the re-seal
+    test_pin() { :; }
+    ask_pin() { echo asked >>"$T/asked"; [[ -n $ASKED ]] && printf '%s' "$ASKED"; }
+    systemd-cryptenroll() { printf '%s' "$NEWPIN" >"$T/newpin"; }
+    shred() { rm -f "${@: -1}"; }
+    ASKED=$2; rm -f "$T/newpin" "$T/asked"; cmd_reseal >/dev/null 2>&1
+    cat "$T/newpin" 2>/dev/null )
+}
+rm -f "$T/keys/boot-pin"
+got=$(reseal_run keep 4321)
+check "re-seal, nothing kept yet: asks once, seals that PIN, keeps it root-only" \
+  '[[ $got == 4321 && -f $T/asked && $(cat "$T/keys/boot-pin") == 4321 && $(stat -c %a "$T/keys/boot-pin") == 600 ]]'
+got=$(reseal_run keep "")
+check "re-seal with the PIN kept: no prompt at all, the kept PIN is sealed" '[[ $got == 4321 && ! -f $T/asked ]]'
+got=$(reseal_run ask 9999)
+check "SB_RESEAL_PIN=ask: the kept PIN is removed and it asks again" '[[ $got == 9999 && -f $T/asked && ! -e $T/keys/boot-pin ]]'
+check "install keeps the PIN next to the VM key files unless SB_RESEAL_PIN=ask" \
+  'grep -q "SB_RESEAL_PIN:-keep} == keep" scripts/donkeybox.sh && grep -q ">\"\$KEYS/boot-pin\"" scripts/donkeybox.sh'
+
 # ---- the pieces DonkeyBox wires up ----
 check "service: runs before the login screen (the PIN prompt shows on the start screen)" \
   'grep -q "^Before=display-manager.service" scripts/systemd/donkeybox-secureboot.service && grep -q "donkeybox-secureboot boot" scripts/systemd/donkeybox-secureboot.service'

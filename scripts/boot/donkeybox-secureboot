@@ -31,6 +31,7 @@ conf() { # conf NAME DEFAULT: a setting from the installed DonkeyBox's donkeybox
   v=${v//\"/}; echo "${v:-$2}"
 }
 MOK_PW=$(conf SB_MOK_PASSWORD donkeybox)
+RESEAL_PIN=$(conf SB_RESEAL_PIN keep)   # keep: the boot PIN in $KEYS/boot-pin (root only), re-seals never ask | ask
 quiet=no
 say()  { echo "$(date '+%F %T') $*" >>"$LOG" 2>/dev/null; [[ $quiet == yes ]] || echo "$*"; }
 news() { mkdir -p "$STATE"; printf '%s\n' "$*" >>"$STATE/news.txt"; say "NOTE: $*"; }   # shown once on the desktop
@@ -241,6 +242,10 @@ test_pin() { # practice VMs only: the PIN the launcher types for itself (TEST_PI
   p=$(sed -n 's/^TEST_PIN=//p' "$m/etc/donkeybox/launcher.conf" 2>/dev/null)
   umount "$m"; rmdir "$m"; echo "$p"
 }
+keep_pin() { # SB_RESEAL_PIN=keep: the boot PIN, root only, on the encrypted Ubuntu partition next to the VM key
+  # files (which already open the VM volumes outright, so this adds no new way in). Re-seals then never ask.
+  ( umask 077; install -d -m 700 "$KEYS"; printf '%s' "$1" >"$KEYS/boot-pin.new" && mv -f "$KEYS/boot-pin.new" "$KEYS/boot-pin" )
+}
 ask_pin() { # the boot PIN, typed twice (a typo sealed into the TPM would never be noticed here)
   local a b try
   for try in 1 2 3; do
@@ -256,6 +261,7 @@ ask_pin() { # the boot PIN, typed twice (a typo sealed into the TPM would never 
 
 cmd_reseal() { # [--check]: --check only says whether a re-seal is needed (exit 0 = all good)
   local check=no; [[ ${1:-} == --check ]] && check=yes
+  [[ $RESEAL_PIN == ask && -e $KEYS/boot-pin ]] && { shred -u "$KEYS/boot-pin" 2>/dev/null || rm -f "$KEYS/boot-pin"; say "SB_RESEAL_PIN=ask: the kept boot PIN was removed"; }
   [[ -e /dev/tpmrm0 || -n ${DBX_PCR_DIR:-} ]] || { say "No TPM: nothing to re-seal."; return 0; }
   local v dev tok need=() pinned=no
   for v in win mac; do
@@ -272,7 +278,8 @@ cmd_reseal() { # [--check]: --check only says whether a re-seal is needed (exit 
   local pin="" e
   if [[ $pinned == yes ]]; then
     pin=$(test_pin)
-    [[ -n $pin ]] || pin=$(ask_pin) || pin=""
+    [[ -z $pin && $RESEAL_PIN == keep && -s $KEYS/boot-pin ]] && pin=$(cat "$KEYS/boot-pin")
+    if [[ -z $pin ]] && pin=$(ask_pin) && [[ -n $pin && $RESEAL_PIN == keep ]]; then keep_pin "$pin"; fi
     if [[ -z $pin ]]; then
       news "Secure Boot (or the firmware) changed, so Windows and macOS ask for their recovery passphrase for now. Restart Ubuntu and type your boot PIN when asked, or run: sudo donkeybox-secureboot reseal"
       return 1

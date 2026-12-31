@@ -1706,7 +1706,13 @@ FSTAB
   # laptop gets the same PCR 7 and so the key. systemd-cryptenroll reads the new PIN from $NEWPIN.
   if [[ -e /dev/tpmrm0 ]]; then
     local pin=() how="by TPM"
-    if vm_pin_wanted; then vm_pin_ask; pin=(--tpm2-with-pin=yes); how="by TPM + boot PIN"; fi
+    if vm_pin_wanted; then vm_pin_ask; pin=(--tpm2-with-pin=yes); how="by TPM + boot PIN"
+      # SB_RESEAL_PIN=keep (default): kept root-only next to the VM key files, so the TPM re-seal after a Secure Boot or
+      # firmware change (donkeybox-secureboot) never has to ask for it. ask: nothing stored, it asks once each time.
+      if [[ ${SB_RESEAL_PIN:-keep} == keep ]]; then
+        trace_pause; ( umask 077; printf '%s' "$VM_PIN_VALUE" >"$KEYS/boot-pin" ); trace_resume
+      fi
+    fi
     for v in win mac; do
       [[ -e $(bylabel "donkeybox-$v") && -f $KEYS/$v.key ]] || continue
       trace_pause

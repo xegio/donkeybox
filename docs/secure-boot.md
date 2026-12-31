@@ -13,11 +13,13 @@ you flip the switch in the BIOS and confirm DonkeyBox's key once on a blue scree
    **Allow Microsoft 3rd Party UEFI CA → On** (Ubuntu's shim is signed by that CA; Secured-core ThinkPads ship with it
    off). Save and restart.
 
-The first Ubuntu start after the install asks for the boot PIN once too: putting shim in front of rEFInd changes
-PCR 7 even with Secure Boot off. At the next Ubuntu start after turning Secure Boot on, the start screen asks for your **boot PIN once** (twice, to catch a typo). That re-seals the
-Windows/macOS unlock to the TPM for Secure Boot on. Press Enter to skip: Windows/macOS then ask for their recovery
-passphrase until you type the PIN at a later Ubuntu start (or `sudo donkeybox-secureboot reseal`). A desktop note says
-what happened. Practice runs type the PIN themselves.
+Nothing else to type: the install keeps your boot PIN root-only on the encrypted Ubuntu partition, next to the VM key
+files (which already open the VM volumes outright, so this adds no new way in). Whenever PCR 7 changes (the shim
+DonkeyBox puts in front of rEFInd, Secure Boot on or off, a firmware update), the start-up service re-seals the
+Windows/macOS TPM unlock with it by itself and leaves a desktop note. Rather not keep it? Set `SB_RESEAL_PIN=ask` in
+`/etc/donkeybox/donkeybox.conf`: the kept PIN is removed at the next start, and after each such change the start screen
+asks for it once (twice, to catch a typo; Enter skips, and Windows/macOS then ask for their recovery passphrase until
+you type it at a later start or run `sudo donkeybox-secureboot reseal`). Practice runs type the PIN themselves.
 
 ## What DonkeyBox does (p_secureboot, after the boot picker)
 
@@ -39,7 +41,7 @@ they need no key of ours. So the key only ever signs rEFInd.
 - Signing fails, or the key isn't confirmed: rEFInd stays as it was; keep Secure Boot off. With Secure Boot on and
   rEFInd refused, the firmware falls through to Ubuntu's own entry (or pick Ubuntu in the F12 menu).
 - TPM re-seal skipped or failed: Windows/macOS ask for their recovery passphrase. Nothing is lost.
-- Settings: `SB_MOK=auto` (yes on a real install, no in practice runs) | `yes` | `no`; `SB_MOK_PASSWORD`.
+- Settings: `SB_MOK=auto` (yes on a real install, no in practice runs) | `yes` | `no`; `SB_MOK_PASSWORD`; `SB_RESEAL_PIN=keep` | `ask`.
 
 ## Tested
 

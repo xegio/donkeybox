@@ -9,8 +9,8 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   or in git), signs rEFInd and its drivers, puts it behind Ubuntu's Microsoft-signed shim, and queues the key with
   mokutil. At the next start a blue key screen asks once: Enroll MOK, Continue, Yes, password `donkeybox`
   (`SB_MOK_PASSWORD`). The apt hook re-signs after updates. A start-up service (`donkeybox-secureboot.service`)
-  re-seals the Windows/macOS TPM unlock to the new PCR 7 by itself and leaves a plain desktop note; you type the boot
-  PIN twice once. The recovery passphrase slot is never touched, and with Secure Boot off everything still boots.
+  re-seals the Windows/macOS TPM unlock to the new PCR 7 by itself and leaves a plain desktop note. The boot PIN is
+  kept root-only next to the VM key files so this never asks (`SB_RESEAL_PIN=ask` asks once each time instead). The recovery passphrase slot is never touched, and with Secure Boot off everything still boots.
   `donkeybox --check` and the launcher's recovery prompt say what to do. Tested in a cloud VM with Microsoft-key OVMF
   and a software TPM (`tests/secureboot-vm/`, docs/secure-boot.md); not yet on the real ThinkPad. That rig caught two
   things that would have stopped the real laptop with Secure Boot on: rEFInd needs an SBAT section (now added before
