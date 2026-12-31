@@ -73,6 +73,8 @@ laptop sleeps on lid close, except with the GPU handed over until the laptop tes
   (its 9p root file system doesn't survive suspend), so laptop sleep is recorded there, not done.
   The Dec 31 run also restarted the inner guest with the device handed over: QEMU ended, the device was taken off
   the bus and rescanned, a fresh VM started and saw the device again (restart 1 of 5).
+  Full run Dec 31, 21:28-22:34 UTC: all 20 checks passed in 66 minutes (`ALL PASSED in 3987 s`). Two levels deep the
+  guest agent was too slow to put the guest into S3, so the lid used its fallback and paused the VM.
 - `tests/nested/guest-sleep.sh`: the lid chain end to end at one level, with a real Linux guest and the real guest
   agent: lid closed, guest into S3, laptop sleep command, lid opened, guest woken and carrying on.
 

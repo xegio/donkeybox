@@ -19,4 +19,4 @@ for a in "$@"; do
     *) out+=("$a") ;;
   esac
 done
-exec /usr/bin/qemu-system-x86_64 "${out[@]}" -serial "file:${RIG_OUT:-/mnt/out}/inner.log"
+exec /usr/bin/qemu-system-x86_64 "${out[@]}" -chardev "file,id=dbxrigserial,path=${RIG_OUT:-/mnt/out}/inner.log,append=on" -serial chardev:dbxrigserial

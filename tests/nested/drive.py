@@ -74,13 +74,20 @@ check("lid opened: the guest is woken", waitfor("outer.log", "lid opened: waking
 if s3: check("...and carries on where it was (resumed from S3)", waitfor("inner.log", "INNER RESUMED", 900))
 check("  the handed-over device is still there after sleep", waitfor("inner.log", "TICK", 60))
 r = cmd("device_del", id="tmdisk"); log(f"USB disk unplugged: {r}")
-n_boot = text("inner.log").count("INNER BOOT")
+n_boot = text("inner.log").count("INNER BOOT")   # the inner console log is appended to, one block per boot
+def waitcount(f, s, n, t):
+    end = time.time() + t
+    while time.time() < end:
+        if text(f).count(s) > n: return True
+        time.sleep(5)
+    return False
 touch("go-reboot")
 reset = waitfor("run-windows.log", "resetting the GPU", 1800)
 check("guest restart with the GPU handed over: GPU reset, fresh VM started", reset)
-time.sleep(30)   # the fresh VM starts a new console log
-check("...and the fresh VM has the device again", reset and waitfor("inner.log", "INNER PCI 0x8086:0x10d3", 2400))
-check("...and its guest agent (for the power-off below)", waitfor("inner.log", "QGA running", 600))
+n_pci, n_qga = (text("inner.log").count(x) for x in ("INNER PCI 0x8086:0x10d3", "QGA running"))
+check("...and a fresh VM booted", reset and waitcount("inner.log", "INNER BOOT", n_boot, 2400))
+check("...and it has the device again", reset and waitcount("inner.log", "INNER PCI 0x8086:0x10d3", n_pci, 1200))
+check("...and its guest agent (for the power-off below)", waitcount("inner.log", "QGA running", n_qga, 600))
 touch("go-off")
 check("guest power-off ends run-windows.sh cleanly", waitfor("outer.log", "run-windows.sh ended: rc 0", 1200))
 check("a GPU QEMU can't take fails fast (the launcher's fallback trigger)", waitfor("outer.log", "FALLBACK check", 900)
