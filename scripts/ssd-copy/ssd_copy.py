@@ -38,6 +38,7 @@ IS_WIN = os.name == 'nt'
 LOCK = threading.Lock()
 LOG = collections.deque(maxlen=600)       # (seq, time, kind, text)
 SEQ = [0]
+ERRS = []
 S = {'mode': '', 'phase': 'starting', 'started': time.time(), 'finished': None, 'src_root': '', 'dst': '',
      'bytes_total': 0, 'bytes_done': 0, 'files_total': 0, 'files_done': 0, 'links': 0, 'errors': 0,
      'skipped': 0, 'verify_total': 0, 'verify_done': 0, 'verify_bad': 0, 'rate': 0.0, 'eta': None,
@@ -51,6 +52,7 @@ def log(kind, text):
     with LOCK:
         SEQ[0] += 1
         LOG.append((SEQ[0], time.strftime('%H:%M:%S'), kind, text))
+        if kind == 'err' and len(ERRS) < 10000: ERRS.append(text)   # the report keeps every problem (LOG only the last 600)
     if kind in ('err', 'phase', 'warn'):
         print(f'[{kind}] {text}', flush=True)
 
@@ -497,7 +499,7 @@ def main():
         with open(args.report, 'w', encoding='utf-8') as o:
             json.dump({**summary, 'parts': [{k: p[k] for k in ('id', 'files_total', 'bytes_total', 'links', 'errors',
                        'verify_bad', 'status')} for p in S['jobs']],
-                       'problems': [l for l in LOG if l[2] == 'err']}, o, indent=1)
+                       'problems': ERRS}, o, indent=1)
     if args.exit_when_done: return 130 if STOP.is_set() else (3 if S['errors'] or S['verify_bad'] else 0)
     print('Done. The dashboard stays up; Ctrl+C to quit.')
     try:
