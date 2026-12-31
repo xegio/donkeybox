@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034  # rc is read inside the check strings
 # "Copy from old drive" (scripts/ssd-copy): the launcher with lsblk/findmnt/sudo/mount stubbed (finds the old drive,
 # reopens it read-only, passes the answers on), then ssd_copy.py with the REAL rsync on a made-up tree
-# (copy, hard link kept, check passes, a damaged copy is caught). The rsync part is skipped where rsync is missing.
+# (copy, hard link kept, quick check passes, missing/shortened files caught, --check catches a changed byte). The rsync part is skipped where rsync is missing.
 #   bash tests/test-ssd-copy.sh
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -87,11 +87,16 @@ JSON
   check "  check found 0 problems" 'grep -q " 0 problems" "$d"/cw/_ssd_copy_logs/check-*.txt'
   check "  source untouched" '[[ $(stat -c %h "$s/$cw/books/Book.pdf") == 2 ]] && [[ -e $s/$cw/vector/_crash_backup_1/x ]]'
   printf 'X' | dd of="$d/cw/vector/big.bin" bs=1 seek=5000000 conv=notrunc 2>/dev/null; rm "$d/cw/lib/ab/f7.pdf"
+  check "  quick check by default: no SHA256SUMS" '! ls "$d"/cw/_ssd_copy_logs/SHA256SUMS-* 2>/dev/null'
   py --check-only; rc=$?
-  check "damaged copy caught by the check (exit 3)" '(( rc == 3 ))'
-  check "  both problems listed" 'f=$(ls -t "$d"/cw/_ssd_copy_logs/check-*.txt | head -1); grep -q "DIFFERENT.*vector/big.bin" "$f" && grep -q "missing.*lib/ab/f7.pdf" "$f"'
-  py --checksum; rc=$?
-  check "rerun with --checksum repairs both" '(( rc == 0 )) && cmp -s "$s/$cw/vector/big.bin" "$d/cw/vector/big.bin" && [[ -f $d/cw/lib/ab/f7.pdf ]]'
+  check "quick check: missing file caught (exit 3)" '(( rc == 3 )) && grep -q "missing.*lib/ab/f7.pdf" "$(ls -t "$d"/cw/_ssd_copy_logs/check-*.txt | head -1)"'
+  truncate -s -1 "$d/cw/lib/ab/f9.pdf"
+  sleep 1; py --check-only; rc=$?
+  check "  shortened file caught" 'grep -q "DIFFERENT size.*lib/ab/f9.pdf" "$(ls -t "$d"/cw/_ssd_copy_logs/check-*.txt | head -1)"'
+  sleep 1; py --check-only --check; rc=$?
+  check "full check (--check): changed byte caught too, SHA256SUMS written" '(( rc == 3 )) && grep -q "DIFFERENT content.*vector/big.bin" "$(ls -t "$d"/cw/_ssd_copy_logs/check-*.txt | head -1)" && ls "$d"/cw/_ssd_copy_logs/SHA256SUMS-* >/dev/null'
+  sleep 1; py --checksum --check; rc=$?
+  check "rerun with --checksum repairs all three" '(( rc == 0 )) && cmp -s "$s/$cw/vector/big.bin" "$d/cw/vector/big.bin" && [[ -f $d/cw/lib/ab/f7.pdf ]] && cmp -s "$s/$cw/lib/ab/f9.pdf" "$d/cw/lib/ab/f9.pdf"'
   (( fails )) && cat "$t/py.log"
 fi
 if (( fails == 0 )); then echo "All passed"; else echo "$fails failed"; exit 1; fi

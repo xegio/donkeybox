@@ -9,8 +9,9 @@ Plain rsync does the copying. This script only:
   1. lists the source (read-only) so the dashboard knows the sizes of each folder,
   2. runs rsync, one run per part, and reads rsync's own output for the dashboard
      (current file, bytes, percent, speed, time left, hard links),
-  3. afterwards, a separate CHECK reads both sides (read-only) and compares SHA-256.
-     The check only reports. It never changes, copies or deletes anything.
+  3. afterwards, a separate CHECK (read-only) that only reports, never changes, copies or deletes anything.
+     Default: quick, every file is on the new disk with the same size, nothing read (rsync already checksums
+     each file in transit). --check: the full check, reads both sides and compares SHA-256 (hours).
 Neither step ever writes to the source. rsync is run without any delete or remove option.
 
   Real copy (Ubuntu):   python3 ssd_copy.py --src-root /mnt/oldc
@@ -42,6 +43,7 @@ S = {'mode': '', 'phase': 'starting', 'started': time.time(), 'finished': None, 
      'skipped': 0, 'verify_total': 0, 'verify_done': 0, 'verify_bad': 0, 'rate': 0.0, 'eta': None,
      'jobs': [], 'streams': {}, 'note': '', 'rsync_line': ''}
 RATE = collections.deque(maxlen=30)
+MULT = [1]
 STOP = threading.Event()
 
 
@@ -252,15 +254,19 @@ def check_worker(q, args, results, wname):
                     elif not os.path.samefile(f['dst'], prim['dst']): problem = 'not a hard link on the new disk'
                 with LOCK: S['links'] += 1 if args.rehearse else 0
             else:
-                st = S['streams'][wname] = {'file': f"{f['job']['id']}/{f['rel']}", 'size': f['size'] * (1 if args.rehearse else 2),
+                st = S['streams'][wname] = {'file': f"{f['job']['id']}/{f['rel']}", 'size': f['size'] * MULT[0],
                                             'done': 0, 'job': f['job']['id'], 'count': True}
-                if args.rehearse and not args.read_all:
-                    # quick rehearsal (Beast, Dec 31): size and date only, nothing is read
-                    sst = os.stat(f['src']); a = None
+                if not args.full:
+                    # quick (Beast, Dec 31): nothing is read. Rehearsal: the source's size + date against the listing;
+                    # after a copy: each file is on the new disk with the same size (rsync already checksummed it in transit)
                     with LOCK: S['verify_done'] += f['size']   # (sha() counts this as it reads)
-                    if sst.st_size != f['size'] or sst.st_mtime_ns != f['mtime']: problem = 'changed since the listing'
+                    if args.rehearse:
+                        sst = os.stat(f['src'])
+                        if sst.st_size != f['size'] or sst.st_mtime_ns != f['mtime']: problem = 'changed since the listing'
+                    elif not os.path.exists(f['dst']): problem = 'missing on the new disk'
+                    elif os.stat(f['dst']).st_size != f['size']: problem = 'DIFFERENT size on the new disk'
                 else: a = sha(f['src'], st)
-                if not args.rehearse:
+                if args.full and not args.rehearse:
                     if not os.path.exists(f['dst']): problem = 'missing on the new disk'
                     else:
                         b = sha(f['dst'], st)
@@ -278,14 +284,16 @@ def check_worker(q, args, results, wname):
         results.append((f, a, problem))
         if problem: log('err', f"check {f['job']['id']}/{f['rel']}: {problem}")
         else: log('copy' if args.rehearse else 'check', f"{f['job']['id']}/{f['rel']}  {human(f['size'])}" +
-                  (('  read OK -> NUL' if args.read_all else '  size + date OK (not read)') if args.rehearse else '  same SHA-256'))
-        if args.limit_gb and S['verify_done'] >= args.limit_gb * 1e9 * (1 if args.rehearse else 2):
+                  (('  read OK -> NUL' if args.full else '  size + date OK (not read)') if args.rehearse else
+                   ('  same SHA-256' if args.full else '  there, same size')))
+        if args.limit_gb and S['verify_done'] >= args.limit_gb * 1e9 * MULT[0]:
             log('warn', f'--limit-gb {args.limit_gb} reached: stopping'); STOP.set()
 
 
 def run_check(args, jobs):
     files = [f for j in jobs for f in j['files']]
-    S['verify_total'] = sum(f['size'] for f in files if not f['link_of']) * (1 if args.rehearse else 2)
+    MULT[0] = 2 if args.full and not args.rehearse else 1   # the full check reads both sides
+    S['verify_total'] = sum(f['size'] for f in files if not f['link_of']) * MULT[0]
     q = queue.Queue(); results = []
     big = [f for f in files if f['size'] >= BIG]; small = [f for f in files if f['size'] < BIG]
     qb, qs = queue.Queue(), queue.Queue()
@@ -391,8 +399,10 @@ def main():
     ap.add_argument('--only', help='comma list of job ids from the plan')
     ap.add_argument('--rehearse', action='store_true', help='no rsync, writes nothing: list the source and look at every file (size + date)')
     ap.add_argument('--read-all', action='store_true', help='with --rehearse: also read and hash every source file (slow)')
-    ap.add_argument('--check-only', action='store_true', help='skip rsync, just compare source and copy (read-only)')
-    ap.add_argument('--no-check', action='store_true')
+    ap.add_argument('--check-only', action='store_true', help='skip rsync, just check the copy again (read-only)')
+    ap.add_argument('--check', action='store_true', help='full check after the copy: read both sides and compare SHA-256 '
+                    '(hours; the default check only looks that every file is there with the same size)')
+    ap.add_argument('--no-check', action='store_true', help='no check at all after rsync')
     ap.add_argument('--rsync', default='rsync', help='rsync command (for tests)')
     ap.add_argument('--checksum', action='store_true', help='rsync -c: compare by content, not size+time (slower; use after a check found problems)')
     ap.add_argument('--workers', type=int, default=4, help='parallel readers for small files in the check')
@@ -407,6 +417,7 @@ def main():
         if IS_WIN: args.src_root = 'C:\\'
         else: ap.error('--src-root is required on Linux (where the old drive is mounted read-only)')
     args.src_root = os.path.normpath(args.src_root)
+    args.full = args.read_all if args.rehearse else args.check
     jobs, logdir = load_plan(args.plan, args.src_root, args.dst_cw, args.dst_old,
                              set(args.groups.split(',')), set(args.only.split(',')) if args.only else None)
     S['mode'] = ('TEST (rehearsal, writes nothing' + (')' if args.read_all else ': size + date only, nothing read)')) if args.rehearse else ('CHECK' if args.check_only else 'COPY')
@@ -460,7 +471,8 @@ def main():
         S['phase'] = 'reading' if args.rehearse else 'checking'
         log('phase', ('reading every source file to NUL (rehearsal)' if args.read_all else
                       'looking at every source file: size + date, nothing read (rehearsal)') if args.rehearse else
-            'checking: reading both sides and comparing SHA-256 (read-only)')
+            ('checking: reading both sides and comparing SHA-256 (read-only)' if args.full else
+             'checking: every file on the new disk, same size (quick, nothing read)'))
         results = run_check(args, jobs)
         if not args.rehearse:
             stamp = time.strftime('%Y%m%d-%H%M%S')
@@ -468,9 +480,10 @@ def main():
                 bad = [r for r in results if r[2]]
                 o.write(f'{len(results)} files checked, {len(bad)} problems\n')
                 for f, a, prob in bad: o.write(f"{prob}\t{f['job']['id']}/{f['rel']}\n")
-            with open(os.path.join(logdir, f'SHA256SUMS-{stamp}.txt'), 'w', encoding='utf-8') as o:
-                for f, a, prob in results:
-                    if a: o.write(f"{a}  {f['job']['id']}/{f['rel']}\n")
+            if args.full:
+                with open(os.path.join(logdir, f'SHA256SUMS-{stamp}.txt'), 'w', encoding='utf-8') as o:
+                    for f, a, prob in results:
+                        if a: o.write(f"{a}  {f['job']['id']}/{f['rel']}\n")
 
     for p in S['jobs']:
         if p['status'] in ('waiting', 'copied', 'copying'):

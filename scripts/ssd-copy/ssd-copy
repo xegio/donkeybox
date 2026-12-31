@@ -72,7 +72,7 @@ say "Starting. The dashboard opens in its own window."
 python3 -I "$HERE/ssd_copy.py" "${rehearse[@]}" --src-root "$MNT" --plan "$plan" --dst-cw "$dst" --groups "$groups" --listen "$listen"
 rc=$?
 case $rc in
-  0) say "Done: everything copied and checked, no problems. The list of checksums is in $dst/_ssd_copy_logs" ;;
+  0) say "Done: everything copied, and every file is on the new disk with the same size. Log: $dst/_ssd_copy_logs" ;;
   3) say "Copied, but the check found problems: see $dst/_ssd_copy_logs/check-*.txt. Click the icon again to resume." ;;
   130) say "Stopped. Click the icon again to carry on: rsync skips what is already copied." ;;
   *) say "It stopped early (code $rc; see the lines above). Nothing on the old drive was changed." ;;

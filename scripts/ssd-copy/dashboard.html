@@ -144,7 +144,7 @@ async function tick() {
   $('obar').classList.toggle('stripes', !['done','stopped'].includes(d.phase));
   $('sizes').textContent = `${human(d.bytes_done)} of ${human(d.bytes_total)}`;
   if (d.verify_total) { $('vwrap').style.display = '';
-    $('vlabel').textContent = test ? 'Going through every source file (writes nothing)' : 'Checking: source vs. copy, SHA-256, read-only';
+    $('vlabel').textContent = test ? 'Going through every source file (writes nothing)' : 'Checking the copy (read-only)';
     const vp = 100 * d.verify_done / d.verify_total; $('vbar').style.width = vp + '%';
     $('vtxt').textContent = `${vp.toFixed(1)}% · ${d.verify_bad} mismatched`; }
   $('rline').textContent = d.rsync_line ? 'rsync: ' + d.rsync_line : '';
