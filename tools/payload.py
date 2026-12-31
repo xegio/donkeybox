@@ -258,6 +258,16 @@ def find_local(dirs, pattern, min_size=0):
     return sorted(hits, key=lambda p: os.path.getmtime(p), reverse=True)
 
 
+PRODUCT_KEY = re.compile(r"([A-Z0-9]{5}-){4}[A-Z0-9]{5}")   # as scripts/prep_xml.py, which refuses such an XML
+
+
+def xml_has_key(path):
+    try:
+        return bool(PRODUCT_KEY.search(open(path, encoding="utf-8-sig", errors="replace").read()))
+    except OSError:
+        return False
+
+
 def place(pl, src, rel, sha_expected=None, source="local"):
     """Copy a verified local file into the payload (skips if the payload already holds the same bytes)."""
     if pl.have(rel) and os.path.getsize(pl.p(rel)) == os.path.getsize(src):
@@ -350,6 +360,12 @@ def item_windows(pl, a):
         xmls = [x for x in xmls if x.lower().endswith(".e2e.xml")] or xmls
     else:
         xmls = [x for x in xmls if not x.lower().endswith(".e2e.xml")]
+    # The live session refuses an answer file with a product key (scripts/prep_xml.py, same pattern): skip those here,
+    # or the install stops at "Unattended Windows ISO" after the stick has been built and booted.
+    keyed = [x for x in xmls if xml_has_key(x)]
+    for x in keyed:
+        say(f"SKIP {x}: this answer file contains a product key (DonkeyBox refuses it: make one with the generator's 'Firmware' edition)")
+    xmls = [x for x in xmls if x not in keyed]
     if xmls:
         place(pl, xmls[0], "windows/autounattend.xml", None, "local (your answer file)")
     # Microsoft's links expire: the ISO always comes from a local copy (the download page, guided by Stage 0).

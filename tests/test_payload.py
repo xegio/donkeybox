@@ -163,6 +163,17 @@ class TestMain(Tmp):
         self.assertEqual(read(os.path.join(self.root, "windows", "autounattend.xml")), b"<e2e/>")   # practice: the test one wins
         self.assertIn("MISSING Windows 11 ISO", out)
 
+    def test_answer_file_with_a_product_key_is_skipped(self):
+        src = os.path.join(self.d, "Downloads")
+        write(os.path.join(src, "autounattend.xml"), b"<unattend><Key>ABCDE-12345-FGHIJ-67890-KLMNO</Key></unattend>")
+        rc, out = self.run_main("build", self.root, "--no-fetch", "--only", "windows", "--from", src)
+        self.assertIn("contains a product key", out)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "windows", "autounattend.xml")))
+        write(os.path.join(src, "old", "autounattend.xml"), b"<unattend/>")   # an older key-free one is taken instead
+        os.utime(os.path.join(src, "old", "autounattend.xml"), (1, 1))
+        self.run_main("build", self.root, "--no-fetch", "--only", "windows", "--from", src)
+        self.assertEqual(read(os.path.join(self.root, "windows", "autounattend.xml")), b"<unattend/>")
+
     def test_real_stick_never_takes_the_practice_answer_file(self):
         src = os.path.join(self.d, "Downloads")
         write(os.path.join(src, "autounattend.xml"), b"<unattend/>"); write(os.path.join(src, "sub", "autounattend.e2e.xml"), b"<e2e/>")

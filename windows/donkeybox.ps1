@@ -498,7 +498,13 @@ if (-not $LiveOnly) {
     if (-not $NoFetch -and -not $noWin) {   # both pages are for the Windows VM
         New-Item -ItemType Directory -Force -Path $WebDl | Out-Null
         $haveIso = (Find-WinIso) -or (Get-ChildItem "$P2\windows\*.iso" -ErrorAction SilentlyContinue)
-        $haveXml = (Find-Local 'autounattend(\.e2e)?\.xml') -or (Test-Path "$P2\windows\autounattend.xml")
+        # The answer files payload.py would take: a practice one (.e2e.xml) only for a practice image, and none with a
+        # product key (the live session refuses those, scripts/prep_xml.py). Without one, the generator page opens.
+        $xmlOk = @(foreach ($d in $script:LocalDirs) { Get-ChildItem $d -Recurse -Depth 2 -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '^autounattend(\.e2e)?\.xml$' -and ($TargetImage -or $_.Name -notmatch '\.e2e\.xml$') } })
+        foreach ($x in @($xmlOk)) { if ([IO.File]::ReadAllText($x.FullName) -cmatch '([A-Z0-9]{5}-){4}[A-Z0-9]{5}') { Say "Not using $($x.FullName): it contains a product key (DonkeyBox refuses those)" Yellow } }
+        $xmlOk = @($xmlOk | Where-Object { [IO.File]::ReadAllText($_.FullName) -cnotmatch '([A-Z0-9]{5}-){4}[A-Z0-9]{5}' })
+        $haveXml = ($xmlOk.Count -gt 0) -or (Test-Path "$P2\windows\autounattend.xml")
         if (-not $haveXml) {   # the generator, pre-filled with DonkeyBox's settings (the link inside the sample answer file)
             $gen = [regex]::Match((Get-Content "$KitDir\windows\autounattend.sample.xml" -Raw), '<!--(https://schneegans\.de/windows/unattend-generator/\?[^<]*)-->').Groups[1].Value
             if (-not $gen) { $gen = 'https://schneegans.de/windows/unattend-generator/' }
