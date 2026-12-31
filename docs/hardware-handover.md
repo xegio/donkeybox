@@ -1,0 +1,104 @@
+# Hardware hand-over: the laptop's own hardware to Windows and macOS
+
+Goal (Beast): picking Windows or macOS at power-on hands the whole laptop to that OS, so the Linux underneath is
+invisible. This note says what is handed over, how, what is proven, and what only the real ThinkPad can prove.
+
+Status Dec 31, 2026: built. Proven in the cloud (fake hardware, real QEMU, and a nested VM rig with a virtual
+IOMMU). **Not yet run on the ThinkPad.** The Radeon and the built-in screen can only be proven there (test below).
+
+## What each guest gets
+
+| Hardware | Windows (launcher) | macOS (launcher) | Ubuntu desktop VM window |
+|---|---|---|---|
+| Radeon 860M + built-in screen | **Handed over** (VFIO), vBIOS from the firmware, optional GOP ROM. Falls back to the virtual screen if it fails | No (macOS has no driver for it: software screen) | Stays with Ubuntu |
+| GPU's HDMI audio + the HD Audio chip (speakers, headphone jack) | Handed over with the GPU (only functions alone in their IOMMU group) | Virtual sound card (USB audio, through ALSA) | Virtual sound through PipeWire |
+| Built-in keyboard, TrackPoint | Grabbed by QEMU (input-linux): real keys, nothing reaches Linux | Same | Ubuntu keeps them |
+| Touchpad (I2C, can't be handed over as a device) | Forwarded as a mouse: move, tap = click, two-finger tap = right click, two-finger scroll. No Windows gestures | Same. No Mac gestures | Ubuntu keeps it |
+| Lid | Close: Windows sleeps (S3, through its guest agent), then the laptop sleeps. Open: both wake | Close: VM paused, laptop sleeps. Open: carries on | Ubuntu's own |
+| Power button | Short press: clean Windows shutdown, then power off. Long press: off | Same | Ubuntu's own |
+| Sleep from the Start menu | Windows sleeps, the laptop follows, any key/lid wakes both | macOS sleep in a VM is unreliable: use the lid | n/a |
+| Hibernation | Works (Windows' own, onto its disk). The laptop powers off; the next Windows boot resumes it | No (shut down instead) | n/a |
+| Battery nearly empty (5%) | Windows hibernates | Clean shutdown | Ubuntu's own |
+| Fingerprint reader (Goodix 27c6:6594) | Handed over (USB): Windows Hello | No driver | Ubuntu keeps it |
+| Cameras (RGB, IR) | Handed over (USB): Hello face, calls | RGB camera handed over (USB) | Ubuntu keeps them |
+| Bluetooth (MediaTek, USB) | Handed over | No driver | Ubuntu keeps it |
+| USB devices plugged in outside | Every one, while plugged in (hot-plug). Never one Linux has mounted | Same (a Time Machine drive for Migration Assistant) | **USB drives** plugged in while the VM runs go to it; mice etc. stay with Ubuntu |
+| Wi-Fi | Stays with the launcher (it carries the VM's network) | Same | Ubuntu |
+| Battery level / AC in the guest | Not shown in the guest: QEMU has no virtual battery yet (patches posted upstream, not merged) | Same | |
+| Brightness keys | Work only if Windows' AMD driver owns the panel (GPU handed over). Laptop test | Software screen: no real brightness | Ubuntu |
+
+Security (launcher-vm-design.md): only what the guest needs. Never the NVMe, the Wi-Fi card or the PSP. A USB drive
+Linux has mounted is never handed over. The Ubuntu partition stays locked and unseen.
+
+## How it works
+
+- `scripts/vm/hostdev.sh`: finds and hands over devices. GPU: the AMD display function plus every audio function in
+  its slot whose IOMMU group is clean; lets go of the firmware's boot screen (simpledrm/efifb); binds to vfio-pci;
+  gives everything back (amdgpu) on failure. vBIOS read fresh from the ACPI VFCT table at each boot. USB: the
+  laptop's own devices by kind (fingerprint by ID, cameras, Bluetooth), internal = "fixed" port. Input: keyboard,
+  TrackPoint, touchpad, lid by name.
+- `scripts/vm/handover.py`: runs next to QEMU. USB hot-plug (QMP `device_add usb-host`), touchpad to mouse, lid,
+  sleep, wake, low battery, QMP event log, last shutdown reason.
+- `scripts/vm/run-windows.sh --fullscreen --gpu PCI,...` / `run-macos.sh --fullscreen`: build the QEMU line.
+- `scripts/launcher/donkeybox-launch`: on the Windows entry tries the GPU (3-second "press any key for the virtual
+  screen"), runs Windows without cage when the GPU is handed over, falls back to the virtual screen when QEMU
+  refuses the GPU within a minute, and skips the GPU by itself after two starts in a row that didn't end cleanly.
+  The launcher image keeps amdgpu unloaded at boot (it's loaded by hand for the virtual screen) and lets the
+  hand-over helper own the lid.
+- GPU reset workaround: AMD iGPUs don't reset cleanly. With the GPU handed over QEMU runs with `-no-reboot`; a
+  Windows restart ends QEMU, the GPU is taken off the PCI bus and rescanned, and Windows starts with a fresh QEMU
+  (at most 5 in a row). A shutdown powers the laptop off, so every cold boot starts the GPU from scratch.
+- Windows side (`DonkeyBox-Setup.cmd`): hibernation on and shown in the power menu, Fast Startup off. The guest
+  agent comes with the VirtIO guest tools (already installed).
+
+Settings (in the VM's `vm.conf`, optional): `GPU_PASSTHROUGH=auto|no`, `LID_HOST_SUSPEND=auto|yes|no` (auto: the
+laptop sleeps on lid close, except with the GPU handed over until the laptop test proves that), `USB_HOTPLUG=yes|no`,
+`USB_INTERNAL=vid:pid,...` (replaces the automatic list), `BATTERY_HIBERNATE=5`. The GOP ROM goes in
+`STATE/gpu/gop.rom` (see below).
+
+## Proven in the cloud (Dec 31)
+
+- `tests/test_handover.py`: USB hot-plug (late drive in, unplug out, mounted drive refused, refused device not
+  retried), desktop mode (only drives plugged in after start), touchpad (move, tap, two-finger tap, scroll), lid
+  (pause + laptop sleep + resume), guest sleeping by itself, low battery, shutdown reason; vBIOS extraction; GOP ROM
+  building; and the same QMP commands against a real QEMU (which showed the touchpad must target QEMU's active
+  mouse, switched to the USB one, since macOS has no PS/2 driver).
+- `tests/test-hostdev.sh`: the QEMU lines on a fake ThinkPad sysfs (GPU + audio + vBIOS + GOP, IOMMU group refusal,
+  USB per guest, input), the GPU reset loop, macOS.
+- `tests/nested/run.sh`: an outer VM with an emulated IOMMU plays the laptop; DonkeyBox's own scripts hand a PCI
+  device, a USB disk plugged in later, the keyboard, a touchpad and a lid to an inner VM. Results in the PR.
+
+## Needs the real laptop
+
+1. Whether the Radeon 860M lights the **built-in screen** from Windows (the big unknown; it has only been shown over
+   HDMI on mini PCs), with or without the GOP ROM.
+2. Windows' AMD driver without Code 43; brightness keys; 2.8K at 120 Hz.
+3. Windows restart with the GPU (the reset workaround).
+4. Laptop sleep with the GPU handed over (then `LID_HOST_SUSPEND` can default to yes there too).
+5. Fingerprint (Windows Hello), cameras, Bluetooth in Windows; the camera in macOS.
+6. Touchpad feel (speed, scroll direction), the lid, the power button.
+7. Speakers: whether passing the HD Audio function is enough or the AMD audio coprocessor is needed too.
+
+### Test plan (from the stick; the internal SSD is never touched)
+
+Step 1, read-only, 2 minutes: boot the DonkeyBox stick's live Ubuntu, open a terminal:
+`sudo bash /path/to/donkeybox/scripts/vm/handover-check.sh`. It lists the IOMMU groups, whether the Radeon and its
+audio can be handed over, the vBIOS, the USB and input devices each guest would get. Copy the result file into the
+project.
+
+Step 2, 10 minutes: reboot the stick with `modprobe.blacklist=amdgpu` (GRUB menu, `e`, add it to the linux line,
+Ctrl+X), SSH in from the Mac, run `sudo bash handover-check.sh --gpu Win11.iso`. The screen goes black; within two
+minutes the built-in screen should show the TianoCore logo and Windows Setup. That answers item 1.
+
+- Black but QEMU runs: get the GOP driver. Download Lenovo's BIOS update for the P14s Gen 6 AMD, unpack its image,
+  `UEFIExtract IMAGE all`, then `python3 scripts/vm/gop-rom.py --dump IMAGE.dump 1002 <device id> gop.rom`, and run
+  step 2 again with `--gop gop.rom`. Still black: Windows can drive an external monitor only; Windows keeps the
+  virtual screen on the laptop panel (`GPU_PASSTHROUGH=no`).
+- QEMU refuses (IOMMU/DMA error in the log): passthrough is blocked on this hardware; same fallback.
+
+Step 3 (if step 2 lit the screen): the real install's Windows entry, with the AMD driver from Windows Update; then
+items 2-7 above. About an hour.
+
+Fable's review (Dec 22) put it plainly: this one test decides whether the separate launcher earns its keep. If the
+built-in screen doesn't light, the alternative is the Ubuntu kiosk mode (the Windows icon boots Ubuntu and shows
+the VM full screen), which gets Wi-Fi, battery and sleep for free but unlocks Ubuntu while Windows runs.

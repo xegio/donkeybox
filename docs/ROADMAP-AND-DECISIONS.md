@@ -178,7 +178,9 @@ Still open, in rough order of value:
 - Windows activation in a VM with the firmware key (MSDM): unproven. Fallback is phone/support activation.
 - Secure Boot on: sign rEFInd with an own key (one-time MokManager enrollment) or use GRUB's menu; re-seal the TPM
   (PCR 7) after turning it on, from the launcher's boot path.
-- Radeon 860M passthrough to Windows on the launcher path: untested.
+- Hardware hand-over (Radeon 860M, keyboard, touchpad, lid/sleep/hibernation, fingerprint, cameras, Bluetooth, USB
+  hot-plug) is built (Dec 31, docs/hardware-handover.md) and proven in a nested cloud rig; the Radeon driving the
+  built-in screen needs the real-laptop test (scripts/vm/handover-check.sh from the stick).
 - Launcher B (A/B images for safe launcher updates): reserved, not built.
 - Where the log server (Loki + Grafana, `tools/logstack`) lives long term.
 - Leaderboard: a pre-filled GitHub issue + an Action (no token in the public installer), or skip it.

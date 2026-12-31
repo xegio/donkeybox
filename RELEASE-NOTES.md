@@ -4,6 +4,19 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Hardware hand-over** (Dec 31, `docs/hardware-handover.md`): the Windows and macOS boot entries now hand the
+  laptop's own hardware to the guest. Windows: the Radeon 860M and its audio (VFIO, vBIOS read from the firmware's
+  VFCT table at each boot, optional AMD GOP ROM from Lenovo's BIOS via `scripts/vm/gop-rom.py`, a Windows restart
+  becomes a GPU reset + fresh QEMU, automatic fallback to the virtual screen, "press any key for the virtual screen"
+  for 3 seconds), fingerprint reader, cameras, Bluetooth. Both: the built-in keyboard and TrackPoint (QEMU
+  input-linux), the touchpad as a mouse (tap, two-finger tap, two-finger scroll), every USB device plugged in
+  outside (hot-plug, e.g. a Time Machine drive for Migration Assistant), the lid (Windows sleeps through its guest
+  agent, macOS pauses, then the laptop sleeps), hibernation (Windows), low battery (Windows hibernates, macOS shuts
+  down). From the Ubuntu desktop the GPU stays with Ubuntu, and USB drives plugged in while a VM runs go to it.
+  Windows: hibernation on, Fast Startup off. Launcher image: python3/pciutils/usbutils, amdgpu held back at boot,
+  logind leaves the lid alone. Tests: `tests/test-hostdev.sh`, `tests/test_handover.py` (also against a real QEMU),
+  and `tests/nested/` (a VM with an emulated IOMMU hands a PCI device, a USB disk, keyboard, touchpad and lid to a
+  VM inside it). The real-laptop check: `scripts/vm/handover-check.sh` from the stick. Not yet run on the laptop.
 - **"Copy from old drive" desktop icon** (Dec 31): click it to copy your files off the old laptop's Windows drive
   (in a USB enclosure). It finds the NTFS partition that holds `Users/<you>/Downloads/claude_work/ssd_copy/copy-plan.json`,
   mounts it read-only (a writable mount from the file manager is closed and reopened read-only), asks where to copy

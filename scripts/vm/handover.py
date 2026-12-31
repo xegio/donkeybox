@@ -100,7 +100,8 @@ class QGA:
             s.close(); return r
         except (OSError, ValueError):
             return None
-    def alive(self): r = self.call("guest-ping", timeout=3); return bool(r) and "return" in r
+    def alive(self):   # Windows answers in milliseconds; DBX_QGA_TIMEOUT for slow test rigs
+        r = self.call("guest-ping", timeout=float(os.environ.get("DBX_QGA_TIMEOUT", "5"))); return bool(r) and "return" in r
 
 # ---------------------------------------------------------------------------------------------------------------------
 def rd(path, default=""):
@@ -295,8 +296,9 @@ class Power:
         if self.guest == "windows" and self.qga.alive():
             self.suspend_evt.clear(); self.how = "guest"
             self.qga.call("guest-suspend-ram", expect_reply=False)   # Windows answers nothing: it goes to sleep
-            ok = self.suspend_evt.wait(60)
-            log("Windows is asleep (S3)" if ok else "Windows didn't go to sleep within 60 s: pausing the VM instead")
+            wait = float(os.environ.get("DBX_SLEEP_WAIT", "60"))
+            ok = self.suspend_evt.wait(wait)
+            log("Windows is asleep (S3)" if ok else f"Windows didn't go to sleep within {wait:.0f} s: pausing the VM instead")
         if not ok:
             r = self.qmp.cmd("stop"); self.how = "paused"
             log("VM paused" + ("" if "return" in r else f" (QMP: {r['error'].get('desc')})"))

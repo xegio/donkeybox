@@ -75,7 +75,7 @@ Locking (both paths):
 - The VM volume is opened exclusively: `flock` on the block device from `vmctl` plus a dirty marker on the volume, so a crashed run is detected.
 - Across a cold boot there is no overlap because only one OS is on the metal. The real risk is running the same volume twice inside Ubuntu, for example direct and nested together; the flock refuses that.
 - No warning is needed in the desktop launcher if the lock handles it; the second start just says "already running".
-- Disable Windows Fast Startup and hibernation, otherwise the disk is left in a half-saved state when switching between ways. For macOS, always shut down, never suspend.
+- Windows Fast Startup is off (it only half shuts down). Hibernation is on since Dec 31 (Beast wants sleep and hibernation to work): Windows hibernates onto its own disk and resumes at its next boot. Resume it the same way it hibernated: hibernated from the boot menu (with the GPU), start it from the boot menu again, not from the Ubuntu desktop. macOS: sleep only by pausing the VM (lid), no hibernation. Details: docs/hardware-handover.md.
 - Ubuntu opens only the VM's own LUKS volume, with its keyfile slot; the launcher is never unlocked or mounted.
 
 ## AMD hardware specifics: GPU, macOS, virtualization settings
@@ -84,6 +84,7 @@ Locking (both paths):
 - Requirements: the iGPU's VBIOS/GOP ROM extracted from the firmware (ACPI VFCT table) and given to QEMU, plus its HDMI/DP audio function passed alongside. The launcher must not load amdgpu (bind the device to vfio-pci at boot).
 - Reset bug: AMD iGPUs often cannot reset cleanly after the VM stops. That suits this design: when Windows shuts down, the launcher powers the laptop off instead of restarting the VM.
 - Brightness keys, the internal panel's power management and suspend may not work through passthrough. Fallback if it fails: virtio-gpu with basic 2D, usable for office work, no gaming or 3D.
+- Built Dec 31 (docs/hardware-handover.md): the launcher binds the GPU at runtime (amdgpu held back at boot), vBIOS from VFCT, optional GOP ROM, a Windows restart becomes a GPU reset + fresh QEMU, automatic fallback to the virtual screen. The built-in screen from a guest is the one thing still unproven.
 - No SR-IOV on the 860M, so no sharing the GPU between host and guest.
 
 **macOS on Zen 5**

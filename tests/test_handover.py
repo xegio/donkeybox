@@ -183,6 +183,48 @@ def test_desktop_mode(tmp):
     finally:
         qmp.close(); p.kill()
 
+class FakeQGA:
+    """A Windows guest agent: answers guest-sync/guest-ping, records suspend requests and (like Windows) goes to sleep:
+    the fake QMP then reports SUSPEND."""
+    def __init__(self, path, qmp):
+        self.cmds, self.qmp = [], qmp
+        self.s = socket.socket(socket.AF_UNIX); self.s.bind(path); self.s.listen(4)
+        threading.Thread(target=self.serve, daemon=True).start()
+    def serve(self):
+        while True:
+            c, _ = self.s.accept(); f = c.makefile("rw")
+            for line in f:
+                m = json.loads(line); self.cmds.append(m["execute"])
+                if m["execute"] == "guest-sync": f.write(json.dumps({"return": m["arguments"]["id"]}) + "\n"); f.flush()
+                elif m["execute"] == "guest-ping": f.write('{"return": {}}\n'); f.flush()
+                elif m["execute"] == "guest-suspend-ram": threading.Timer(0.5, self.qmp.event, ["SUSPEND"]).start()
+            c.close()
+
+def test_windows_sleep(tmp):
+    sysd = f"{tmp}/sys3"; os.makedirs(f"{sysd}/class/power_supply/BAT0")
+    for k, v in dict(type="Battery", capacity="50", status="Discharging").items():
+        open(f"{sysd}/class/power_supply/BAT0/{k}", "w").write(v)
+    qmp = FakeQMP(f"{tmp}/qmp3.sock"); qga = FakeQGA(f"{tmp}/qga3.sock", qmp); state = f"{tmp}/state3"; os.makedirs(state)
+    lid = f"{tmp}/lid3"; os.mkfifo(lid)
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmp3.sock", "--state", state,
+                          "--guest", "windows", "--qga", f"{tmp}/qga3.sock", "--usb", "none", "--lid", lid, "--host-suspend", "yes"],
+                         env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.2", DBX_SUSPEND_CMD=f"echo slept >>{tmp}/suspended3"),
+                         stderr=open(f"{tmp}/h3.log", "w"))
+    lidw = os.open(lid, os.O_WRONLY)
+    try:
+        wait(lambda: qmp.named("qmp_capabilities"))
+        os.write(lidw, ev(5, 0, 1) + ev(0, 0, 0))
+        check("Windows, lid closed: asked to sleep through its guest agent (S3), not paused",
+              wait(lambda: "guest-suspend-ram" in qga.cmds) and wait(lambda: os.path.exists(f"{tmp}/suspended3")) and not qmp.named("stop"))
+        os.write(lidw, ev(5, 0, 0) + ev(0, 0, 0))
+        check("Windows, lid opened: woken from S3 (system_wakeup)", wait(lambda: qmp.named("system_wakeup")))
+        open(f"{sysd}/class/power_supply/BAT0/capacity", "w").write("3")
+        check("Windows, battery 3%: hibernates through its guest agent (not a shutdown)",
+              wait(lambda: "guest-suspend-disk" in qga.cmds, 15) and not qmp.named("system_powerdown"))
+    finally:
+        qmp.close(); p.kill(); os.close(lidw)
+    print(open(f"{tmp}/h3.log").read())
+
 def test_real_qemu(tmp):
     """The QMP commands handover.py sends, against a real QEMU (no guest OS needed): QEMU must accept them."""
     q = shutil.which("qemu-system-x86_64")
@@ -221,7 +263,7 @@ def test_real_qemu(tmp):
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="dbx-handover-")
     try:
-        test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_real_qemu(tmp)
+        test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_windows_sleep(tmp); test_real_qemu(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\n" + (f"{len(FAILS)} FAILED: {FAILS}" if FAILS else "all hand-over checks passed"))

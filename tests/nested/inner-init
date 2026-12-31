@@ -1,0 +1,32 @@
+#!/bin/sh
+# The stand-in "Windows" inside the rig: reports every PCI device, USB device, key and mouse event it gets, runs the
+# QEMU guest agent (so the lid can put it to sleep, as with Windows), and restarts once (the GPU reset workaround).
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+say() { echo "INNER $*"; }
+for m in $(cat /mod/load); do insmod /mod/$m 2>/dev/null; done
+say "BOOT $(cat /proc/cmdline | grep -o 'dbx_name=[^ ]*')"
+for d in /sys/bus/pci/devices/*; do say "PCI $(cat $d/vendor):$(cat $d/device) ${d##*/}"; done
+port=""; for p in /sys/class/virtio-ports/*; do [ "$(cat $p/name 2>/dev/null)" = org.qemu.guest_agent.0 ] && port=/dev/${p##*/}; done
+[ -n "$port" ] && { qemu-ga -m virtio-serial -p "$port" -d -f /run/qga.pid -t /run && say "QGA running on $port"; }
+for e in /sys/class/input/event*; do
+  n=$(cat $e/device/name); say "INPUT ${e##*/} $n"
+  ( hexdump -n 24 /dev/input/${e##*/} >/dev/null && say "EVENT from $n" ) &
+done
+seen=""
+t=0
+while [ $t -lt 3000 ]; do
+  for d in /sys/bus/usb/devices/*; do
+    [ -f $d/idVendor ] || continue; id="$(cat $d/idVendor):$(cat $d/idProduct)"
+    case " $seen " in *" $id "*) ;; *) seen="$seen $id"; say "USB $id $(cat $d/product 2>/dev/null)";; esac
+  done
+  for e in /sys/class/input/event*; do
+    case " $seen " in *" ${e##*/} "*) ;; *) seen="$seen ${e##*/}"; n=$(cat $e/device/name); say "INPUT ${e##*/} $n"
+      ( hexdump -n 24 /dev/input/${e##*/} >/dev/null && say "EVENT from $n" ) & ;; esac
+  done
+  # The kernel counts finished sleeps: one more = it slept and woke up again (S3, asked for through the guest agent).
+  ok=$(cat /sys/power/suspend_stats/success 2>/dev/null || echo 0)
+  [ "$ok" != "${last:-0}" ] && say "RESUMED (sleep number $ok)"
+  last=$ok
+  [ $((t % 20)) = 0 ] && say "TICK $t"
+  sleep 1; t=$((t + 1))
+done
