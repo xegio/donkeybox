@@ -1,0 +1,79 @@
+#!/bin/bash
+# "Copy from old drive" (desktop icon): copy the old laptop's files off its old Windows drive in a USB enclosure.
+# Plain rsync does the copy (ssd_copy.py runs it and shows its progress in a dashboard window).
+# The old drive is mounted READ-ONLY, so nothing on it can change. Rerun to resume or to check again.
+# What to copy comes from the plan on the old drive: Users/<you>/Downloads/claude_work/ssd_copy/copy-plan.json
+set -uo pipefail
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+MNT=${DBX_OLD_MNT:-/mnt/old-drive}   # (tests point it elsewhere)
+PLAN_GLOB='Users/*/Downloads/claude_work/ssd_copy/copy-plan.json'
+mounted_here=no
+trap 'true' INT   # Ctrl+C stops the copy, not this window (a handler, not an ignore: python still gets Ctrl+C)
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+bye() { # keep the terminal open so the last words can be read
+  local rc=${1:-0}
+  [[ $mounted_here == yes ]] && sudo umount "$MNT" 2>/dev/null && echo "The old drive is unmounted; you can unplug it."
+  echo; read -rp "Press Enter to close this window. " _ || true
+  exit "$rc"
+}
+fail() { printf '\n\033[31m%s\033[0m\n' "$*"; bye 1; }
+
+plan_in() { compgen -G "$1/$PLAN_GLOB" | head -n1; }
+
+say "Copy from old drive"
+echo "This copies your files from the old drive with rsync. The old drive is only read, never written."
+command -v rsync >/dev/null || { echo "rsync is missing: installing it (needs the network)."; sudo apt-get install -y rsync >/dev/null || fail "Could not install rsync. Connect to the network and try again."; }
+
+# 1. Find the old Windows partition: NTFS, holding the copy plan. Already mounted read-only is fine.
+plan="" dev=""
+while read -r name fstype mp; do
+  [[ $fstype == ntfs ]] || continue
+  mp=${mp//\\x20/ }
+  if [[ -n $mp ]]; then
+    p=$(plan_in "$mp")
+    [[ -n $p ]] || continue
+    if findmnt -no OPTIONS --target "$mp" | tr , '\n' | grep -qx ro; then plan=$p; MNT=$mp; dev=$name; break; fi
+    echo "The old drive ($name) is open for writing at $mp. Closing it to open it again read-only."
+    udisksctl unmount -b "$name" >/dev/null 2>&1 || sudo umount "$name" || fail "Could not unmount $name. Close any window showing it and try again."
+  fi
+  sudo mkdir -p "$MNT"
+  o=ro,uid=$(id -u),gid=$(id -g)   # read-only; every file readable by you (NTFS permissions mean nothing here)
+  if sudo mount -t ntfs3 -o "$o" "$name" "$MNT" 2>/dev/null || sudo mount -t ntfs-3g -o "$o" "$name" "$MNT" 2>/dev/null; then
+    p=$(plan_in "$MNT")
+    if [[ -n $p ]]; then plan=$p; dev=$name; mounted_here=yes; break; fi
+    sudo umount "$MNT"
+  else
+    echo "Could not open $name (if it is the old Windows drive: start Windows once and shut down with Shift + Shut down)."
+  fi
+done < <(lsblk -rnpo NAME,FSTYPE,MOUNTPOINT)
+[[ -n $plan ]] || fail "No old drive found with a copy plan ($PLAN_GLOB). Is the enclosure plugged in?"
+echo "Old drive: $dev, read-only at $MNT"
+echo "Plan:      ${plan#"$MNT"/}"
+
+# 2. Where to: one setting (the plan's own default is ~/claude_work).
+echo
+read -rp "Copy into which folder? [~/claude_work] " dst || true
+dst=${dst:-~/claude_work}; dst=${dst/#\~/$HOME}
+read -rp "Also copy the optional extras listed in the plan? [y/N] " x || true
+groups=must; [[ ${x,,} == y* ]] && groups=must,optional
+read -rp "Show the dashboard on your phone too (home Wi-Fi, port 8800)? [y/N] " x || true
+listen=127.0.0.1
+if [[ ${x,,} == y* ]]; then
+  listen=0.0.0.0
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || true)
+  echo "On the phone: http://${ip:-THIS-LAPTOP-IP}:8800/"
+fi
+
+# 3. Copy. ssd_copy.py shows the sizes and free space and asks you to type yes first.
+#    When it's done the dashboard stays up: press Ctrl+C here to finish.
+say "Starting. The dashboard opens in its own window."
+python3 -I "$HERE/ssd_copy.py" --src-root "$MNT" --plan "$plan" --dst-cw "$dst" --groups "$groups" --listen "$listen"
+rc=$?
+case $rc in
+  0) say "Done: everything copied and checked, no problems. The list of checksums is in $dst/_ssd_copy_logs" ;;
+  3) say "Copied, but the check found problems: see $dst/_ssd_copy_logs/check-*.txt. Click the icon again to resume." ;;
+  130) say "Stopped. Click the icon again to carry on: rsync skips what is already copied." ;;
+  *) say "It stopped early (code $rc; see the lines above). Nothing on the old drive was changed." ;;
+esac
+bye "$rc"

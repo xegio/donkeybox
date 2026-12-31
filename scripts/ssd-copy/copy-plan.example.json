@@ -1,0 +1,18 @@
+{
+  "_about": "Example plan for ssd_copy.py. Put your own as Users/<you>/Downloads/claude_work/ssd_copy/copy-plan.json on the old drive: the desktop icon finds it there. One rsync run per job; keep a folder tree with hard links in ONE job (rsync -H keeps links only within a run). exclude/include are paths relative to the job's src (globs allowed). parts only split the dashboard bars by top folder. group: must (always) or optional (asked).",
+  "vars": {
+    "SRC_HOME": "${SRC_ROOT}/Users/you",
+    "SRC_CW": "${SRC_HOME}/Downloads/claude_work",
+    "DST_CW": "~/claude_work",
+    "DST_OLD": "~/old-laptop"
+  },
+  "log_dir": "${DST_CW}/_ssd_copy_logs",
+  "jobs": [
+    {"id": "claude_work", "title": "claude_work", "group": "must", "src": "${SRC_CW}", "dst": "${DST_CW}",
+     "exclude": ["_ssd_copy_logs", "tools/venv"], "parts": [["documents", "Documents"], ["photos", "Photos"]]},
+    {"id": "ssh", "title": "SSH keys", "group": "must", "private": true,
+     "src": "${SRC_HOME}/.ssh", "dst": "${DST_OLD}/.ssh"},
+    {"id": "desktop", "title": "Windows Desktop", "group": "optional",
+     "src": "${SRC_HOME}/Desktop", "dst": "${DST_OLD}/Desktop"}
+  ]
+}

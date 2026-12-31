@@ -958,7 +958,7 @@ VM_DIR=/var/lib/donkeybox
 KEYS=/etc/donkeybox/keys
 
 p_deps_host() {
-  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode xorriso curl   # xorriso: the Extras disc (extras_iso); curl: an offline install has none (autoinstall packages need the network)
+  run_apt "Install VM packages" install -y mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode xorriso curl rsync   # rsync: the "Copy from old drive" icon; xorriso: the Extras disc (extras_iso); curl: an offline install has none (autoinstall packages need the network)
 }
 
 # Recovery passphrases for the VM volumes, asked once at the start of the installed stage and held in memory only,
@@ -1398,6 +1398,20 @@ dk_shortcut() { # Donkey Kong in one click: desktop icon, app grid, dock (Beast:
   ok "$name is one click away: desktop icon, dock and app grid"
 }
 
+ssd_copy_shortcut() { # "Copy from old drive" desktop icon: rsync the old laptop's files off its old drive (OLD_DRIVE_COPY)
+  # Clicked, it finds the old Windows drive (USB enclosure), mounts it read-only and runs the copy plan stored on it.
+  local d=/usr/share/applications/donkeybox-ssd-copy.desktop home; home=$(eval echo "~$LIVE_USER")
+  [[ ${OLD_DRIVE_COPY:-yes} == yes ]] || { rm -f "$d" "$home/Desktop/donkeybox-ssd-copy.desktop"; return 0; }
+  chmod 755 "$REPO/scripts/ssd-copy/ssd-copy"
+  printf '[Desktop Entry]\nType=Application\nName=Copy from old drive\nComment=Copy your files off the old laptop drive with rsync (the old drive is only read)\nExec=gnome-terminal --title="Copy from old drive" --geometry=110x30 -- bash %s\nIcon=drive-harddisk-usb\nCategories=Utility;\nTerminal=false\n' \
+    "$REPO/scripts/ssd-copy/ssd-copy" >"$d"
+  install -d -o "$LIVE_USER" -g "$LIVE_USER" "$home/Desktop"
+  install -m 755 -o "$LIVE_USER" -g "$LIVE_USER" "$d" "$home/Desktop/donkeybox-ssd-copy.desktop"
+  as_user gio set "$home/Desktop/donkeybox-ssd-copy.desktop" metadata::trusted true 2>/dev/null || true
+  command -v rsync >/dev/null || apt-get install -y -q rsync >>"$LOG_FILE" 2>&1 || warn "rsync isn't installed: the copy icon installs it when clicked (needs the network)"
+  ok "Copy from old drive: desktop icon ready"
+}
+
 extras_iso() { # "DonkeyBox Extras" disc for the VMs: your ROM + the Donkey Kong and Claude installers.
   # A read-only CD on each VM's encrypted state volume (the launcher sees it too); never shared writable.
   local tree v
@@ -1617,7 +1631,7 @@ p_cleanup() {
   grep -q donkeybox-exchange /etc/fstab || echo "PARTLABEL=donkeybox-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=$(id -u "$LIVE_USER"),gid=$(id -g "$LIVE_USER"),nofail 0 0" >>/etc/fstab
   mountpoint -q /srv/exchange || mount /srv/exchange
   grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
-  dk_shortcut; extras_iso
+  dk_shortcut; ssd_copy_shortcut; extras_iso
   rm -f /etc/xdg/autostart/donkeybox.desktop
   # Test runs: the test password stays nowhere once the install is done.
   # (|| true: a real install has no such line, and "nothing found" must not count as a failure)
@@ -1888,7 +1902,7 @@ installed_main() {
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
     # Finished before Claude was part of DonkeyBox, or its step failed (soft): add it now, still as a soft step (N3).
     if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then soft_phase claude "Claude Code + desktop app" p_claude; else soft_clear claude; fi
-    dk_shortcut; extras_iso
+    dk_shortcut; ssd_copy_shortcut; extras_iso
     phase battery "Battery charge limit" p_battery
     hwcheck
     # Finished before the boot menu existed: add it now.

@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SSD copy</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Aleo:ital@0;1&family=Poppins:wght@600&display=swap');
+:root {
+  --page:#f5eee2; --text:#2a211b; --line:#ddd0bd; --link:#7a3a23; --panel:#ede3d3;
+  --main:#b26143; --gold:#b5925a; --sage:#5f6b4f; --slate:#5a7288; --plum:#805d6d; --track:#e4d8c6;
+  --code-bg:#302a28; --code-line:#574c48; --code:#a8be7e; --code-key:#cfdfa6; --code-note:#a3b187;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --page:#1c1714; --text:#f3eade; --line:#40362e; --link:#e4ae9b; --panel:#251f1b; --track:#332a24; }
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--page); color:var(--text); font:16.5px/1.65 Aleo, Georgia, serif; }
+main { max-width:1180px; margin:0 auto; padding:18px 18px 40px; }
+h1,h2 { font-family:Poppins, Arial, sans-serif; font-weight:600; line-height:1.25; margin:0; }
+h1 { font-size:26px; }
+h2 { font-size:16px; color:var(--link); margin:22px 0 8px; }
+.top { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; justify-content:space-between; }
+.chip { font-family:Poppins, Arial, sans-serif; font-size:12.5px; padding:2px 10px; border-radius:20px; color:#fff; background:var(--main); white-space:nowrap; }
+.chip.test { background:var(--slate); } .chip.done { background:var(--sage); } .chip.bad { background:#7a3a23; }
+.chip.wait { background:transparent; color:var(--text); border:1px solid var(--line); }
+.chip.gold { background:var(--gold); color:#1c1714; }
+.paths { font-size:14px; margin-top:4px; overflow-wrap:anywhere; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+.bar { height:14px; background:var(--track); border-radius:7px; overflow:hidden; position:relative; }
+.bar > i { display:block; height:100%; width:0; background:var(--main); border-radius:7px; transition:width .8s ease; }
+.bar.big { height:26px; border-radius:13px; } .bar.big > i { border-radius:13px; }
+.bar.verify > i { background:var(--sage); } .bar.thin { height:7px; } .bar.thin > i { background:var(--gold); }
+.bar.stripes > i { background-image:repeating-linear-gradient(45deg, rgba(255,255,255,.13) 0 10px, transparent 10px 20px);
+  background-size:28px 28px; animation:slide 1.2s linear infinite; }
+@keyframes slide { to { background-position:28px 0; } }
+.big-pct { font-family:Poppins, Arial, sans-serif; font-size:40px; line-height:1; }
+.stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(95px, 1fr)); gap:8px 18px; margin-top:12px; }
+.stat b { display:block; font-family:Poppins, Arial, sans-serif; font-weight:600; font-size:19px; }
+.stat span { font-size:13px; }
+.row { display:flex; justify-content:space-between; gap:10px; align-items:baseline; margin-bottom:6px; flex-wrap:wrap; }
+.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(330px, 100%), 1fr)); gap:10px; }
+.card, .two > div, .grid > *, .term, .term > *, #lines, .stream > * { min-width:0; max-width:100%; }
+body { overflow-x:hidden; }
+.job h3 { font-family:Poppins, Arial, sans-serif; font-size:14.5px; font-weight:600; margin:0; color:var(--text); }
+.job .meta { font-size:13px; margin-top:5px; display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.job.waiting { opacity:.62; } .job.missing { opacity:.45; }
+.stream { display:grid; grid-template-columns:78px 1fr 90px; gap:10px; align-items:center; font-size:13.5px; padding:4px 0; }
+.stream .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
+.stream .who { font-family:Poppins, Arial, sans-serif; font-size:12px; color:var(--link); }
+.term { background:var(--code-bg); border:1px solid var(--code-line); border-radius:8px; color:var(--code);
+  font:12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; height:330px; overflow:hidden;
+  padding:10px 12px; display:flex; flex-direction:column; justify-content:flex-end; }
+.term .head { color:var(--code-note); border-bottom:1px solid var(--code-line); padding-bottom:6px; margin-bottom:6px; flex:none; }
+.term #lines { overflow-y:auto; overflow-x:hidden; flex:1; min-height:0; -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain; touch-action:pan-y; scrollbar-color:#574c48 transparent; }
+.term { position:relative; }
+#jump { position:absolute; right:12px; bottom:40px; display:none; font:600 12.5px Poppins, Arial, sans-serif;
+  background:#b26143; color:#fff; border:0; border-radius:16px; padding:5px 12px; cursor:pointer; }
+.term div.l { flex:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.term .t { color:var(--code-note); } .term .k { color:var(--code-key); }
+.term .err { color:#e4ae9b; } .term .link { color:#acbdcd; } .term .phase { color:#d0ba99; }
+.cursor { display:inline-block; width:.6em; height:1.05em; background:var(--code); vertical-align:-2px; animation:blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity:0; } }
+@media (prefers-reduced-motion: reduce) { .cursor, .bar.stripes > i { animation:none; } .bar > i { transition:none; } }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+@media (max-width:820px) { .term div.l { white-space:normal; overflow-wrap:anywhere; } .two { grid-template-columns:1fr; } .big-pct { font-size:32px; } #streams { min-height:0 !important; }
+  main { padding:12px 10px 30px; } .stream { grid-template-columns:64px 1fr 70px; } .term { height:300px; } }
+.foot { font-size:13px; margin-top:22px; border-top:1px solid var(--line); padding-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div>
+      <h1>Gamma &rarr; new SSD</h1>
+      <div class="paths" id="paths">connecting&hellip;</div>
+    </div>
+    <div><span class="chip" id="mode">&hellip;</span> <span class="chip gold" id="phase">&hellip;</span></div>
+  </div>
+
+  <h2>Overall</h2>
+  <div class="card">
+    <div class="row"><span class="big-pct" id="pct">0%</span><span id="sizes"></span></div>
+    <div class="bar big stripes" id="obar"><i></i></div>
+    <div id="rline" style="margin-top:8px; font:12.5px ui-monospace, Consolas, monospace; overflow-wrap:anywhere"></div>
+    <div id="vwrap" style="margin-top:10px; display:none">
+      <div class="row"><span id="vlabel">Checking every copy on the new disk</span><span id="vtxt"></span></div>
+      <div class="bar verify"><i id="vbar"></i></div>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="rate">&ndash;</b><span>speed now</span></div>
+      <div class="stat"><b id="eta">&ndash;</b><span>time left</span></div>
+      <div class="stat"><b id="elapsed">&ndash;</b><span>running for</span></div>
+      <div class="stat"><b id="files">&ndash;</b><span>files</span></div>
+      <div class="stat"><b id="links">0</b><span>hard links kept</span></div>
+      <div class="stat"><b id="errors">0</b><span>problems</span></div>
+    </div>
+  </div>
+
+  <div class="two">
+    <div>
+      <h2>Copying right now</h2>
+      <div class="card" id="streams" style="min-height:330px"></div>
+    </div>
+    <div>
+      <h2>File log</h2>
+      <div class="term"><div class="head">ssd_copy &mdash; newest at the bottom</div><div id="lines"></div><div><span class="k">$</span> <span class="cursor"></span></div><button id="jump">&darr; latest</button></div>
+    </div>
+  </div>
+
+  <h2>Each part</h2>
+  <div class="grid" id="jobs"></div>
+  <div class="foot" id="foot">The source drive is only read. Nothing on it is changed or deleted.</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function human(n) { if (n == null) return '–'; const u = ['B','KB','MB','GB','TB']; let i = 0;
+  while (Math.abs(n) >= 1000 && i < 4) { n /= 1000; i++; } return (i ? n.toFixed(n < 10 ? 2 : 1) : n) + ' ' + u[i]; }
+function dur(s) { if (s == null || !isFinite(s)) return '–'; s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h} h ${m} min` : m ? `${m} min ${s % 60} s` : `${s} s`; }
+function esc(t) { return String(t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+let after = 0, runId = null; const MAXL = 3000;
+const box0 = () => $('lines');
+function atBottom() { const b = box0(); return b.scrollHeight - b.scrollTop - b.clientHeight < 30; }
+setTimeout(() => {
+  box0().addEventListener('scroll', () => { $('jump').style.display = atBottom() ? 'none' : 'block'; });
+  $('jump').addEventListener('click', () => { const b = box0(); b.scrollTop = b.scrollHeight; $('jump').style.display = 'none'; });
+}, 0);
+const chipFor = { waiting:'wait', scanning:'wait', copying:'', copied:'done', verifying:'gold', checking:'gold', reading:'', done:'done', problems:'bad', missing:'wait', stopped:'bad' };
+
+async function tick() {
+  let d;
+  try { d = await (await fetch('state?after=' + after, {cache:'no-store'})).json(); }
+  catch (e) { $('phase').textContent = 'no connection'; return; }
+  const test = d.mode.startsWith('TEST');
+  $('mode').textContent = test ? 'TEST · writes nothing' : 'COPY';
+  $('mode').className = 'chip ' + (test ? 'test' : '');
+  $('phase').textContent = d.phase + (d.note ? ' · ' + d.note : '');
+  $('paths').textContent = `from ${d.src_root}  →  ${d.dst}`;
+  const pct = d.bytes_total ? 100 * d.bytes_done / d.bytes_total : 0;
+  $('pct').textContent = pct.toFixed(pct < 10 ? 2 : 1) + '%';
+  $('obar').firstElementChild.style.width = pct + '%';
+  $('obar').classList.toggle('stripes', !['done','stopped'].includes(d.phase));
+  $('sizes').textContent = `${human(d.bytes_done)} of ${human(d.bytes_total)}`;
+  if (d.verify_total) { $('vwrap').style.display = '';
+    $('vlabel').textContent = test ? 'Reading every source file (to NUL)' : 'Checking: source vs. copy, SHA-256, read-only';
+    const vp = 100 * d.verify_done / d.verify_total; $('vbar').style.width = vp + '%';
+    $('vtxt').textContent = `${vp.toFixed(1)}% · ${d.verify_bad} mismatched`; }
+  $('rline').textContent = d.rsync_line ? 'rsync: ' + d.rsync_line : '';
+  $('rate').textContent = human(d.rate) + '/s';
+  $('eta').textContent = ['done','stopped'].includes(d.phase) ? 'finished' : dur(d.eta);
+  $('elapsed').textContent = dur((d.finished || d.now) - d.started);
+  $('files').textContent = `${d.files_done.toLocaleString()} / ${d.files_total.toLocaleString()}`;
+  $('links').textContent = d.links.toLocaleString();
+  $('errors').textContent = (d.errors + d.verify_bad).toLocaleString();
+
+  $('streams').innerHTML = d.streams.length ? d.streams.sort().map(([w, s]) => {
+    const p = s.size ? 100 * s.done / s.size : 100;
+    return `<div class="stream"><span class="who">${esc(w)}</span><div><div class="name" title="${esc(s.file)}">&lrm;${esc(s.file)}</div>
+      <div class="bar thin"><i style="width:${p}%"></i></div></div><span>${human(s.size)}</span></div>`; }).join('')
+    : `<div class="stream"><span class="who">idle</span><span>${d.phase === 'done' ? 'All done.' : 'Waiting…'}</span><span></span></div>`;
+
+  $('jobs').innerHTML = d.jobs.map(j => {
+    const p = j.bytes_total ? 100 * j.bytes_done / j.bytes_total : (j.status === 'done' ? 100 : 0);
+    const v = j.bytes_total && j.verify_done ? ` · checked ${(100 * j.verify_done / j.bytes_total).toFixed(0)}%` : '';
+    const prob = j.errors + j.verify_bad;
+    return `<div class="card job ${j.status}"><div class="row"><h3>${esc(j.title)}</h3>
+      <span class="chip ${chipFor[j.status] ?? ''}">${j.status}${j.group === 'optional' ? ' · extra' : ''}</span></div>
+      <div class="bar ${j.status === 'copying' ? 'stripes' : ''}"><i style="width:${p}%"></i></div>
+      <div class="meta"><span>${human(j.bytes_done)} / ${human(j.bytes_total)} · ${p.toFixed(1)}%</span>
+      <span>${j.files_done.toLocaleString()} / ${j.files_total.toLocaleString()} files${j.links ? ' · ' + j.links + ' links' : ''}${v}${prob ? ' · ' + prob + ' problems' : ''}</span></div></div>`; }).join('');
+
+  const box = $('lines');
+  if (runId !== d.started) {            // a new run (or the placeholder page) took over: start the log afresh
+    if (runId !== null) { box.innerHTML = ''; after = 0; runId = d.started; return tick(); }
+    runId = d.started;
+  }
+  const follow = atBottom();
+  for (const [seq, t, kind, text] of d.log) {
+    after = seq; const el = document.createElement('div'); el.className = 'l ' + kind;
+    el.innerHTML = `<span class="t">${t}</span> ${kind === 'copy' ? '<span class="k">cp</span>' : kind === 'link' ? 'ln' : kind === 'err' ? '!!' : '##'} ${esc(text)}`;
+    box.appendChild(el);
+  }
+  while (box.children.length > MAXL) box.removeChild(box.firstChild);
+  if (follow) box.scrollTop = box.scrollHeight;
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>

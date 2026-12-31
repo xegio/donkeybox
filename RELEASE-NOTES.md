@@ -4,6 +4,14 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **"Copy from old drive" desktop icon** (Dec 31): click it to copy your files off the old laptop's Windows drive
+  (in a USB enclosure). It finds the NTFS partition that holds `Users/<you>/Downloads/claude_work/ssd_copy/copy-plan.json`,
+  mounts it read-only (a writable mount from the file manager is closed and reopened read-only), asks where to copy
+  (default `~/claude_work`), whether to take the plan's optional extras and whether to show the dashboard on the phone,
+  then runs `scripts/ssd-copy/ssd_copy.py`: plain `rsync -rltH --partial` does the copy (one run for a whole folder tree, so
+  hard links stay links), a dashboard window shows rsync's own progress, and a separate read-only SHA-256 check only
+  reports. Rerun to resume. `OLD_DRIVE_COPY=no` leaves the icon out; rsync joins the VM packages. Tested in
+  `tests/test-ssd-copy.sh` (the launcher with mount stubbed; the copy with the real rsync where it's installed).
 - Start-up splash: big new art for about 4 seconds at the start of the live session and of the installed Ubuntu
   stage: DONKEYBOX in big block letters over a girder stage (barrels, ladders, an oil drum, a runner), all original
   art; with `bigsad`, BIG SAD over a maze with a chomper and ghosts. It is 132 x 40, so the window grows its terminal

@@ -15,6 +15,7 @@ step "disk partition plan" bash tests/test-plan-sizes.sh
 step "stick checks before the wipe" bash tests/test-payload-check.sh
 step "battery charge limit" bash tests/test-battery.sh
 step "first-login setup and its undo" bash tests/test-late-install.sh
+step "Copy from old drive (launcher + real rsync)" bash tests/test-ssd-copy.sh
 step "Windows VM watchdog" bash tests/test-windows-watchdog.sh
 step "code review fixes (wrong disk, msdm.bin, test settings, flushed markers)" bash tests/test-review-fixes.sh
 step "code review fixes, medium and low (disk pin, stick default, soft AI step, ...)" bash tests/test-review-fixes-2.sh
