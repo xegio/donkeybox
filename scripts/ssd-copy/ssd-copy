@@ -8,6 +8,7 @@ HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 MNT=${DBX_OLD_MNT:-/mnt/old-drive}   # (tests point it elsewhere)
 PLAN_GLOB='Users/*/Downloads/claude_work/ssd_copy/copy-plan.json'
 mounted_here=no
+rehearse=(); [[ ${1:-} == --rehearse ]] && rehearse=(--rehearse)   # practice runs: list + size/date only, nothing written
 trap 'true' INT   # Ctrl+C stops the copy, not this window (a handler, not an ignore: python still gets Ctrl+C)
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
@@ -21,9 +22,9 @@ fail() { printf '\n\033[31m%s\033[0m\n' "$*"; bye 1; }
 
 plan_in() { compgen -G "$1/$PLAN_GLOB" | head -n1; }
 
-say "Copy from old drive"
+say "Copy from old drive${rehearse:+ (REHEARSAL: nothing is copied or written)}"
 echo "This copies your files from the old drive with rsync. The old drive is only read, never written."
-command -v rsync >/dev/null || { echo "rsync is missing: installing it (needs the network)."; sudo apt-get install -y rsync >/dev/null || fail "Could not install rsync. Connect to the network and try again."; }
+(( ${#rehearse[@]} )) || command -v rsync >/dev/null || { echo "rsync is missing: installing it (needs the network)."; sudo apt-get install -y rsync >/dev/null || fail "Could not install rsync. Connect to the network and try again."; }
 
 # 1. Find the old Windows partition: NTFS, holding the copy plan. Already mounted read-only is fine.
 plan="" dev=""
@@ -68,7 +69,7 @@ fi
 # 3. Copy. ssd_copy.py shows the sizes and free space and asks you to type yes first.
 #    When it's done the dashboard stays up: press Ctrl+C here to finish.
 say "Starting. The dashboard opens in its own window."
-python3 -I "$HERE/ssd_copy.py" --src-root "$MNT" --plan "$plan" --dst-cw "$dst" --groups "$groups" --listen "$listen"
+python3 -I "$HERE/ssd_copy.py" "${rehearse[@]}" --src-root "$MNT" --plan "$plan" --dst-cw "$dst" --groups "$groups" --listen "$listen"
 rc=$?
 case $rc in
   0) say "Done: everything copied and checked, no problems. The list of checksums is in $dst/_ssd_copy_logs" ;;

@@ -1403,8 +1403,9 @@ ssd_copy_shortcut() { # "Copy from old drive" desktop icon: rsync the old laptop
   local d=/usr/share/applications/donkeybox-ssd-copy.desktop home; home=$(eval echo "~$LIVE_USER")
   [[ ${OLD_DRIVE_COPY:-yes} == yes ]] || { rm -f "$d" "$home/Desktop/donkeybox-ssd-copy.desktop"; return 0; }
   chmod 755 "$REPO/scripts/ssd-copy/ssd-copy"
+  local how=""; tm && how=" --rehearse"   # practice runs: the icon only rehearses (lists, looks at size + date, writes nothing)
   printf '[Desktop Entry]\nType=Application\nName=Copy from old drive\nComment=Copy your files off the old laptop drive with rsync (the old drive is only read)\nExec=gnome-terminal --title="Copy from old drive" --geometry=110x30 -- bash %s\nIcon=drive-harddisk-usb\nCategories=Utility;\nTerminal=false\n' \
-    "$REPO/scripts/ssd-copy/ssd-copy" >"$d"
+    "$REPO/scripts/ssd-copy/ssd-copy$how" >"$d"
   install -d -o "$LIVE_USER" -g "$LIVE_USER" "$home/Desktop"
   install -m 755 -o "$LIVE_USER" -g "$LIVE_USER" "$d" "$home/Desktop/donkeybox-ssd-copy.desktop"
   as_user gio set "$home/Desktop/donkeybox-ssd-copy.desktop" metadata::trusted true 2>/dev/null || true

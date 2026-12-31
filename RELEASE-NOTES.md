@@ -10,7 +10,8 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   (default `~/claude_work`), whether to take the plan's optional extras and whether to show the dashboard on the phone,
   then runs `scripts/ssd-copy/ssd_copy.py`: plain `rsync -rltH --partial` does the copy (one run for a whole folder tree, so
   hard links stay links), a dashboard window shows rsync's own progress, and a separate read-only SHA-256 check only
-  reports. Rerun to resume. `OLD_DRIVE_COPY=no` leaves the icon out; rsync joins the VM packages. Tested in
+  reports. Rerun to resume. In practice runs the icon only rehearses (`--rehearse`: lists the old drive and looks at each
+  file's size and date, nothing read or written). `OLD_DRIVE_COPY=no` leaves the icon out; rsync joins the VM packages. Tested in
   `tests/test-ssd-copy.sh` (the launcher with mount stubbed; the copy with the real rsync where it's installed).
 - Start-up splash: big new art for about 4 seconds at the start of the live session and of the installed Ubuntu
   stage: DONKEYBOX in big block letters over a girder stage (barrels, ladders, an oil drum, a runner), all original

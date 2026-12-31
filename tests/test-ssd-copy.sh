@@ -20,7 +20,7 @@ stub sudo 'echo "sudo $*" >>"$T/log"; [[ $1 == apt-get ]] && exit 1; exit 0'   #
 stub udisksctl 'echo "udisksctl $*" >>"$T/log"'
 stub python3 'echo "python3 $*" >>"$T/log"; exit "${PY_RC:-0}"'
 stub rsync 'exit 0'
-run() { : >"$t/log"; PATH=$t/bin:$PATH T=$t HOME=$t/home DBX_OLD_MNT=$t/mnt bash "$L" 2>&1 <<<"$1"; }
+run() { local in=$1; shift; : >"$t/log"; PATH=$t/bin:$PATH T=$t HOME=$t/home DBX_OLD_MNT=$t/mnt bash "$L" "$@" 2>&1 <<<"$in"; }
 
 # A: already mounted read-only (e.g. by hand): used as it is, defaults for every question.
 out=$(LSBLK_MP=$t/old FINDMNT_OPTS=ro,relatime run $'\n\n\n'); rc=$?
@@ -44,6 +44,13 @@ out=$(LSBLK_MP=$t/old FINDMNT_OPTS=ro PY_RC=3 run $'\n\n\n'); rc=$?
 check "check problems reported" '(( rc == 3 )) && [[ $out == *"the check found problems"* ]]'
 out=$(LSBLK_MP=$t/old FINDMNT_OPTS=ro PY_RC=130 run $'\n\n\n'); rc=$?
 check "stopped: click again to carry on" '(( rc == 130 )) && [[ $out == *"Click the icon again to carry on"* ]]'
+
+# C2: practice runs: --rehearse passed on, rsync not needed, says so.
+rm "$t/bin/rsync"; out=$(LSBLK_MP=$t/old FINDMNT_OPTS=ro run $'\n\n\n' --rehearse); rc=$?
+check "rehearsal: --rehearse passed on" "grep -q 'ssd_copy.py --rehearse --src-root $t/old' '$t/log'"
+check "  says nothing is written" '[[ $out == *"REHEARSAL: nothing is copied or written"* ]]'
+check "  no rsync install attempted" "! grep -q apt-get '$t/log'"
+stub rsync 'exit 0'
 
 # D: no drive with a plan: no copy, a clear word.
 rm "$t/old/$plan_rel" "$t/mnt/$plan_rel"
