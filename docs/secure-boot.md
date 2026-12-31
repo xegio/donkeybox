@@ -13,7 +13,8 @@ you flip the switch in the BIOS and confirm DonkeyBox's key once on a blue scree
    **Allow Microsoft 3rd Party UEFI CA → On** (Ubuntu's shim is signed by that CA; Secured-core ThinkPads ship with it
    off). Save and restart.
 
-At the next Ubuntu start, the start screen asks for your **boot PIN once** (twice, to catch a typo). That re-seals the
+The first Ubuntu start after the install asks for the boot PIN once too: putting shim in front of rEFInd changes
+PCR 7 even with Secure Boot off. At the next Ubuntu start after turning Secure Boot on, the start screen asks for your **boot PIN once** (twice, to catch a typo). That re-seals the
 Windows/macOS unlock to the TPM for Secure Boot on. Press Enter to skip: Windows/macOS then ask for their recovery
 passphrase until you type the PIN at a later Ubuntu start (or `sudo donkeybox-secureboot reseal`). A desktop note says
 what happened. Practice runs type the PIN themselves.
@@ -42,7 +43,24 @@ they need no key of ours. So the key only ever signs rEFInd.
 
 ## Tested
 
-@@RESULTS@@
+Cloud practice rig, Dec 31 2026 (`tests/secureboot-vm/`): QEMU with Microsoft-key OVMF (like a real laptop's
+firmware) and a software TPM, running DonkeyBox's own install steps with busybox stand-ins for Windows and macOS.
+Screenshots in [media/secureboot](media/secureboot/).
+
+| What | Where | Result |
+|---|---|---|
+| Install steps: VM volumes (LUKS2 + LVM, TPM + boot PIN), launcher, boot menu, rEFInd picker, signing, desktop icon | cloud rig | PASS |
+| Blue key screen (MokManager): Enroll MOK, Continue, Yes, password, Reboot | cloud rig | PASS (`mok-*.png`) |
+| Secure Boot off: picker, Ubuntu, Windows and macOS entries; launcher unlocks each volume by TPM + boot PIN | cloud rig | PASS |
+| First start after the install re-seals the TPM unlock by itself (shim in front of rEFInd changes PCR 7 even with Secure Boot off) | cloud rig | PASS |
+| Secure Boot **on**: shim refused rEFInd ("Verification failed: (0x1A) Security Violation") | cloud rig | FOUND, FIXED: rEFInd had no SBAT section, and the key was marked kernel-modules-only. Signing now adds the section and makes a proper key; an older key is replaced and the blue screen asks once more (`before-sbat-fix-refused.png`) |
+| Secure Boot on after the fix: picker, Ubuntu, service re-seals both volumes, status all "matches" | cloud rig | PASS (`picker-sb-on.png`) |
+| Secure Boot on: Windows and macOS entries; launcher unlocks by TPM + boot PIN with the seal Ubuntu made | cloud rig | PASS (`windows-entry-sb-on.png`) |
+| Stand-in Windows install inside the launcher | cloud rig | PASS (slow: no KVM in the cloud); macOS stand-in started, not waited out |
+| Full practice stick in VirtualBox: stand-ins installed by the real install, Secure Boot on, then the "Copy from old drive" icon click (rehearsal) | Gamma | NOT RUN YET: steps in `tests/secureboot-vm/README.md` |
+| The real ThinkPad | laptop | NOT RUN YET |
+
+Seen on the way, not fixed here: in the picker screenshots the selected icon has no visible highlight.
 
 ## Still open
 
