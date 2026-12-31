@@ -79,7 +79,7 @@ PKG_CLAUDE = "claude-code claude-desktop virtiofsd".split()
 PKG_AI = "mesa-vulkan-drivers vulkan-tools docker.io zstd".split()
 PKG_LAUNCHER = ("linux-image-generic-hwe-24.04 linux-firmware initramfs-tools systemd-sysv systemd-resolved udev kmod "
                 "cryptsetup lvm2 qemu-system-x86 qemu-system-gui ovmf swtpm swtpm-tools cage dbus libpam-systemd "
-                "tpm2-tools fonts-dejavu-core iwd wireless-regdb apt").split()
+                "tpm2-tools fonts-dejavu-core iwd wireless-regdb apt python3 pciutils usbutils").split()
 AI_MODELS = os.environ.get("DONKEYBOX_PAYLOAD_MODELS", "llama3.2:3b").split()
 
 STOP = False

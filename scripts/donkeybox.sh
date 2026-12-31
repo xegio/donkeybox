@@ -1655,6 +1655,7 @@ p_launcher() {
   local pkgs="linux-image-generic-hwe-24.04,linux-firmware,initramfs-tools,systemd-sysv,systemd-resolved,udev,kmod"
   pkgs+=",cryptsetup,lvm2,qemu-system-x86,qemu-system-gui,ovmf,swtpm,swtpm-tools,cage,dbus,libpam-systemd,tpm2-tools,fonts-dejavu-core"
   pkgs+=",iwd,wireless-regdb"   # Wi-Fi (the laptop has no Ethernet port); networks come from the unlocked VM volume
+  pkgs+=",python3,pciutils,usbutils"   # hardware hand-over helper (scripts/vm/handover.py); lspci/lsusb for the test plan
   local mirrors=("deb http://archive.ubuntu.com/ubuntu noble main restricted universe"
                  "deb http://archive.ubuntu.com/ubuntu noble-updates main restricted universe"
                  "deb http://security.ubuntu.com/ubuntu noble-security main restricted universe")
@@ -1664,6 +1665,9 @@ p_launcher() {
     mmdebstrap --variant=apt --components=main,restricted,universe --include="$pkgs" \
       --customize-hook='chroot "$1" systemctl enable systemd-networkd systemd-resolved' \
       --customize-hook='cd "$1/boot" && ln -sf "$(ls vmlinuz-* | sort -V | tail -1)" vmlinuz && ln -sf "$(ls initrd.img-* | sort -V | tail -1)" initrd.img' \
+      --customize-hook='printf "%s\n" "# DonkeyBox: the launcher may hand the Radeon to Windows; donkeybox-launch loads amdgpu itself otherwise" "blacklist amdgpu" "softdep amdgpu pre: vfio-pci" >"$1/etc/modprobe.d/donkeybox-gpu.conf"' \
+      --customize-hook='printf "%s\n" vfio vfio_iommu_type1 vfio_pci >>"$1/etc/initramfs-tools/modules"' \
+      --customize-hook='chroot "$1" update-initramfs -u -k all' \
       noble "$r" "${mirrors[@]}"
   cat >"$r/etc/fstab" <<'FSTAB'
 LABEL=DBXLAUNCH / ext4 ro,noatime 0 1
@@ -1677,7 +1681,8 @@ FSTAB
   printf '[Journal]\nStorage=volatile\n' >"$r/etc/systemd/journald.conf.d/volatile.conf"
   # Power button: a short press goes to the running VM (donkeybox-launch); a long press still powers off.
   mkdir -p "$r/etc/systemd/logind.conf.d"
-  printf '[Login]\nHandlePowerKey=ignore\nHandlePowerKeyLongPress=poweroff\n' >"$r/etc/systemd/logind.conf.d/donkeybox.conf"
+  # Lid: the hand-over helper (handover.py) puts the VM to sleep first, then the laptop. logind must not do it alone.
+  printf '[Login]\nHandlePowerKey=ignore\nHandlePowerKeyLongPress=poweroff\nHandleLidSwitch=ignore\nHandleLidSwitchExternalPower=ignore\nHandleLidSwitchDocked=ignore\n' >"$r/etc/systemd/logind.conf.d/donkeybox.conf"
   printf '[Match]\nType=ether\n\n[Network]\nDHCP=yes\n' >"$r/etc/systemd/network/20-wired.network"
   printf '[Match]\nType=wlan\n\n[Network]\nDHCP=yes\nIgnoreCarrierLoss=3s\n' >"$r/etc/systemd/network/25-wireless.network"
   mkdir -p "$r/etc/iwd" "$r/var/lib/iwd"

@@ -81,12 +81,69 @@ for e in /sys/class/input/event*; do
       set -- $ev; [[ ${9:-} == 1 && ${10:-} == 116 && ${11:-} == 1 ]] && qmp_powerdown
     done ) &
 done
-# cage: a bare Wayland compositor that shows exactly one app full screen. Nothing else runs.
-# Inside another VM (practice runs) there's no 3D: draw in software. Real hardware keeps the GPU.
 v_hw=$(systemd-detect-virt -v 2>/dev/null || true)
-[[ $v_hw =~ ^(none|)$ ]] || export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
+VMDIR=/opt/donkeybox/scripts/vm
+# shellcheck source=../vm/hostdev.sh
+source "$VMDIR/hostdev.sh"
+# The VM's own settings (GPU_PASSTHROUGH=auto|no and friends: see docs/hardware-handover.md).
+GPU_PASSTHROUGH=auto; GPU_PCI=""
+# shellcheck source=/dev/null
+[[ -f /var/lib/donkeybox/$v/vm.conf ]] && source <(grep -E '^(GPU_PASSTHROUGH|GPU_PCI)=' "/var/lib/donkeybox/$v/vm.conf")
+# shellcheck source=/dev/null
+[[ -f /etc/donkeybox/launcher.conf ]] && source <(grep -E '^(GPU_PASSTHROUGH|GPU_PCI)=' /etc/donkeybox/launcher.conf)
+
+# Windows gets the Radeon itself: its own driver then lights the laptop's screen, brightness and speakers (docs/
+# hardware-handover.md). Only on the real laptop (a practice VM has no Radeon), and never twice in a row after a run
+# that didn't end cleanly (black screen, held power button): the third boot then takes the virtual screen by itself.
+# A key at the prompt does the same for one boot.
+gpu_try() {
+  [[ $vm == windows && $GPU_PASSTHROUGH != no && ${#fake[@]} -eq 0 ]] || return 1
+  [[ $v_hw =~ ^(none|)$ || -n $GPU_PCI ]] || return 1          # nested: only the test rig, with its stand-in device
+  local tries; tries=$(cat "/var/lib/donkeybox/$v/gpu-tries" 2>/dev/null || echo 0)
+  if (( tries >= 2 )); then
+    echo "The last two starts with the Radeon handed over didn't end cleanly: using the virtual screen this time."
+    lsay "GPU hand-over skipped: $tries unclean runs in a row (gpu-tries); a clean shutdown re-arms it"
+    echo 0 >"/var/lib/donkeybox/$v/gpu-tries"; return 1
+  fi
+  if ! grep -q '^TEST_PIN=' /etc/donkeybox/launcher.conf 2>/dev/null; then
+    if read -r -s -n 1 -t 3 -p "Windows takes over the screen now. Press any key for the virtual screen instead..." _; then
+      echo; lsay "GPU hand-over skipped: key pressed"; return 1
+    fi; echo
+  fi
+  local fns
+  if [[ -n $GPU_PCI ]]; then fns=${GPU_PCI//,/ }; else fns=$(hd_gpu_find 2>>"$LLOG" | tr '\n' ' '); fi
+  [[ -n ${fns// /} ]] || { lsay "GPU hand-over: no Radeon that can be handed over (see hostdev lines above)"; return 1; }
+  # shellcheck disable=SC2086  # one PCI address per word
+  if ! hd_gpu_bind $fns 2>>"$LLOG"; then
+    lsay "GPU hand-over: binding to vfio-pci failed, giving it back"; hd_gpu_release $fns 2>>"$LLOG"; return 1
+  fi
+  echo $((tries + 1)) >"/var/lib/donkeybox/$v/gpu-tries"
+  GPU_FNS=${fns% }; GPU_FNS=${GPU_FNS// /,}
+}
+
 lsay "${vm^} VM starting"
-cage -s -- "/opt/donkeybox/scripts/vm/run-$vm.sh" --fullscreen "${fake[@]}" || fail "the ${vm^} VM stopped with an error."
+GPU_FNS=""; rc=0
+if gpu_try; then
+  lsay "Radeon handed to Windows ($GPU_FNS): no launcher screen from here on"
+  t0=$SECONDS
+  "$VMDIR/run-$vm.sh" --fullscreen --gpu "$GPU_FNS" "${fake[@]}" >>"$LLOG" 2>&1 || rc=$?
+  if (( rc != 0 && SECONDS - t0 < 60 )); then   # QEMU refused the GPU (IOMMU, DMA, ROM): virtual screen instead
+    lsay "Windows with the Radeon stopped after $((SECONDS - t0)) s (rc $rc): giving the GPU back, virtual screen"
+    # shellcheck disable=SC2086
+    hd_gpu_release ${GPU_FNS//,/ } 2>>"$LLOG"; GPU_FNS=""; rc=0
+  else
+    [[ $rc == 0 ]] && echo 0 >"/var/lib/donkeybox/$v/gpu-tries"   # a clean end re-arms the GPU hand-over
+  fi
+fi
+if [[ -z $GPU_FNS ]]; then
+  # cage: a bare Wayland compositor that shows exactly one app full screen. Nothing else runs.
+  # Inside another VM (practice runs) there's no 3D: draw in software. Real hardware keeps the GPU, and the launcher
+  # leaves amdgpu unloaded at boot (so it could hand the GPU over): load it now.
+  if [[ $v_hw =~ ^(none|)$ ]]; then modprobe amdgpu 2>/dev/null || true; udevadm settle -t 10 2>/dev/null || true
+  else export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1; fi
+  cage -s -- "$VMDIR/run-$vm.sh" --fullscreen "${fake[@]}" || rc=$?
+fi
+(( rc == 0 )) || fail "the ${vm^} VM stopped with an error (rc $rc)."
 lsay "${vm^} VM shut down: powering off"
 umount "/var/lib/donkeybox/$v"; vgchange -q -an "vg_$v" >/dev/null; cryptsetup close "donkeybox-$v"
 off

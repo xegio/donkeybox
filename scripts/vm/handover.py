@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""DonkeyBox hand-over helper: runs next to one VM's QEMU and gives the guest what QEMU can't take on its own.
+
+  * USB hot-plug: a USB device plugged into an outside port goes to the guest (QMP device_add usb-host), and comes
+    back out when unplugged. Launcher mode: every outside device. Desktop mode (--usb drives): only USB drives
+    plugged in after the VM started, and never one Ubuntu has mounted.
+  * Touchpad: the I2C touchpad can't be handed over as a device, so its finger movements become mouse movements,
+    tap-to-click, two-finger tap = right click, two-finger scroll (QMP input-send-event). The keyboard and TrackPoint
+    go straight to QEMU (input-linux objects in run-*.sh); they need no help.
+  * Lid, sleep and hibernation: lid closed -> the guest sleeps (Windows: through its guest agent; macOS, or no agent:
+    the VM is paused), then the laptop itself sleeps when that is allowed. Lid opened / laptop awake -> the guest wakes.
+    A guest that goes to sleep by itself (Start > Sleep) puts the laptop to sleep too. Battery nearly empty -> Windows
+    hibernates (macOS shuts down), so nothing is lost.
+  * Every QMP event goes to a log; the last shutdown's reason goes to STATE/last-shutdown (run-windows.sh restarts
+    the VM after a guest restart when the GPU is handed over: see the reset workaround there).
+
+Usage: handover.py --qmp SOCK --state DIR --guest windows|macos [--qga SOCK] [--usb all|drives|none]
+                   [--touchpad /dev/input/eventN] [--lid /dev/input/eventN] [--host-suspend yes|no]
+                   [--battery-hibernate PERCENT] [--internal VID:PID,...]
+Test hooks (env): DBX_SYS (fake sysfs), DBX_SUSPEND_CMD (instead of systemctl suspend), DBX_POLL (seconds).
+"""
+import argparse, fcntl, json, os, select, socket, struct, subprocess, sys, threading, time
+
+SYS = os.environ.get("DBX_SYS", "/sys")
+POLL = float(os.environ.get("DBX_POLL", "1"))
+EV_FMT = "llHHi"; EV_SIZE = struct.calcsize(EV_FMT)
+EV_SYN, EV_KEY, EV_ABS, EV_SW = 0, 1, 3, 5
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
+BTN_TOUCH, BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL_TRIPLETAP = 0x14a, 0x145, 0x14d, 0x14e
+ABS_X, ABS_Y, ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0, 1, 0x2f, 0x35, 0x36, 0x39
+SW_LID = 0
+EVIOCGRAB = 0x40044590
+
+def log(msg):
+    print(time.strftime("%F %T ") + msg, file=sys.stderr, flush=True)
+
+# ---------------------------------------------------------------------------------------------------------------------
+class QMP:
+    """One QMP connection; events are handed to a callback from a reader thread."""
+    def __init__(self, path, on_event):
+        self.path, self.on_event, self.lock = path, on_event, threading.Lock()
+        self.replies, self.cv, self.sock, self.closed = [], threading.Condition(), None, False
+
+    def connect(self, wait=30):
+        end = time.time() + wait
+        while True:
+            try:
+                s = socket.socket(socket.AF_UNIX); s.connect(self.path); break
+            except OSError:
+                if time.time() > end: raise
+                time.sleep(0.2)
+        self.sock, self.f = s, s.makefile("rw")
+        json.loads(self.f.readline())                       # greeting
+        threading.Thread(target=self._reader, daemon=True).start()
+        self.cmd("qmp_capabilities")
+
+    def _reader(self):
+        try:
+            self._read_all()
+        except OSError:
+            pass
+        self.closed = True
+        with self.cv: self.replies.append({"error": {"desc": "QMP closed"}}); self.cv.notify_all()
+
+    def _read_all(self):
+        for line in self.f:
+            try: m = json.loads(line)
+            except ValueError: continue
+            if "event" in m:
+                self.on_event(m)
+            else:
+                with self.cv: self.replies.append(m); self.cv.notify_all()
+
+    def cmd(self, name, timeout=10, **args):
+        if self.closed: return {"error": {"desc": "QMP closed"}}
+        with self.lock:
+            msg = {"execute": name}
+            if args: msg["arguments"] = args
+            with self.cv:
+                self.replies.clear()
+                self.f.write(json.dumps(msg) + "\n"); self.f.flush()
+                if not self.cv.wait_for(lambda: self.replies, timeout): return {"error": {"desc": "timeout"}}
+                return self.replies.pop(0)
+
+class QGA:
+    """QEMU guest agent (Windows: installed with the VirtIO guest tools). Each call opens the socket afresh."""
+    def __init__(self, path): self.path = path
+    def call(self, name, timeout=5, expect_reply=True, **args):
+        if not self.path: return None
+        try:
+            s = socket.socket(socket.AF_UNIX); s.settimeout(timeout); s.connect(self.path)
+            f = s.makefile("rw")
+            sync = int(time.time()) & 0xffff
+            f.write(json.dumps({"execute": "guest-sync", "arguments": {"id": sync}}) + "\n"); f.flush()
+            while json.loads(f.readline()).get("return") != sync: pass
+            m = {"execute": name}
+            if args: m["arguments"] = args
+            f.write(json.dumps(m) + "\n"); f.flush()
+            r = json.loads(f.readline()) if expect_reply else {"return": {}}
+            s.close(); return r
+        except (OSError, ValueError):
+            return None
+    def alive(self): r = self.call("guest-ping", timeout=3); return bool(r) and "return" in r
+
+# ---------------------------------------------------------------------------------------------------------------------
+def rd(path, default=""):
+    try:
+        with open(path) as f: return f.read().strip()
+    except OSError: return default
+
+def usb_devices():
+    """{sysfs name: info} for real devices (not root hubs, not interfaces)."""
+    out, base = {}, os.path.join(SYS, "bus/usb/devices")
+    for n in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        d = os.path.join(base, n)
+        if ":" in n or n.startswith("usb") or not os.path.exists(os.path.join(d, "idVendor")): continue
+        ifc = set()
+        for sub in os.listdir(d):
+            if ":" in sub: ifc.add(rd(os.path.join(d, sub, "bInterfaceClass")))
+        out[n] = dict(vid=rd(d + "/idVendor"), pid=rd(d + "/idProduct"), cls=rd(d + "/bDeviceClass"),
+                      ifc=ifc, removable=rd(d + "/removable", "unknown"), bus=rd(d + "/busnum"),
+                      addr=rd(d + "/devnum"), name=rd(d + "/product", "USB device"), path=d)
+    return out
+
+def mounted_on_host(dev):
+    """True when a disk of this USB device has a mounted partition (Ubuntu is using it: never hand it over)."""
+    blocks = []
+    for root, dirs, _ in os.walk(dev["path"]):
+        if os.path.basename(root) == "block": blocks += dirs
+    if not blocks: return False
+    mounts = rd("/proc/mounts") if SYS == "/sys" else rd(os.path.join(SYS, "mounts"))
+    return any(("/dev/" + b) in line.split(" ")[0] for b in blocks for line in mounts.splitlines())
+
+class USBHotplug:
+    def __init__(self, qmp, mode, internal):
+        self.qmp, self.mode, self.internal = qmp, mode, set(internal)
+        self.passed = {}                              # sysfs name -> QEMU device id
+        self.start = set(usb_devices())               # what was plugged in before the VM started
+        self.skipped = set()
+
+    def wanted(self, n, d):
+        if d["cls"] == "09": return False             # hubs stay; what's behind them is handled one by one
+        if f"{d['vid']}:{d['pid']}" in self.internal: return False   # already given at start (run-*.sh)
+        if self.mode == "drives":                     # Ubuntu desktop: only USB drives plugged in while the VM runs
+            return "08" in d["ifc"] and n not in self.start and not mounted_on_host(d)
+        if d["removable"] == "fixed": return False    # the laptop's own (camera etc.): only the ones in --internal
+        if d["removable"] == "unknown" and n in self.start and "08" not in d["ifc"]: return False
+        return not mounted_on_host(d)
+
+    def scan(self):
+        if self.mode == "none": return
+        now = usb_devices()
+        for n, d in now.items():
+            if n in self.passed or n in self.skipped or not self.wanted(n, d): continue
+            qid = "dbxusb-" + n.replace(".", "_").replace("-", "_")
+            r = self.qmp.cmd("device_add", driver="usb-host", id=qid, bus="dbxxhci.0",
+                             hostbus=int(d["bus"] or 0), hostaddr=int(d["addr"] or 0))
+            if "error" in r:
+                log(f"USB {d['name']} ({d['vid']}:{d['pid']}) NOT handed over: {r['error'].get('desc')}")
+                self.skipped.add(n)
+            else:
+                log(f"USB {d['name']} ({d['vid']}:{d['pid']}) handed to the guest as {qid}")
+                self.passed[n] = qid
+        for n in [n for n in self.passed if n not in now]:
+            qid = self.passed.pop(n)
+            r = self.qmp.cmd("device_del", id=qid)
+            log(f"USB {n} unplugged: {qid} removed from the guest ({'ok' if 'return' in r else r['error'].get('desc')})")
+        self.skipped &= set(now)
+
+# ---------------------------------------------------------------------------------------------------------------------
+class Touchpad:
+    """Touchpad fingers -> mouse. One finger moves, a short tap clicks, two fingers scroll, two-finger tap or a
+    two-finger press = right click. QEMU sends them to its active mouse, which ensure_mouse() makes the USB one."""
+    TAP_S, TAP_MOVE = 0.18, 30
+
+    def __init__(self, path, qmp, grab=True):
+        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        if grab:
+            try: fcntl.ioctl(self.fd, EVIOCGRAB, 1)   # the host (cage) no longer sees the touchpad
+            except OSError: pass
+        self.qmp = qmp
+        self.x = self.y = None; self.fingers = 0; self.max_fingers = 0
+        self.down_at = 0.0; self.moved = 0; self.scroll = 0.0
+        self.pend = {"x": 0, "y": 0}; self.btns = []
+        self.res = self._resolution()
+
+    def _resolution(self):
+        """Units per mm from the device (EVIOCGABS), so speed is the same on any touchpad. Default ~ 12/mm."""
+        try:
+            buf = bytearray(24); fcntl.ioctl(self.fd, 0x80184540 + ABS_X, buf)
+            r = struct.unpack("iiiiii", buf)[5]
+            return r or 12
+        except OSError: return 12
+
+    def feed(self, raw):
+        for i in range(0, len(raw) - EV_SIZE + 1, EV_SIZE):
+            _, _, t, c, v = struct.unpack_from(EV_FMT, raw, i); self.event(t, c, v)
+
+    def event(self, t, c, v):
+        if t == EV_KEY:
+            if c in (BTN_TOOL_FINGER, BTN_TOOL_DOUBLETAP, BTN_TOOL_TRIPLETAP):
+                n = {BTN_TOOL_FINGER: 1, BTN_TOOL_DOUBLETAP: 2, BTN_TOOL_TRIPLETAP: 3}[c]
+                if v: self.fingers = n; self.max_fingers = max(self.max_fingers, n)
+                elif self.fingers == n: self.fingers = 0
+                self.x = self.y = None
+            elif c == BTN_TOUCH:
+                if v: self.down_at, self.moved, self.max_fingers = time.time(), 0, max(self.max_fingers, 1)
+                else:
+                    if time.time() - self.down_at < self.TAP_S and self.moved < self.TAP_MOVE:
+                        b = "right" if self.max_fingers >= 2 else "left"
+                        self.btns += [(b, True), (b, False)]
+                    self.max_fingers = 0; self.x = self.y = None
+            elif c in (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE):   # clickpad press, or the TrackPoint's buttons
+                b = {BTN_LEFT: "left", BTN_RIGHT: "right", BTN_MIDDLE: "middle"}[c]
+                if c == BTN_LEFT and self.fingers >= 2: b = "right"
+                self.btns.append((b, bool(v)))
+        elif t == EV_ABS and c in (ABS_X, ABS_Y):
+            axis = "x" if c == ABS_X else "y"
+            last = self.x if axis == "x" else self.y
+            if last is not None:
+                d = v - last; self.moved += abs(d)
+                if self.fingers >= 2:
+                    if axis == "y": self.scroll += d
+                else:
+                    self.pend[axis] += d
+            if axis == "x": self.x = v
+            else: self.y = v
+        elif t == EV_SYN:
+            self.flush()
+
+    def flush(self):
+        ev = []
+        scale = 25.0 / self.res                            # about 25 screen pixels per mm of finger travel
+        for axis in ("x", "y"):
+            d = self.pend[axis]
+            if d:
+                speed = 1.0 + min(abs(d) * scale / 20.0, 1.5)   # a little acceleration for fast swipes
+                px = int(round(d * scale * speed))
+                if px: ev.append({"type": "rel", "data": {"axis": axis, "value": px}}); self.pend[axis] = 0
+        step = 3 * self.res                                # one wheel notch per ~3 mm of two-finger travel
+        while abs(self.scroll) >= step:
+            b = "wheel-up" if self.scroll > 0 else "wheel-down"   # natural scrolling (like a Mac and Windows 11): fingers up = page down
+            ev += [{"type": "btn", "data": {"down": True, "button": b}}, {"type": "btn", "data": {"down": False, "button": b}}]
+            self.scroll -= step if self.scroll > 0 else -step
+        for b, down in self.btns:
+            ev.append({"type": "btn", "data": {"down": down, "button": b}})
+        self.btns = []
+        if ev:
+            self.qmp.cmd("input-send-event", events=ev)   # device=... needs a QEMU screen; the GPU mode has none
+
+def ensure_mouse(qmp):
+    """QEMU's active mouse starts as the PS/2 one, which macOS has no driver for. Make it the USB mouse (both guests
+    drive that one). Checked again now and then: a guest re-plugging its USB can change it back."""
+    r = qmp.cmd("human-monitor-command", **{"command-line": "info mice"})
+    txt = r.get("return", "") if isinstance(r, dict) else ""
+    if not isinstance(txt, str): return False
+    for line in txt.splitlines():
+        if "HID Mouse" in line:
+            if not line.lstrip().startswith("*"):
+                n = line.split("#")[1].split(":")[0]
+                qmp.cmd("human-monitor-command", **{"command-line": f"mouse_set {n}"})
+                log(f"touchpad -> the guest's USB mouse (QEMU mouse #{n})")
+            return True
+    return False
+
+# ---------------------------------------------------------------------------------------------------------------------
+class Power:
+    """Lid, guest sleep, laptop sleep, low battery."""
+    def __init__(self, qmp, qga, guest, host_suspend, battery_pct, state):
+        self.qmp, self.qga, self.guest, self.host_suspend = qmp, qga, guest, host_suspend
+        self.battery_pct, self.state = battery_pct, state
+        self.how = None                                     # None | "guest" (guest is in S3) | "paused"
+        self.suspend_evt = threading.Event()
+        self.lid_closed = False; self.low_done = False
+
+    def on_event(self, name, data):
+        if name == "SUSPEND":
+            self.suspend_evt.set()
+            if self.how is None:                            # the guest went to sleep by itself (Start > Sleep)
+                self.how = "guest"; log("guest went to sleep by itself")
+                threading.Thread(target=self._host_sleep_then_wake, daemon=True).start()
+        elif name == "WAKEUP":
+            if self.how == "guest": self.how = None
+
+    def lid(self, closed):
+        if closed == self.lid_closed: return
+        self.lid_closed = closed
+        if closed: self.sleep()
+        else: self.wake("lid opened")
+
+    def sleep(self):
+        if self.how: return
+        log("lid closed: putting the guest to sleep")
+        ok = False
+        if self.guest == "windows" and self.qga.alive():
+            self.suspend_evt.clear(); self.how = "guest"
+            self.qga.call("guest-suspend-ram", expect_reply=False)   # Windows answers nothing: it goes to sleep
+            ok = self.suspend_evt.wait(60)
+            log("Windows is asleep (S3)" if ok else "Windows didn't go to sleep within 60 s: pausing the VM instead")
+        if not ok:
+            r = self.qmp.cmd("stop"); self.how = "paused"
+            log("VM paused" + ("" if "return" in r else f" (QMP: {r['error'].get('desc')})"))
+        self._host_sleep_then_wake()
+
+    def _host_sleep_then_wake(self):
+        if not self.host_suspend:
+            log("laptop stays awake (host sleep is off for this mode: see LID_HOST_SUSPEND)"); return
+        cmd = os.environ.get("DBX_SUSPEND_CMD", "systemctl suspend")
+        log(f"laptop going to sleep ({cmd})")
+        t0 = time.time()
+        rc = subprocess.call(cmd, shell=True)
+        while time.time() - t0 < 2: time.sleep(0.2)        # systemctl suspend returns at once; resume shows as time
+        log(f"laptop sleep command ended (rc {rc})")
+        if not self.lid_closed: self.wake("laptop woke up")
+
+    def wake(self, why):
+        if self.how == "guest":
+            r = self.qmp.cmd("system_wakeup"); log(f"{why}: waking the guest ({'ok' if 'return' in r else r['error'].get('desc')})")
+        elif self.how == "paused":
+            r = self.qmp.cmd("cont"); log(f"{why}: VM running again ({'ok' if 'return' in r else r['error'].get('desc')})")
+        self.how = None
+
+    def battery(self):
+        if self.low_done or self.battery_pct <= 0: return
+        for b in sorted(os.listdir(os.path.join(SYS, "class/power_supply"))) if os.path.isdir(os.path.join(SYS, "class/power_supply")) else []:
+            p = os.path.join(SYS, "class/power_supply", b)
+            if rd(p + "/type") != "Battery": continue
+            cap, st = rd(p + "/capacity"), rd(p + "/status")
+            if cap.isdigit() and int(cap) <= self.battery_pct and st == "Discharging":
+                self.low_done = True
+                if self.how: self.wake("battery low")
+                if self.guest == "windows" and self.qga.alive():
+                    log(f"battery {cap}%: Windows hibernates (saved to its disk, the laptop then powers off)")
+                    self.qga.call("guest-suspend-disk", expect_reply=False)
+                else:
+                    log(f"battery {cap}%: shutting the guest down cleanly")
+                    self.qmp.cmd("system_powerdown")
+                return
+
+# ---------------------------------------------------------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--qmp", required=True); ap.add_argument("--state", required=True)
+    ap.add_argument("--guest", choices=["windows", "macos"], required=True)
+    ap.add_argument("--qga", default=""); ap.add_argument("--usb", default="all", choices=["all", "drives", "none"])
+    ap.add_argument("--touchpad", default=""); ap.add_argument("--lid", default="")
+    ap.add_argument("--host-suspend", default="yes", choices=["yes", "no"])
+    ap.add_argument("--battery-hibernate", type=int, default=5)
+    ap.add_argument("--internal", default="")
+    a = ap.parse_args()
+
+    evlog = open(os.path.join(a.state, "qmp-events.log"), "a")
+    power = None
+    def on_event(m):
+        evlog.write(json.dumps(m) + "\n"); evlog.flush()
+        name, data = m.get("event"), m.get("data", {})
+        if name == "SHUTDOWN":
+            with open(os.path.join(a.state, "last-shutdown"), "w") as f: f.write(data.get("reason", "unknown") + "\n")
+        if power: power.on_event(name, data)
+    qmp = QMP(a.qmp, on_event); qmp.connect()
+    try: os.unlink(os.path.join(a.state, "last-shutdown"))
+    except OSError: pass
+    power = Power(qmp, QGA(a.qga), a.guest, a.host_suspend == "yes", a.battery_hibernate, a.state)
+    usb = USBHotplug(qmp, a.usb, [x for x in a.internal.split(",") if x])
+    log(f"hand-over helper for {a.guest}: USB {a.usb}, touchpad {a.touchpad or 'none'}, lid {a.lid or 'none'}, "
+        f"laptop sleep {a.host_suspend}, low battery {a.battery_hibernate}%")
+
+    fds = {}
+    tp = None
+    if a.touchpad:
+        try: tp = Touchpad(a.touchpad, qmp); fds[tp.fd] = "touchpad"
+        except OSError as e: log(f"touchpad {a.touchpad} not usable: {e}")
+    if a.lid:
+        try:
+            lid_fd = os.open(a.lid, os.O_RDONLY | os.O_NONBLOCK); fds[lid_fd] = "lid"
+        except OSError as e: log(f"lid switch {a.lid} not usable: {e}")
+    if tp: ensure_mouse(qmp)
+    next_usb = next_bat = 0.0
+    while not qmp.closed:
+        r, _, _ = select.select(list(fds), [], [], POLL / 2)
+        for fd in r:
+            try: raw = os.read(fd, EV_SIZE * 64)
+            except BlockingIOError: continue
+            if not raw:                                   # a FIFO in the tests: writer gone
+                del fds[fd]; continue
+            if fds[fd] == "touchpad": tp.feed(raw)
+            else:
+                for i in range(0, len(raw) - EV_SIZE + 1, EV_SIZE):
+                    _, _, t, c, v = struct.unpack_from(EV_FMT, raw, i)
+                    if t == EV_SW and c == SW_LID: power.lid(bool(v))
+        now = time.time()
+        if now >= next_usb: usb.scan(); next_usb = now + POLL
+        if now >= next_bat:
+            power.battery(); next_bat = now + 30 * POLL
+            if tp: ensure_mouse(qmp)
+    log("QEMU is gone: hand-over helper stops")
+
+if __name__ == "__main__":
+    try: main()
+    except (ConnectionError, OSError) as e:
+        log(f"hand-over helper: {e}"); sys.exit(1)

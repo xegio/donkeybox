@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Hardware hand-over helper (scripts/vm/handover.py), vBIOS extraction and the GOP option ROM, without hardware:
+a fake QMP server stands in for QEMU, a fake sysfs for the USB bus and battery, FIFOs for the touchpad and lid.
+With real QEMU installed (qemu-system-x86_64), the same commands also go to a real QEMU to prove it accepts them.
+Run: python3 -I tests/test_handover.py"""
+import json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VM = os.path.join(ROOT, "scripts", "vm")
+FAILS = []
+
+def check(name, cond, detail=""):
+    print(("ok   " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""))
+    if not cond: FAILS.append(name)
+
+class FakeQMP:
+    """Answers every command with {"return": {}} (or an error for device_add of bus 9), records them, can emit events."""
+    def __init__(self, path):
+        self.path, self.cmds, self.conn = path, [], None
+        self.s = socket.socket(socket.AF_UNIX); self.s.bind(path); self.s.listen(1)
+        threading.Thread(target=self.serve, daemon=True).start()
+    def serve(self):
+        c, _ = self.s.accept(); self.conn = c; f = c.makefile("rw")
+        f.write('{"QMP": {"version": {}}}\n'); f.flush()
+        for line in f:
+            m = json.loads(line); self.cmds.append(m)
+            a = m.get("arguments", {})
+            if m["execute"] == "device_add" and a.get("hostbus") == 9:
+                r = {"error": {"class": "GenericError", "desc": "no such bus"}}
+            else:
+                r = {"return": {}}
+            f.write(json.dumps(r) + "\n"); f.flush()
+            if m["execute"] == "stop": self.event("STOP")
+        self.f = f
+    def event(self, name, data=None):
+        self.conn.sendall((json.dumps({"event": name, "data": data or {}, "timestamp": {}}) + "\n").encode())
+    def named(self, n): return [c for c in self.cmds if c["execute"] == n]
+    def close(self):
+        try: self.conn.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+        self.conn.close(); self.s.close()
+
+def usbdev(sysd, name, vid, pid, removable, ifc, bus, addr, product="Disk", cls="00", block=None):
+    d = os.path.join(sysd, "bus/usb/devices", name); os.makedirs(d + f"/{name}:1.0", exist_ok=True)
+    for k, v in dict(idVendor=vid, idProduct=pid, removable=removable, bDeviceClass=cls, busnum=bus, devnum=addr,
+                     product=product).items():
+        open(os.path.join(d, k), "w").write(v + "\n")
+    open(os.path.join(d, f"{name}:1.0/bInterfaceClass"), "w").write(ifc + "\n")
+    if block:
+        os.makedirs(os.path.join(d, f"{name}:1.0/host0/target0:0:0/0:0:0:0/block/{block}"), exist_ok=True)
+
+def wait(cond, t=8):
+    end = time.time() + t
+    while time.time() < end:
+        if cond(): return True
+        time.sleep(0.1)
+    return False
+
+def ev(t, c, v): return struct.pack("llHHi", 0, 0, t, c, v)
+
+def test_vfct_and_gop(tmp):
+    # A VFCT table as the firmware writes it: header, UUID, offsets, then one image header + a 64 KiB ROM.
+    rom = b"\x55\xaa" + bytes(65534)
+    hdr = struct.pack("<IIIHHHHII", 0xc4, 0, 0, 0x1002, 0x150e, 0x17aa, 0x2345, 0, len(rom))
+    body = bytes(16) + struct.pack("<II", 76, 0) + bytes(16)
+    table = bytearray(b"VFCT" + struct.pack("<I", 36 + len(body) + len(hdr) + len(rom)) + bytes(28) + body + hdr + rom)
+    open(f"{tmp}/VFCT", "wb").write(table)
+    r = subprocess.run([sys.executable, "-I", f"{VM}/vfct-extract.py", f"{tmp}/VFCT", f"{tmp}/vbios.rom"], capture_output=True, text=True)
+    out = open(f"{tmp}/vbios.rom", "rb").read() if os.path.exists(f"{tmp}/vbios.rom") else b""
+    check("vBIOS taken out of the VFCT table", r.returncode == 0 and out == rom, r.stderr)
+    open(f"{tmp}/bad", "wb").write(b"XXXX" + bytes(100))
+    r = subprocess.run([sys.executable, "-I", f"{VM}/vfct-extract.py", f"{tmp}/bad", f"{tmp}/x.rom"], capture_output=True)
+    check("a table that isn't VFCT is refused", r.returncode != 0)
+    # GOP: a tiny PE32+ EFI boot-service driver (subsystem 11, machine x64) wrapped as a PCI option ROM.
+    pe = bytearray(512); pe[:2] = b"MZ"; struct.pack_into("<I", pe, 0x3c, 0x80); pe[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<H", pe, 0x84, 0x8664); struct.pack_into("<H", pe, 0x98, 0x20b); struct.pack_into("<H", pe, 0x98 + 68, 11)
+    os.makedirs(f"{tmp}/dump/12 AMDGopDriver/0 PE32 image section"); open(f"{tmp}/dump/12 AMDGopDriver/0 PE32 image section/body.bin", "wb").write(pe)
+    r = subprocess.run([sys.executable, "-I", f"{VM}/gop-rom.py", "--dump", f"{tmp}/dump", "1002", "150e", f"{tmp}/gop.rom"], capture_output=True, text=True)
+    g = open(f"{tmp}/gop.rom", "rb").read() if os.path.exists(f"{tmp}/gop.rom") else b""
+    ok = (len(g) % 512 == 0 and g[:2] == b"\x55\xaa" and struct.unpack_from("<I", g, 4)[0] == 0x0EF1
+          and struct.unpack_from("<HH", g, 8) == (11, 0x8664) and g[0x1c:0x20] == b"PCIR"
+          and struct.unpack_from("<HH", g, 0x20) == (0x1002, 0x150e) and g[0x30] == 3 and g[0x31] == 0x80
+          and g[0x40:0x40 + 512] == bytes(pe))
+    check("GOP driver found in a UEFIExtract dump and wrapped as an EFI option ROM", r.returncode == 0 and ok, r.stderr)
+
+def test_helper(tmp):
+    sysd = f"{tmp}/sys"; os.makedirs(f"{sysd}/class/power_supply/BAT0")
+    for k, v in dict(type="Battery", capacity="80", status="Discharging").items():
+        open(f"{sysd}/class/power_supply/BAT0/{k}", "w").write(v)
+    open(f"{sysd}/mounts", "w").write("/dev/sdz1 /media/x vfat rw 0 0\n")
+    usbdev(sysd, "1-1", "27c6", "6594", "fixed", "ff", "1", "2", "Fingerprint")      # the laptop's own: stays out
+    usbdev(sysd, "3-1", "0bda", "9210", "removable", "08", "3", "4", "Old stick")     # plugged in before the VM
+    qmp = FakeQMP(f"{tmp}/qmp.sock"); state = f"{tmp}/state"; os.makedirs(state)
+    tp, lid = f"{tmp}/touchpad", f"{tmp}/lid"; os.mkfifo(tp); os.mkfifo(lid)
+    env = dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.2", DBX_SUSPEND_CMD=f"echo slept >>{tmp}/suspended")
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmp.sock", "--state", state,
+                          "--guest", "macos", "--usb", "all", "--touchpad", tp, "--lid", lid, "--host-suspend", "yes",
+                          "--battery-hibernate", "5", "--internal", "27c6:6594"], env=env, stderr=open(f"{tmp}/h.log", "w"))
+    tpw = os.open(tp, os.O_WRONLY); lidw = os.open(lid, os.O_WRONLY)
+    try:
+        check("helper connects to QMP", wait(lambda: qmp.named("qmp_capabilities")))
+        check("a USB drive already plugged in at start goes to the guest (launcher mode)",
+              wait(lambda: any(c["arguments"].get("hostbus") == 3 for c in qmp.named("device_add"))))
+        check("the fingerprint reader (given at start by vendor:product) is not added twice",
+              not any(c["arguments"].get("hostbus") == 1 for c in qmp.named("device_add")))
+        usbdev(sysd, "2-3", "05ac", "1234", "removable", "08", "2", "7", "Time Machine")
+        check("a Time Machine drive plugged in later goes to the guest",
+              wait(lambda: any(c["arguments"].get("hostbus") == 2 and c["arguments"].get("hostaddr") == 7
+                              and c["arguments"].get("driver") == "usb-host" and c["arguments"].get("bus") == "dbxxhci.0"
+                              for c in qmp.named("device_add"))))
+        usbdev(sysd, "2-4", "0781", "5583", "removable", "08", "2", "8", "Mounted stick", block="sdz")
+        time.sleep(0.8)
+        check("a drive Ubuntu has mounted is never handed over",
+              not any(c["arguments"].get("hostaddr") == 8 for c in qmp.named("device_add")))
+        usbdev(sysd, "9-1", "1111", "2222", "removable", "08", "9", "1", "Refused")
+        wait(lambda: any(c["arguments"].get("hostbus") == 9 for c in qmp.named("device_add")))
+        time.sleep(0.6)
+        check("a device QEMU refuses is tried once, not in a loop",
+              sum(c["arguments"].get("hostbus") == 9 for c in qmp.named("device_add")) == 1)
+        shutil.rmtree(f"{sysd}/bus/usb/devices/2-3")
+        check("unplugging takes it out of the guest",
+              wait(lambda: any(c["arguments"].get("id") == "dbxusb-2_3" for c in qmp.named("device_del"))))
+        # Touchpad: one finger moves right, then a quick tap, then two fingers move up (scroll).
+        os.write(tpw, ev(1, 0x14a, 1) + ev(1, 0x145, 1) + ev(3, 0, 1000) + ev(3, 1, 500) + ev(0, 0, 0)
+                 + ev(3, 0, 1240) + ev(0, 0, 0) + ev(1, 0x14a, 0) + ev(1, 0x145, 0) + ev(0, 0, 0))
+        moved = lambda: [e for c in qmp.named("input-send-event") for e in c["arguments"]["events"] if e["type"] == "rel"]
+        check("finger movement becomes mouse movement (to the guest's USB mouse)",
+              wait(lambda: any(e["data"]["axis"] == "x" and e["data"]["value"] > 0 for e in moved()))
+              and qmp.named("human-monitor-command"))
+        os.write(tpw, ev(1, 0x14a, 1) + ev(1, 0x145, 1) + ev(0, 0, 0) + ev(1, 0x14a, 0) + ev(1, 0x145, 0) + ev(0, 0, 0))
+        btn = lambda b: [e for c in qmp.named("input-send-event") for e in c["arguments"]["events"]
+                         if e["type"] == "btn" and e["data"]["button"] == b]
+        check("a quick tap is a left click", wait(lambda: len(btn("left")) >= 2))
+        os.write(tpw, ev(1, 0x14a, 1) + ev(1, 0x14d, 1) + ev(3, 1, 900) + ev(0, 0, 0) + ev(3, 1, 500) + ev(0, 0, 0)
+                 + ev(1, 0x14d, 0) + ev(1, 0x14a, 0) + ev(0, 0, 0))
+        check("two fingers up scroll (wheel), they don't move the pointer", wait(lambda: len(btn("wheel-down")) >= 2))
+        os.write(tpw, ev(1, 0x14a, 1) + ev(1, 0x14d, 1) + ev(0, 0, 0) + ev(1, 0x14d, 0) + ev(1, 0x14a, 0) + ev(0, 0, 0))
+        check("a two-finger tap is a right click", wait(lambda: len(btn("right")) >= 2))
+        # Lid: closed -> macOS has no guest agent, so the VM pauses, then the laptop sleeps; open -> VM runs on.
+        os.write(lidw, ev(5, 0, 1) + ev(0, 0, 0))
+        check("lid closed: VM paused", wait(lambda: qmp.named("stop")))
+        check("lid closed: then the laptop sleeps", wait(lambda: os.path.exists(f"{tmp}/suspended")))
+        os.write(lidw, ev(5, 0, 0) + ev(0, 0, 0))
+        check("lid opened: VM runs again", wait(lambda: qmp.named("cont")))
+        # Battery: 4% and discharging -> clean shutdown (macOS); only once.
+        open(f"{sysd}/class/power_supply/BAT0/capacity", "w").write("4")
+        check("battery nearly empty: guest shut down cleanly", wait(lambda: qmp.named("system_powerdown"), 15))
+        time.sleep(0.5)
+        check("...and only once", len(qmp.named("system_powerdown")) == 1)
+        # Guest goes to sleep on its own (SUSPEND event): the laptop follows, then the guest is woken.
+        os.remove(f"{tmp}/suspended")
+        qmp.event("SUSPEND")
+        check("guest asleep by itself: the laptop sleeps too", wait(lambda: os.path.exists(f"{tmp}/suspended")))
+        check("...and the guest is woken when the laptop is", wait(lambda: qmp.named("system_wakeup")))
+        qmp.event("SHUTDOWN", {"guest": True, "reason": "guest-reset"})
+        check("the shutdown reason is written for run-windows.sh's GPU reset",
+              wait(lambda: open(f"{state}/last-shutdown").read().strip() == "guest-reset" if os.path.exists(f"{state}/last-shutdown") else False))
+        qmp.close()
+        check("helper stops when QEMU goes away", wait(lambda: p.poll() is not None, 10))
+    finally:
+        if p.poll() is None: p.kill()
+        os.close(tpw); os.close(lidw)
+    print(open(f"{tmp}/h.log").read())
+
+def test_desktop_mode(tmp):
+    sysd = f"{tmp}/sys2"; os.makedirs(sysd)
+    open(f"{sysd}/mounts", "w").write("")
+    usbdev(sysd, "3-1", "0bda", "9210", "removable", "08", "3", "4", "Ubuntu's stick")   # there before: Ubuntu's
+    usbdev(sysd, "3-2", "046d", "c52b", "removable", "03", "3", "5", "Mouse receiver")
+    qmp = FakeQMP(f"{tmp}/qmp2.sock"); state = f"{tmp}/state2"; os.makedirs(state)
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmp2.sock", "--state", state,
+                          "--guest", "windows", "--usb", "drives", "--host-suspend", "no"],
+                         env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.2"), stderr=subprocess.DEVNULL)
+    try:
+        wait(lambda: qmp.named("qmp_capabilities")); time.sleep(0.6)
+        usbdev(sysd, "3-3", "1058", "2620", "removable", "08", "3", "6", "New drive")
+        usbdev(sysd, "3-4", "1532", "0084", "removable", "03", "3", "7", "New mouse")
+        check("desktop: a drive plugged in while Windows runs goes to Windows",
+              wait(lambda: any(c["arguments"].get("hostaddr") == 6 for c in qmp.named("device_add"))))
+        time.sleep(0.6)
+        added = {c["arguments"].get("hostaddr") for c in qmp.named("device_add")}
+        check("desktop: drives that were already there and other devices stay with Ubuntu", added == {6}, added)
+    finally:
+        qmp.close(); p.kill()
+
+def test_real_qemu(tmp):
+    """The QMP commands handover.py sends, against a real QEMU (no guest OS needed): QEMU must accept them."""
+    q = shutil.which("qemu-system-x86_64")
+    if not q:
+        print("skip real QEMU check (no qemu-system-x86_64)"); return
+    sock = f"{tmp}/real.sock"
+    p = subprocess.Popen([q, "-machine", "q35", "-accel", "tcg", "-m", "128", "-display", "none", "-nodefaults",
+                          "-device", "qemu-xhci,id=dbxxhci", "-device", "usb-mouse,id=dbxmouse", "-device", "usb-tablet",
+                          "-global", "ICH9-LPC.disable_s3=0", "-global", "ICH9-LPC.disable_s4=0", "-no-reboot",
+                          "-qmp", f"unix:{sock},server=on,wait=off", "-S"], stderr=subprocess.PIPE)
+    try:
+        for _ in range(50):
+            if os.path.exists(sock): break
+            time.sleep(0.1)
+        sys.path.insert(0, VM); import importlib; h = importlib.import_module("handover")
+        events = []; c = h.QMP(sock, events.append); c.connect()
+        c.cmd("cont")
+        check("real QEMU: the touchpad's mouse becomes the USB mouse (not PS/2, which macOS can't use)",
+              h.ensure_mouse(c) and "* Mouse #3: QEMU HID Mouse" in c.cmd("human-monitor-command", **{"command-line": "info mice"})["return"])
+        r = c.cmd("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": 5}},
+                  {"type": "btn", "data": {"down": True, "button": "wheel-down"}}])
+        check("real QEMU takes the touchpad's mouse events without a screen (GPU mode)", "return" in r, r)
+        r = c.cmd("device_add", driver="usb-host", id="dbxusb_t", bus="dbxxhci.0", hostbus=250, hostaddr=99)
+        check("real QEMU parses a USB hot-plug (usb-host on dbxxhci; no such device here)",
+              "return" in r or "failed to find host usb device 250:99" in json.dumps(r), r)
+        r = c.cmd("device_add", driver="usb-host", bus="dbxxhci.0", vendorid=0x27c6, productid=0x6594, id="fp")
+        check("real QEMU takes the fingerprint reader by vendor:product", "return" in r, r)
+        check("real QEMU: stop / cont (lid pause)", "return" in c.cmd("stop") and "return" in c.cmd("cont"))
+        r = c.cmd("system_wakeup")
+        check("real QEMU: system_wakeup exists (S3 wake)", "return" in r or "not" in json.dumps(r).lower(), r)
+        c.cmd("quit")
+    finally:
+        try: p.wait(10)
+        except subprocess.TimeoutExpired: p.kill()
+
+if __name__ == "__main__":
+    tmp = tempfile.mkdtemp(prefix="dbx-handover-")
+    try:
+        test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_real_qemu(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("\n" + (f"{len(FAILS)} FAILED: {FAILS}" if FAILS else "all hand-over checks passed"))
+    sys.exit(1 if FAILS else 0)
