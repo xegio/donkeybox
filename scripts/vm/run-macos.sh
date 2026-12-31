@@ -12,8 +12,8 @@ exec 9>"$STATE/.lock"; flock -n 9 || { echo "macOS VM is already running." >&2; 
 K=$STATE/OSX-KVM
 # macOS reads CPU registers (MSRs) that AMD's KVM doesn't emulate; without this it stops at the
 # "no entry" circle. Same setting as OSX-KVM's kvm_amd.conf; made permanent for later boots.
-# No KVM at all (only the stand-in guest in the cloud practice rig) means no such file: skip it there.
-if [[ -w /sys/module/kvm/parameters/ignore_msrs ]]; then echo 1 >/sys/module/kvm/parameters/ignore_msrs; fi
+# No KVM at all (only the stand-in guest in the cloud practice rig): nothing to set there.
+if [[ -w /dev/kvm ]]; then echo 1 >/sys/module/kvm/parameters/ignore_msrs; fi
 [[ -f /etc/modprobe.d/donkeybox-kvm.conf ]] ||
   echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >/etc/modprobe.d/donkeybox-kvm.conf
 
