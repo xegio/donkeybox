@@ -430,8 +430,8 @@ function Restore-Msdm($P1, $P2) {
 # ---- The setup menu: what goes on this laptop (windows/setup-menu.ps1; the live session then skips its own) ----
 # Only for a full build, before anything is erased: Q in the menu stops with nothing changed.
 $script:Choice = $null; $script:MenuBlock = $null
+. "$KitDir\windows\setup-menu.ps1"   # always: the payload step needs Get-DbxPayloadItems for -Refresh too
 if (-not ($LiveOnly -or $Refresh)) {
-    . "$KitDir\windows\setup-menu.ps1"
     $oldConf = ''; $pc = Find-Part 'DONKEYBOX'
     if ($pc -and (Test-Path "$($pc.DriveLetter):\donkeybox.conf")) { $oldConf = [IO.File]::ReadAllText("$($pc.DriveLetter):\donkeybox.conf") }
     $why = Get-DbxMenuSkip -Yes:$Yes -NoMenu:$NoMenu -StickConf $oldConf
