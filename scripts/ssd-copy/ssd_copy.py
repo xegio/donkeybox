@@ -16,7 +16,7 @@ Neither step ever writes to the source. rsync is run without any delete or remov
   Real copy (Ubuntu):   python3 ssd_copy.py --src-root /mnt/oldc
   Check only, again:    python3 ssd_copy.py --src-root /mnt/oldc --check-only
   Rehearsal (Windows or Linux, writes nothing): python3 ssd_copy.py --rehearse
-      = list + read and hash every source file (the check's code, source side only), no rsync.
+      = list the source and look at each file's size and date, no rsync, nothing read (--read-all: read + hash too).
   Dashboard: opens in its own window; address http://127.0.0.1:8800/ (--listen 0.0.0.0 for the home Wi-Fi).
 
 rsync flags: -rltH --partial --no-inc-recursive --info=progress2,name1 --outbuf=L
@@ -124,7 +124,7 @@ def scan(jobs):
                     if key in seen and seen[key][0] is j: link_of = seen[key][1]
                     else: seen[key] = (j, rel)
                 f = {'job': j, 'part': p, 'rel': rel, 'src': e.path, 'dst': os.path.join(j['dst'], *rel.split('/')),
-                     'size': st.st_size, 'link_of': link_of}
+                     'size': st.st_size, 'mtime': st.st_mtime_ns, 'link_of': link_of}
                 j['files'].append(f); j['index'][rel] = f
                 if not link_of:
                     p['bytes_total'] += st.st_size; p['files_total'] += 1
@@ -254,7 +254,12 @@ def check_worker(q, args, results, wname):
             else:
                 st = S['streams'][wname] = {'file': f"{f['job']['id']}/{f['rel']}", 'size': f['size'] * (1 if args.rehearse else 2),
                                             'done': 0, 'job': f['job']['id'], 'count': True}
-                a = sha(f['src'], st)
+                if args.rehearse and not args.read_all:
+                    # quick rehearsal (Beast, Dec 31): size and date only, nothing is read
+                    sst = os.stat(f['src']); a = None
+                    with LOCK: S['verify_done'] += f['size']   # (sha() counts this as it reads)
+                    if sst.st_size != f['size'] or sst.st_mtime_ns != f['mtime']: problem = 'changed since the listing'
+                else: a = sha(f['src'], st)
                 if not args.rehearse:
                     if not os.path.exists(f['dst']): problem = 'missing on the new disk'
                     else:
@@ -273,7 +278,7 @@ def check_worker(q, args, results, wname):
         results.append((f, a, problem))
         if problem: log('err', f"check {f['job']['id']}/{f['rel']}: {problem}")
         else: log('copy' if args.rehearse else 'check', f"{f['job']['id']}/{f['rel']}  {human(f['size'])}" +
-                  ('  read OK -> NUL' if args.rehearse else '  same SHA-256'))
+                  (('  read OK -> NUL' if args.read_all else '  size + date OK (not read)') if args.rehearse else '  same SHA-256'))
         if args.limit_gb and S['verify_done'] >= args.limit_gb * 1e9 * (1 if args.rehearse else 2):
             log('warn', f'--limit-gb {args.limit_gb} reached: stopping'); STOP.set()
 
@@ -384,7 +389,8 @@ def main():
     ap.add_argument('--dst-old', help='where the optional extras go (default from the plan)')
     ap.add_argument('--groups', default='must', help='must (default), optional, or must,optional')
     ap.add_argument('--only', help='comma list of job ids from the plan')
-    ap.add_argument('--rehearse', action='store_true', help='no rsync, writes nothing: list + read/hash every source file')
+    ap.add_argument('--rehearse', action='store_true', help='no rsync, writes nothing: list the source and look at every file (size + date)')
+    ap.add_argument('--read-all', action='store_true', help='with --rehearse: also read and hash every source file (slow)')
     ap.add_argument('--check-only', action='store_true', help='skip rsync, just compare source and copy (read-only)')
     ap.add_argument('--no-check', action='store_true')
     ap.add_argument('--rsync', default='rsync', help='rsync command (for tests)')
@@ -403,7 +409,7 @@ def main():
     args.src_root = os.path.normpath(args.src_root)
     jobs, logdir = load_plan(args.plan, args.src_root, args.dst_cw, args.dst_old,
                              set(args.groups.split(',')), set(args.only.split(',')) if args.only else None)
-    S['mode'] = 'TEST (rehearsal, writes nothing)' if args.rehearse else ('CHECK' if args.check_only else 'COPY')
+    S['mode'] = ('TEST (rehearsal, writes nothing' + (')' if args.read_all else ': size + date only, nothing read)')) if args.rehearse else ('CHECK' if args.check_only else 'COPY')
     S['src_root'] = args.src_root
     S['dst'] = '(nothing: rehearsal)' if args.rehearse else os.path.dirname(logdir)
 
@@ -452,7 +458,8 @@ def main():
     results = []
     if not args.no_check and not STOP.is_set():
         S['phase'] = 'reading' if args.rehearse else 'checking'
-        log('phase', 'reading every source file to NUL (rehearsal)' if args.rehearse else
+        log('phase', ('reading every source file to NUL (rehearsal)' if args.read_all else
+                      'looking at every source file: size + date, nothing read (rehearsal)') if args.rehearse else
             'checking: reading both sides and comparing SHA-256 (read-only)')
         results = run_check(args, jobs)
         if not args.rehearse:
