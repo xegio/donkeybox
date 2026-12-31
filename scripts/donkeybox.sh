@@ -1856,7 +1856,7 @@ showtools
 banner donkeybox-bg.png
 banner_scale fillscreen
 selection_big donkeybox-selection.png
-enable_touch
+$([[ ${BOOT_TOUCH:-no} == yes ]] && echo enable_touch || true)
 scanfor manual
 use_nvram false
 

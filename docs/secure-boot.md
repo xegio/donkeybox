@@ -29,7 +29,7 @@ you type it at a later start or run `sudo donkeybox-secureboot reseal`). Practic
 | rEFInd | Ubuntu's shim (signed by Microsoft) and MokManager go into `/EFI/refind`; rEFInd is signed with the key and sits there as shim's `grubx64.efi`; its drivers are signed too. The firmware's boot entry "DonkeyBox" points at that shim; rEFInd's old direct entry is removed; Ubuntu's own entry stays right behind it as a fallback |
 | Key enrollment | `mokutil --import` with a password hash (no typing), so shim trusts rEFInd once the blue screen is confirmed |
 | Updates | the apt hook (`donkeybox-bootcopy`, after every apt run) keeps the shim copies in step with Ubuntu's and signs a new rEFInd from apt again |
-| TPM re-seal | `donkeybox-secureboot.service` at every Ubuntu start, before the login screen: it works out the TPM policy from the PCRs as they are now and compares it with the one each VM volume is sealed to (no unseal, no PIN needed to check). Changed (Secure Boot on/off, a new key, a firmware update)? It re-seals the TPM slot with the key file, asking for the boot PIN once. Only the TPM slot is replaced; the key file and **recovery passphrase** slots are never touched |
+| TPM re-seal | `donkeybox-secureboot.service` at every Ubuntu start, before the login screen: it works out the TPM policy from the PCRs as they are now and compares it with the one each VM volume is sealed to (no unseal, no PIN needed to check). Changed (Secure Boot on/off, a new key, a firmware update)? It re-seals the TPM slot with the key file and the kept boot PIN (`SB_RESEAL_PIN=ask`: asks for it once). Only the TPM slot is replaced; the key file and **recovery passphrase** slots are never touched |
 | Status | `donkeybox --check` on the installed system, or `sudo donkeybox-secureboot status` |
 
 The Windows/macOS entries and both kernels (Ubuntu's and the launcher's) are Ubuntu's own signed shim, GRUB and kernel:
@@ -62,7 +62,8 @@ Screenshots in [media/secureboot](media/secureboot/).
 | Full practice stick in VirtualBox: stand-ins installed by the real install, Secure Boot on, then the "Copy from old drive" icon click (rehearsal) | Gamma | NOT RUN YET: steps in `tests/secureboot-vm/README.md` |
 | The real ThinkPad | laptop | NOT RUN YET |
 
-Seen on the way, not fixed here: in the picker screenshots the selected icon has no visible highlight.
+Seen on the way and fixed: the picked icon had no highlight at start-up. rEFInd's touch mode (`enable_touch`) hides it until a
+key is pressed; touch is now off by default (`BOOT_TOUCH=yes` brings it back).
 
 ## Still open
 

@@ -150,5 +150,7 @@ check "re-seal: the PIN is typed twice before it is sealed" 'grep -q "The same b
 check "donkeybox.sh: Secure Boot phase after the boot picker, on new and finished installs" \
   '(( $(grep -c "phase secureboot \"Secure Boot signing\" p_secureboot" scripts/donkeybox.sh) == 2 ))'
 check "donkeybox.sh: practice runs skip the blue screen unless SB_MOK=yes" 'grep -q "if tm; then mok=no; else mok=yes; fi" scripts/donkeybox.sh'
+check "picker: touch mode (which hides the highlight on the picked icon) only with BOOT_TOUCH=yes" \
+  'grep -qx "\$(\[\[ \${BOOT_TOUCH:-no} == yes \]\] && echo enable_touch || true)" scripts/donkeybox.sh && ! grep -qx "enable_touch" scripts/donkeybox.sh'
 check "launcher: after a Secure Boot change it says Ubuntu re-seals" 'grep -q "Start Ubuntu once: it re-seals" scripts/launcher/donkeybox-launch'
 ((fails == 0)) && echo "all passed" || { echo "$fails failed"; exit 1; }
