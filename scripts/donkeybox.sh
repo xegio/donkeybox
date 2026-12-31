@@ -414,10 +414,10 @@ p_preflight() {
   (( RAM_GIB >= 15 )) || warn "Only $RAM_GIB GiB RAM: Windows + macOS VMs want 16 GiB or more."
   (( THREADS >= 4 )) || warn "Only $THREADS CPU threads: the VMs will be slow."
   [[ -e /dev/kvm ]] || warn "/dev/kvm missing: turn on SVM/virtualization in the BIOS before the VM phases."
-  # The picker's Windows/macOS entries use an unsigned GRUB, and the TPM unlock is sealed to PCR 7 (it changes with Secure
-  # Boot): so the setting has to be right before the install, not after.
+  # Install with Secure Boot off: rEFInd is only signed (with this laptop's own key) near the end, and that key needs one
+  # confirmation at a restart. Turning it on afterwards is automated (p_secureboot, donkeybox-secureboot).
   if secure_boot_on; then
-    warn "Secure Boot is ON: Ubuntu will start, but the boot menu's Windows and macOS entries won't. Turn it off in the BIOS (F1 on a ThinkPad) before you install."
+    warn "Secure Boot is ON. Please install with it OFF (F1 at power-on > Security > Secure Boot). DonkeyBox signs everything for it, and you can turn it back on once it's done."
   fi
   if [[ $OFFLINE == yes ]]; then ok "Preflight passed (offline: everything comes from the stick's payload)"; return 0; fi
   local u net=no   # any one answering is enough (some sites refuse wget's quick checks)
@@ -1868,6 +1868,35 @@ CONF
   ok "Boot picker: rEFInd, icons only ($(grep -c '^menuentry' "$esp/refind.conf") entries, 5 seconds, Ubuntu by default)"
 }
 
+# Secure Boot, automated (Beast, Dec 31): everything but the BIOS switch and one blue confirmation screen.
+# donkeybox-secureboot makes this laptop's own signing key (kept in $KEYS/secureboot on the encrypted Ubuntu partition),
+# puts Ubuntu's shim in front of rEFInd, signs rEFInd and its drivers, and queues the key for shim (mokutil: a blue
+# MokManager screen at the next start asks to confirm it, password SB_MOK_PASSWORD). Its service, at every Ubuntu start,
+# re-seals the Windows/macOS TPM unlock when PCR 7 changed (Secure Boot turned on, a firmware update), asking for the
+# boot PIN once. donkeybox-bootcopy (apt hook) re-signs a new rEFInd. The Windows/macOS entries and both kernels are
+# Ubuntu's own signed shim, GRUB and kernel, so they need no key of ours. With Secure Boot off all of this boots as before.
+p_secureboot() {
+  install -m 755 "$REPO/scripts/boot/donkeybox-secureboot" /usr/local/sbin/donkeybox-secureboot
+  install -m 644 "$REPO/scripts/systemd/donkeybox-secureboot.service" /etc/systemd/system/
+  install -D -m 644 "$REPO/scripts/boot/donkeybox-secureboot-note.desktop" /etc/xdg/autostart/donkeybox-secureboot-note.desktop
+  systemctl daemon-reload; systemctl enable donkeybox-secureboot.service >>"$LOG_FILE" 2>&1 || warn "Couldn't enable the Secure Boot service."
+  if [[ ${BOOT_PICKER:-refind} != refind || ! -f /boot/efi/EFI/refind/refind.conf ]]; then
+    ok "Secure Boot: nothing to sign (no rEFInd; Ubuntu's own signed boot files); the TPM re-seal service is on"; return 0
+  fi
+  command -v sbsign >/dev/null && command -v mokutil >/dev/null || run_apt "Secure Boot tools" install -y sbsigntool mokutil
+  if ! DBX_KEYS=$KEYS donkeybox-secureboot sign >>"$LOG_FILE" 2>&1; then
+    warn "Couldn't sign rEFInd (see /var/log/donkeybox-secureboot.log): keep Secure Boot off. Everything boots as before."; return 0
+  fi
+  ok "Secure Boot: rEFInd signed with this laptop's own key, behind Ubuntu's shim"
+  # Practice runs leave the blue screen out (it would wait at every reboot), unless SB_MOK=yes asks for it.
+  local mok=${SB_MOK:-auto}; [[ $mok == auto ]] && { if tm; then mok=no; else mok=yes; fi }
+  if [[ $mok == yes ]]; then
+    if DBX_KEYS=$KEYS donkeybox-secureboot enroll >>"$LOG_FILE" 2>&1; then
+      ok "Secure Boot key queued: at the next restart a blue screen asks to add it (Enroll MOK > Continue > Yes > password ${SB_MOK_PASSWORD:-donkeybox} > Reboot)"
+    else warn "Couldn't queue the Secure Boot key (mokutil): run sudo donkeybox-secureboot enroll later. Secure Boot off still works."; fi
+  fi
+}
+
 # The disk passphrase was in the installer's answer file: make sure no copy of it survives anywhere (older versions
 # kept the answer file on staging).
 scrub_secrets() {
@@ -1911,6 +1940,7 @@ installed_main() {
       phase launcher  "Launcher OS"  p_launcher
       phase bootmenu2 "Boot menu"    p_bootmenu
       phase bootpicker "Boot picker" p_bootpicker
+      phase secureboot "Secure Boot signing" p_secureboot
     fi
     # The AI step failed (soft) before cleanup: retry it, online now (the stick's copy on staging is gone).
     if [[ $ENABLE_AI == yes ]]; then
@@ -1936,7 +1966,7 @@ installed_main() {
   [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Windows VM volume + config" "Install Windows (unattended)")
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
   [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
-  [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu" "Boot picker")
+  [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu" "Boot picker" "Secure Boot signing")
   FLOORS+=("Delete staging, create exchange" "Battery charge limit")
   vm_recovery_ask_all   # every question up front, then the long part runs by itself
   phase deps_host    "VM packages"                p_deps_host
@@ -1959,6 +1989,7 @@ installed_main() {
     phase launcher  "Launcher OS"  p_launcher
     phase bootmenu2 "Boot menu"    p_bootmenu
     phase bootpicker "Boot picker" p_bootpicker
+    phase secureboot "Secure Boot signing" p_secureboot
   fi
   phase cleanup      "Delete staging, create exchange" p_cleanup
   phase battery      "Battery charge limit"           p_battery   # the very last step: its window waits for you
@@ -1984,6 +2015,8 @@ trace_shred() {
   trace_open; info "Debug trace up to cleanup shredded; the rest goes to a new $TRACE_FILE"
 }
 
+# Library mode (the Secure Boot practice rig, tests): every function defined, nothing run.
+[[ ${DONKEYBOX_LIB:-} == 1 ]] && return 0 2>/dev/null
 if [[ ${CHECK:-no} == yes ]]; then   # before the window, the lock and the log: it changes nothing
   _rc=0; dbx_check || _rc=$?; E2E_SENT=1; exit $_rc   # E2E_SENT: a FAIL here is no failed run for the EXIT trap to log
 fi

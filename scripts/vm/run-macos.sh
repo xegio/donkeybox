@@ -12,7 +12,8 @@ exec 9>"$STATE/.lock"; flock -n 9 || { echo "macOS VM is already running." >&2; 
 K=$STATE/OSX-KVM
 # macOS reads CPU registers (MSRs) that AMD's KVM doesn't emulate; without this it stops at the
 # "no entry" circle. Same setting as OSX-KVM's kvm_amd.conf; made permanent for later boots.
-echo 1 >/sys/module/kvm/parameters/ignore_msrs
+# No KVM at all (only the stand-in guest in the cloud practice rig) means no such file: skip it there.
+if [[ -w /sys/module/kvm/parameters/ignore_msrs ]]; then echo 1 >/sys/module/kvm/parameters/ignore_msrs; fi
 [[ -f /etc/modprobe.d/donkeybox-kvm.conf ]] ||
   echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >/etc/modprobe.d/donkeybox-kvm.conf
 
@@ -72,4 +73,12 @@ if [[ ${1:-} != --install && ${FAKE:-0} != 1 && ${1:-} != --fake && -f $STATE/ex
   args+=(-drive "id=Extras,if=none,file=$STATE/extras.iso,media=cdrom,readonly=on" -device ide-cd,bus=sata.5,drive=Extras)
 fi
 [[ -n $FULL ]] && args+=(-qmp "tcp:127.0.0.1:4445,server=on,wait=off")   # launcher: the power button (donkeybox-launch)
+# Stand-in guests only: no KVM (the cloud Secure Boot practice rig, tests/secureboot-vm) -> QEMU's own emulation.
+# Slow but fine for the tiny stand-in; the real guests never get here (they need KVM).
+if [[ ${FAKE:-0} == 1 || ${1:-} == --fake ]] && [[ ! -w /dev/kvm ]]; then
+  for i in "${!args[@]}"; do
+    case ${args[$i]} in *accel=kvm*) args[i]=${args[$i]/accel=kvm/accel=tcg} ;; esac
+    [[ $i -gt 0 && ${args[$((i - 1))]} == -cpu ]] && args[i]=max
+  done
+fi
 exec qemu-system-x86_64 "${args[@]}"

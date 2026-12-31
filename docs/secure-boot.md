@@ -1,50 +1,51 @@
-# Secure Boot: what works, what's left
+# Secure Boot: automated
 
-Status Dec 22, 2026. DonkeyBox still asks for Secure Boot **off** (the preflight warns). This note says how close it
-is to working with Secure Boot **on**, what was tested, and what's left.
+Status Dec 31, 2026. Install with Secure Boot **off** (as before). After the install, turning it **on** is automated:
+you flip the switch in the BIOS and confirm DonkeyBox's key once on a blue screen. Everything else happens by itself.
 
-## Tested in a Secure Boot VM (QEMU + OVMF with Microsoft's keys, Secure Boot enabled)
+## What you do (two things, once)
 
-| Boot chain | Result |
+1. **Confirm the key (blue screen).** At the first restart after the install, shim's MokManager shows a blue screen:
+   press any key (it waits 10 seconds), then **Enroll MOK → Continue → Yes**, type the password **donkeybox**
+   (`SB_MOK_PASSWORD`), then **Reboot**. Missed it? It comes back at the next start (3 tries), or run
+   `sudo donkeybox-secureboot enroll` and restart.
+2. **Turn Secure Boot on.** F1 at power-on → Security → Secure Boot → **On**. On this ThinkPad also set
+   **Allow Microsoft 3rd Party UEFI CA → On** (Ubuntu's shim is signed by that CA; Secured-core ThinkPads ship with it
+   off). Save and restart.
+
+At the next Ubuntu start, the start screen asks for your **boot PIN once** (twice, to catch a typo). That re-seals the
+Windows/macOS unlock to the TPM for Secure Boot on. Press Enter to skip: Windows/macOS then ask for their recovery
+passphrase until you type the PIN at a later Ubuntu start (or `sudo donkeybox-secureboot reseal`). A desktop note says
+what happened. Practice runs type the PIN themselves.
+
+## What DonkeyBox does (p_secureboot, after the boot picker)
+
+| Piece | How |
 |---|---|
-| Ubuntu's shim → Ubuntu's **signed** GRUB, in a folder other than `/EFI/ubuntu`, with a `grub.cfg` next to it | Works. The signed GRUB reads the `grub.cfg` in its own folder first (`fw_path`), before `/EFI/ubuntu/grub.cfg` |
-| ...that `grub.cfg` booting Ubuntu's signed kernel from a `DBXLAUNCH` partition | Works: `secureboot: Secure boot enabled`, kernel lockdown on |
-| Ubuntu's shim → a `grub-mkstandalone` GRUB (what DonkeyBox built until now) | **Refused**: `Verification failed: (0x1A) Security Violation` |
-| rEFInd signed with our own test key (key added to the firmware's allowed list) → the Windows entry: shim → signed GRUB → kernel | Works end to end: rEFInd's menu, then `Starting shimx64.efi`, the entry's `grub.cfg`, `Secure boot enabled` |
+| Signing key | `donkeybox-secureboot` makes this laptop's own key (RSA 2048, code signing; unlike Ubuntu's own MOK it is not marked "kernel modules only", which shim would refuse for rEFInd) in `/etc/donkeybox/keys/secureboot` on the **encrypted** Ubuntu partition, root only. Never on the EFI partition, the stick or in the repo |
+| rEFInd | Ubuntu's shim (signed by Microsoft) and MokManager go into `/EFI/refind`; rEFInd is signed with the key and sits there as shim's `grubx64.efi`; its drivers are signed too. The firmware's boot entry "DonkeyBox" points at that shim; rEFInd's old direct entry is removed; Ubuntu's own entry stays right behind it as a fallback |
+| Key enrollment | `mokutil --import` with a password hash (no typing), so shim trusts rEFInd once the blue screen is confirmed |
+| Updates | the apt hook (`donkeybox-bootcopy`, after every apt run) keeps the shim copies in step with Ubuntu's and signs a new rEFInd from apt again |
+| TPM re-seal | `donkeybox-secureboot.service` at every Ubuntu start, before the login screen: it works out the TPM policy from the PCRs as they are now and compares it with the one each VM volume is sealed to (no unseal, no PIN needed to check). Changed (Secure Boot on/off, a new key, a firmware update)? It re-seals the TPM slot with the key file, asking for the boot PIN once. Only the TPM slot is replaced; the key file and **recovery passphrase** slots are never touched |
+| Status | `donkeybox --check` on the installed system, or `sudo donkeybox-secureboot status` |
 
-Versions: shim-signed 1.58 (shim 15.8), grub-efi-amd64-signed 1.202.5+2.12-1ubuntu7.3, linux-image 6.8.0-163-generic.
+The Windows/macOS entries and both kernels (Ubuntu's and the launcher's) are Ubuntu's own signed shim, GRUB and kernel:
+they need no key of ours. So the key only ever signs rEFInd.
 
-## Changed (this branch)
+## Safe if anything fails
 
-- The Windows and macOS boot entries (`/EFI/donkeybox-windows`, `/EFI/donkeybox-macos`) now hold copies of Ubuntu's
-  shim, signed GRUB and MokManager, plus a plain `grub.cfg`. No GRUB of our own. The fallback (no signed GRUB on the
-  machine) is the old `grub-mkstandalone` GRUB, with a warning.
-- `donkeybox-bootcopy` runs after every apt run (`/etc/apt/apt.conf.d/99donkeybox-bootcopy`) and refreshes those
-  copies when Ubuntu updates its shim or GRUB. Without it, a Secure Boot revocation (SBAT/dbx update) could block an
-  old copy and leave Windows and macOS unbootable while Ubuntu still boots. That risk existed before too: the shim
-  copy was never refreshed.
+- With Secure Boot **off** nothing changes: shim loads rEFInd unchecked, everything starts as before.
+- Signing fails, or the key isn't confirmed: rEFInd stays as it was; keep Secure Boot off. With Secure Boot on and
+  rEFInd refused, the firmware falls through to Ubuntu's own entry (or pick Ubuntu in the F12 menu).
+- TPM re-seal skipped or failed: Windows/macOS ask for their recovery passphrase. Nothing is lost.
+- Settings: `SB_MOK=auto` (yes on a real install, no in practice runs) | `yes` | `no`; `SB_MOK_PASSWORD`.
 
-With Secure Boot off this behaves as before (same loaders, just signed).
+## Tested
 
-## Still in the way of Secure Boot on
+@@RESULTS@@
 
-1. **rEFInd (the icon picker)** is not signed by Microsoft or Canonical. Two ways:
-   - Sign it with our own key: `refind-install --shim /boot/efi/EFI/ubuntu/shimx64.efi --localkeys`, then enroll
-     the key once with `mokutil --import` (a blue MokManager screen at the next boot asks for a one-time password:
-     a hands-on step).
-     The VM test above shows a signed rEFInd hands off to the entries fine. It put the key in the firmware's own
-     list instead of MOK; on the laptop the MOK route is the normal one (shim loads rEFInd, shim trusts the MOK key).
-   - Or, with Secure Boot on, use GRUB's menu instead (`BOOT_PICKER=grub`): no key to enroll, but no icons.
-2. **TPM unlock (PCR 7).** PCR 7 records the Secure Boot state and which keys approved each loader. Turning Secure
-   Boot on changes it, so the VM volumes must be re-sealed to the TPM afterwards (the passphrase still works).
-   A MOK-signed rEFInd adds its own key to PCR 7 as well. Re-sealing should happen from the same boot path that
-   later unlocks (the launcher).
-3. **Kernel lockdown** in the launcher and in Ubuntu: unsigned kernel modules don't load. The launcher uses only
-   Ubuntu's own modules, so QEMU/KVM is fine. A self-built VirtualBox (the HDA patch test) would need its modules
-   signed with a MOK key (DKMS sets this up and asks for a one-time password).
+## Still open
 
-## Not tested yet
-
-- The real laptop's firmware (ThinkPad) with these entries.
-- rEFInd with `--localkeys` and a real MOK enrollment under Secure Boot (the hand-off itself is tested).
-- Re-sealing the TPM after turning Secure Boot on.
+- The real ThinkPad's firmware (Lenovo's Secure Boot screens, the 3rd Party UEFI CA switch, how it orders boot entries).
+- A self-built VirtualBox (the HDA patch test) needs its kernel modules signed under Secure Boot: DKMS can use the same
+  MOK route (it asks for its own one-time password).

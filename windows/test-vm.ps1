@@ -39,12 +39,18 @@
 #   -KeepConf            a real stick as built: leave its donkeybox.conf and boot files alone (no practice settings,
 #                        no TEST_ lines, no SSH key); implies -AskMe. You answer DonkeyBox's questions in the VM window.
 #   -Kick                type the start command into the running VM (if DonkeyBox didn't start by itself)
+#   -SecureBootTest      the Secure Boot practice run (docs/secure-boot.md): the conf gets SB_MOK=yes, so the blue key
+#                        screen (MokManager) comes up at the restart after the install; a blank 1 GB "old drive" disk is
+#                        attached too (SATA port 3) for the "Copy from old drive" rehearsal
+#   -SecureBoot on|off   flip Secure Boot in the VM's firmware (VM powered off first), like F1 > Security on the laptop:
+#                        Microsoft's keys and Oracle's platform key are enrolled the first time; MOK list and boot entries stay
 param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record,
       [string]$TargetImage = '', [int]$StickDisk = -1, [switch]$Offline, [ValidateSet('real','fake')][string]$Guests = 'real',
       [switch]$NoMacOS, [string]$SerialLog = '', [switch]$Kick, [switch]$AskMe, [switch]$KeepConf,
       [switch]$NoNested,   # -NoNested: no Windows/macOS VMs possible inside; DonkeyBox stops at the Windows step (no host reset risk)
       [string]$Name = 'donkeybox-test',   # -Name: a second practice VM next to a kept one (own folder and disk)
-      [ValidateRange(8,64)][int]$MemoryGB = 32)   # -MemoryGB 16: leave the host room when other heavy work runs
+      [ValidateRange(8,64)][int]$MemoryGB = 32,   # -MemoryGB 16: leave the host room when other heavy work runs
+      [switch]$SecureBootTest, [ValidateSet('','on','off')][string]$SecureBoot = '')   # Secure Boot practice run (see above)
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'
 if ($KeepConf) { $AskMe = $true }   # the stick's own settings: normal mode, someone answers the questions
@@ -133,6 +139,19 @@ if ($Kick) {   # Ubuntu live desktop: Ctrl+Alt+T opens a terminal, then the star
     VBM controlvm $Name keyboardputstring 'sudo bash /cdrom/donkeybox/scripts/donkeybox.sh' | Out-Null
     VBM controlvm $Name keyboardputscancode 1c 9c | Out-Null
     Say 'Typed the DonkeyBox start command into the VM.' Green; return
+}
+if ($SecureBoot) {   # like the BIOS switch: keys enrolled once (MS KEK/db + Oracle PK), then Secure Boot on or off
+    $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name acpipowerbutton 2>$null | Out-Null
+    for ($i = 0; $i -lt 60 -and ((& $VBox showvminfo $Name --machinereadable) -match '^VMState="running"'); $i++) { Start-Sleep 2 }
+    & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'
+    $keys = Join-Path $Dir "$Name\secureboot-keys-enrolled"
+    if ($SecureBoot -eq 'on' -and -not (Test-Path $keys)) {
+        VBM modifynvram $Name enrollmssignatures | Out-Null; VBM modifynvram $Name enrollorclpk | Out-Null
+        New-Item -ItemType File -Force $keys | Out-Null; Say 'Microsoft keys and the platform key enrolled in the VM firmware.' Green
+    }
+    if ($SecureBoot -eq 'on' -or (Test-Path $keys)) { VBM modifynvram $Name secureboot $(if ($SecureBoot -eq 'on') { '--enable' } else { '--disable' }) | Out-Null }
+    VBM startvm $Name | Out-Null
+    Say "Secure Boot $($SecureBoot.ToUpper()) in the VM firmware; VM started." Green; return
 }
 if ($Snaps) { VBM snapshot $Name list; return }
 if ($Snap) { VBM snapshot $Name take $Snap --live | Out-Null; Say "Snapshot '$Snap' taken." Green; return }
@@ -280,6 +299,7 @@ TEST_USER=beast
 '@
 $conf = ($conf -replace "`r", '') + "`nTEST_GUESTS=$Guests   # real = the actual installers; fake = tiny stand-ins (minutes)`nMACOS_VERSION=tahoe`n"
 if ($NoMacOS) { $conf += "ENABLE_MACOS=no`n" }
+if ($SecureBootTest) { $conf += "SB_MOK=yes   # Secure Boot practice run: the blue key screen comes up after the install`n" }
 $conf += "TEST_PASSWORD=$testPw`n"
 if ($AskMe) { $conf = (($conf -split "`n") -notmatch '^TEST_|^# Hands-off' -replace 'practice run', 'practice run in normal mode') -join "`n" }
 if ($KeepConf) { Say "Kept the stick's own donkeybox.conf and boot files (-KeepConf): no practice settings." Green }
@@ -382,12 +402,17 @@ $ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
 Drop-Medium $ssd
 VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
 # The stick sits on SATA: VirtualBox's EFI boots from that reliably (the live session sees it as /dev/sda).
-VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 3 --hostiocache on
+VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 4 --hostiocache on
 # The SSD too (port 2), not VirtualBox's NVMe: with NVMe the practice VM corrupted 4 bytes of big files in memory now and then.
 VBM storageattach $Name --storagectl SATA --port 2 --device 0 --type hdd --medium $ssd --nonrotational on --discard on   # TRIM inside the VM shrinks the disk file
 VBM storageattach $Name --storagectl SATA --port 0 --device 0 --type hdd --medium $rawVmdk
 if (-not (Test-Path $Cache)) { VBM createmedium disk --filename $Cache --size 65536 --format VDI --variant Standard | Out-Null }   # exactly 64 GiB: DonkeyBox formats it as DBXCACHE
 VBM storageattach $Name --storagectl SATA --port 1 --device 0 --type hdd --medium $Cache --nonrotational on
+if ($SecureBootTest) {   # a blank "old drive" for the Copy-from-old-drive rehearsal (guest-stage.sh olddrive formats it NTFS)
+    $old = Join-Path $Dir "$Name\old-drive.vdi"; Drop-Medium $old
+    VBM createmedium disk --filename $old --size 1024 --format VDI | Out-Null
+    VBM storageattach $Name --storagectl SATA --port 3 --device 0 --type hdd --medium $old
+}
 
 # Firmware: your MSDM table + this PC's Lenovo identity.
 if ($msdmFile) { VBM setextradata $Name 'VBoxInternal/Devices/acpi/0/Config/CustomTable0' $msdmFile }

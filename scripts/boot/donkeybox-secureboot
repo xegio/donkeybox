@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+# DonkeyBox Secure Boot helper: everything about Secure Boot except the BIOS switch itself.
+#
+#   donkeybox-secureboot sign      make this laptop's own signing key (once), put Ubuntu's shim in front of rEFInd,
+#                                  sign rEFInd and its drivers, point the firmware's boot entry at that shim
+#   donkeybox-secureboot enroll    ask shim to trust that key: a blue MokManager screen at the next start confirms it
+#   donkeybox-secureboot reseal    re-seal the Windows/macOS volumes' TPM unlock when PCR 7 changed (Secure Boot turned
+#                                  on or off, a new key, a firmware update); asks for the boot PIN once if they use one
+#   donkeybox-secureboot boot      what the donkeybox-secureboot service runs at every Ubuntu start: sign (if anything
+#                                  is missing), enroll (if still wanted), reseal (if needed), and say what happened
+#   donkeybox-secureboot status    one line per item, changes nothing (donkeybox --check shows it)
+#   donkeybox-secureboot note      the desktop's one-time message about what changed (autostart, per user)
+#
+# Safe by design: nothing here can stop a start with Secure Boot OFF (shim then loads rEFInd unchecked, the Windows/macOS
+# entries are Ubuntu's own signed shim + GRUB), and the volumes' recovery passphrase slot is never touched.
+# The private key stays in /etc/donkeybox/keys/secureboot, on the encrypted Ubuntu partition. It is never copied anywhere.
+set -uo pipefail
+PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin   # the sbin tools, also from a plain user PATH
+KEYS=${DBX_KEYS:-/etc/donkeybox/keys}
+KEYDIR=${DBX_SB_KEYDIR:-$KEYS/secureboot}
+ESP=${DBX_ESP:-/boot/efi}
+RF=$ESP/EFI/refind
+UBU=$ESP/EFI/ubuntu
+REFIND_SRC=${DBX_REFIND_SRC:-/usr/share/refind/refind}
+STATE=${DBX_SB_STATE:-/var/lib/donkeybox/secureboot}
+LOG=${DBX_SB_LOG:-/var/log/donkeybox-secureboot.log}
+SBVAR=${DBX_SB_VAR:-/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c}
+PCRDIR=${DBX_PCR_DIR:-/sys/class/tpm/tpm0/pcr-sha256}
+conf() { # conf NAME DEFAULT: a setting from the installed DonkeyBox's donkeybox.conf (read, never run)
+  local v; v=$(sed -n "s/^$1=\\([^ #]*\\).*/\\1/p" /opt/donkeybox/donkeybox.conf /etc/donkeybox/donkeybox.conf 2>/dev/null | tail -1)   # yours wins
+  v=${v//\"/}; echo "${v:-$2}"
+}
+MOK_PW=$(conf SB_MOK_PASSWORD donkeybox)
+quiet=no
+say()  { echo "$(date '+%F %T') $*" >>"$LOG" 2>/dev/null; [[ $quiet == yes ]] || echo "$*"; }
+news() { mkdir -p "$STATE"; printf '%s\n' "$*" >>"$STATE/news.txt"; say "NOTE: $*"; }   # shown once on the desktop
+sb_on() { [[ -r $SBVAR ]] && [[ $(od -An -tu1 -j4 -N1 "$SBVAR" 2>/dev/null | tr -d ' ') == 1 ]]; }
+signed_by_us() { [[ -f $1 ]] && sbverify --cert "$KEYDIR/mok.crt" "$1" >/dev/null 2>&1; }
+
+MODSIGN_OID=1.3.6.1.4.1.2312.16.1.2   # "kernel modules only": shim (15.4 and later) won't trust such a key for rEFInd
+
+modsign_key() { [[ -f $KEYDIR/mok.crt ]] && openssl x509 -in "$KEYDIR/mok.crt" -noout -text 2>/dev/null | grep -q "$MODSIGN_OID"; }
+
+make_key() {
+  local replaced=no
+  # A key made before Dec 31 carried the modules-only mark (copied from Ubuntu's own MOK). With Secure Boot on, shim
+  # refused rEFInd with it (the cloud practice rig). Make a proper one; the blue screen asks once more for it.
+  if modsign_key; then
+    local f; for f in mok.key mok.crt mok.der; do [[ -f $KEYDIR/$f ]] && mv -f "$KEYDIR/$f" "$KEYDIR/old-modules-only-$f"; done
+    replaced=yes
+  fi
+  [[ -f $KEYDIR/mok.key && -f $KEYDIR/mok.crt && -f $KEYDIR/mok.der ]] && return 0
+  install -d -m 700 "$KEYDIR"
+  local cfg; cfg=$(mktemp)
+  # Code signing, not a CA, and NOT marked modules-only (unlike Ubuntu's own MOK, which only signs kernel modules).
+  cat >"$cfg" <<'CNF'
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = DonkeyBox Secure Boot key
+[ext]
+basicConstraints = critical,CA:FALSE
+keyUsage = digitalSignature
+extendedKeyUsage = codeSigning
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+CNF
+  ( umask 077
+    openssl req -new -x509 -newkey rsa:2048 -nodes -sha256 -days 36500 -config "$cfg" \
+      -subj "/CN=DonkeyBox Secure Boot key ($(hostname))/" -keyout "$KEYDIR/mok.key" -out "$KEYDIR/mok.crt" >>"$LOG" 2>&1 &&
+    openssl x509 -in "$KEYDIR/mok.crt" -outform DER -out "$KEYDIR/mok.der" ) || { rm -f "$cfg"; say "Couldn't make the signing key (openssl)."; return 1; }
+  rm -f "$cfg"; chmod 600 "$KEYDIR/mok.key"
+  say "Made this laptop's own Secure Boot key ($KEYDIR, on the encrypted Ubuntu partition)"
+  if [[ $replaced == yes ]]; then
+    mkdir -p "$STATE"; rm -f "$STATE/mok-tries"; touch "$STATE/mok-wanted"
+    news "DonkeyBox made a new Secure Boot key (the first one could only sign kernel modules). The blue key screen asks once more at the next restart."
+  fi
+}
+
+has_sbat() { objdump -h "$1" 2>/dev/null | awk '$2 == ".sbat" {f = 1} END {exit !f}'; }
+
+add_sbat() { # add_sbat IN OUT: OUT = IN plus an SBAT section.
+  # Shim (15.3 and later) refuses, with Secure Boot on, any program without one: "Verification failed: (0x1A)
+  # Security Violation". Ubuntu's rEFInd package has none (found in the cloud practice rig, Dec 31). The section is a
+  # small CSV that names the program's generation, so a revoked release can be blocked; it goes after the last section.
+  local in=$2.in ver csv end=0 a z
+  # Work on an unsigned copy: a signature (ours from an older DonkeyBox) would break when the file changes.
+  cp "$1" "$in" || return 1
+  sbverify --list "$in" 2>/dev/null | grep -q '^signature [0-9]' && { sbattach --remove "$in" >>"$LOG" 2>&1 || { rm -f "$in"; return 1; }; }
+  if has_sbat "$in"; then mv -f "$in" "$2"; return; fi
+  ver=$(dpkg-query -W -f '${Version}' refind 2>/dev/null) || true; ver=${ver%%-*}; ver=${ver:-unknown}
+  csv=$(mktemp)
+  printf '%s\n' "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md" \
+    "refind,1,Roderick W. Smith,refind,$ver,https://www.rodsbooks.com/refind/" \
+    "refind.donkeybox,1,DonkeyBox,refind,$ver,https://github.com/xegio/donkeybox" >"$csv"
+  # objdump -h: index, name, size, VMA, ... Next free address = the highest VMA + size, rounded up to a 4 KiB page.
+  while read -r a z; do (( 16#$a + 16#$z > end )) && end=$(( 16#$a + 16#$z )); done \
+    < <(objdump -h "$in" | awk '$1 ~ /^[0-9]+$/ {print $4, $3}')
+  end=$(( (end + 4095) / 4096 * 4096 ))
+  objcopy --add-section .sbat="$csv" --set-section-flags .sbat=contents,alloc,load,readonly,data \
+    --change-section-vma .sbat="$(printf '0x%x' "$end")" "$in" "$2" >>"$LOG" 2>&1 && has_sbat "$2"
+  local rc=$?; rm -f "$csv" "$in"; return $rc
+}
+
+sign_file() { # sign_file SRC DST: DST = SRC with an SBAT section, signed with our key (checked before it replaces anything)
+  local tmp=$2.dbx-new sb=$2.dbx-sbat
+  add_sbat "$1" "$sb" &&
+    sbsign --key "$KEYDIR/mok.key" --cert "$KEYDIR/mok.crt" --output "$tmp" "$sb" >>"$LOG" 2>&1 && signed_by_us "$tmp" &&
+    sync && mv -f "$tmp" "$2" && rm -f "$sb" && return 0
+  rm -f "$tmp" "$sb"; say "Couldn't sign $2"; return 1
+}
+
+done_right() { signed_by_us "$1" && has_sbat "$1"; }   # signed by us AND has its SBAT section (older DonkeyBox signed without)
+
+cmd_sign() { # [--no-nvram]
+  local nvram=yes; [[ ${1:-} == --no-nvram ]] && nvram=no
+  [[ -f $RF/refind.conf ]] || { say "No rEFInd on the EFI partition ($RF): nothing to sign."; return 0; }
+  [[ -f $UBU/shimx64.efi ]] || { say "Ubuntu's shim isn't on the EFI partition ($UBU): rEFInd stays as it is (Secure Boot off only)."; return 1; }
+  command -v sbsign >/dev/null || { say "sbsign is missing (package sbsigntool)."; return 1; }
+  command -v objcopy >/dev/null || { say "objcopy is missing (package binutils)."; return 1; }
+  make_key || return 1
+  local f rc=0 n=0
+  # 1. Ubuntu's shim (signed by Microsoft) in rEFInd's folder: firmware -> shim -> grubx64.efi, which here is rEFInd.
+  #    The same file Ubuntu boots with, kept in step by donkeybox-bootcopy after every apt run.
+  for f in shimx64.efi mmx64.efi; do
+    [[ -f $UBU/$f ]] || continue
+    cmp -s "$UBU/$f" "$RF/$f" || { cp "$UBU/$f" "$RF/$f.dbx-new" && sync && mv -f "$RF/$f.dbx-new" "$RF/$f"; }
+  done
+  # 2. rEFInd itself, from the package's unsigned copy. Signed again when the package brings a new rEFInd.
+  local src=$REFIND_SRC/refind_x64.efi sum=""
+  [[ -f $src ]] && sum=$(sha256sum "$src" | cut -d' ' -f1)
+  if [[ -n $sum ]] && { ! done_right "$RF/grubx64.efi" || [[ $(cat "$STATE/refind-src.sha256" 2>/dev/null) != "$sum" ]]; }; then
+    sign_file "$src" "$RF/grubx64.efi" && sign_file "$src" "$RF/refind_x64.efi" && n=$((n + 2)) && { mkdir -p "$STATE"; echo "$sum" >"$STATE/refind-src.sha256"; } || rc=1
+  elif [[ -z $sum ]] && ! done_right "$RF/grubx64.efi"; then   # no package copy: sign what's on the ESP
+    sign_file "$RF/refind_x64.efi" "$RF/grubx64.efi" && n=$((n + 1)) || rc=1
+  fi
+  # 3. Every other EFI program rEFInd may load (its file system drivers, tools).
+  while IFS= read -r -d '' f; do
+    case ${f##*/} in shimx64.efi|mmx64.efi|grubx64.efi|refind_x64.efi) continue ;; esac
+    done_right "$f" || { sign_file "$f" "$f" && n=$((n + 1)) || rc=1; }
+  done < <(find "$RF" -iname '*.efi' -print0)
+  (( n )) && say "Signed $n rEFInd file(s) with this laptop's key"
+  # 4. The firmware starts shim, not rEFInd straight (rEFInd alone isn't signed by a key the firmware knows).
+  [[ $nvram == yes ]] && { nvram_entry || rc=1; }
+  ((rc == 0)) && say "rEFInd: behind Ubuntu's shim, signed with this laptop's key"
+  return $rc
+}
+
+nvram_entry() {
+  command -v efibootmgr >/dev/null && [[ -d /sys/firmware/efi ]] || return 0
+  local list src disk part num
+  list=$(efibootmgr -v 2>/dev/null) || return 0
+  num=$(grep -i '\\EFI\\refind\\shimx64.efi' <<<"$list" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p' | head -1)
+  if [[ -z $num ]]; then
+    src=$(findmnt -no SOURCE "$ESP") && [[ -b $src ]] || { say "EFI partition not found: firmware boot entry left as it is."; return 1; }
+    disk=/dev/$(lsblk -no PKNAME "$src" | head -1); part=$(cat "/sys/class/block/${src##*/}/partition")
+    efibootmgr -q -c -d "$disk" -p "$part" -L "DonkeyBox" -l '\EFI\refind\shimx64.efi' >>"$LOG" 2>&1 ||
+      { say "efibootmgr couldn't add the DonkeyBox boot entry."; return 1; }
+    list=$(efibootmgr -v); num=$(grep -i '\\EFI\\refind\\shimx64.efi' <<<"$list" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p' | head -1)
+    say "Firmware boot entry Boot$num: DonkeyBox (shim -> rEFInd)"
+  fi
+  # rEFInd's own direct entry (refind-install made it) is refused with Secure Boot on: take it out.
+  local old
+  for old in $(grep -i '\\EFI\\refind\\refind_x64.efi' <<<"$list" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p'); do
+    efibootmgr -q -b "$old" -B >>"$LOG" 2>&1 && say "Removed the old direct rEFInd entry Boot$old"
+  done
+  # Ours first; Ubuntu's own entry stays right behind it, so the laptop still starts if ours is ever refused.
+  local order; order=$(efibootmgr | sed -n 's/^BootOrder: //p' | tr ',' '\n' | grep -vix "$num" | paste -sd,)
+  efibootmgr -q -o "$num${order:+,$order}" >>"$LOG" 2>&1 || true
+}
+
+mok_state() { # enrolled | pending | no | unknown
+  command -v mokutil >/dev/null && [[ -f $KEYDIR/mok.der ]] || { echo unknown; return; }
+  local t; t=$(mokutil --test-key "$KEYDIR/mok.der" 2>&1)
+  case $t in
+    *"already enrolled"*) echo enrolled ;;
+    *"enrollment request"*|*"already in the enrollment"*) echo pending ;;
+    *"not enrolled"*) echo no ;;
+    *) echo unknown ;;
+  esac
+}
+
+cmd_enroll() {
+  make_key || return 1
+  case $(mok_state) in
+    enrolled) say "This laptop's key is enrolled (shim trusts rEFInd)."; rm -f "$STATE/mok-wanted"; return 0 ;;
+    pending)  say "Key enrollment is already queued for the next start."; return 0 ;;
+  esac
+  local h; h=$(mktemp)
+  mokutil --generate-hash="$MOK_PW" >"$h" 2>>"$LOG" && mokutil --import "$KEYDIR/mok.der" --hash-file "$h" >>"$LOG" 2>&1
+  local rc=$?; rm -f "$h"
+  if ((rc)); then say "mokutil couldn't queue the key (see $LOG)."; return 1; fi
+  mkdir -p "$STATE"; touch "$STATE/mok-wanted"; echo $(( $(cat "$STATE/mok-tries" 2>/dev/null || echo 0) + 1 )) >"$STATE/mok-tries"
+  news "At the next restart a blue screen (MokManager) asks to add DonkeyBox's key. Press any key, then: Enroll MOK > Continue > Yes > type the password $MOK_PW > Reboot. It's needed once, for Secure Boot."
+}
+
+# ---- TPM: does each VM volume's TPM seal still match this start's PCR 7? ----
+pcr_hex() { local h; h=$(tr -d ' \n' 2>/dev/null <"$PCRDIR/$1") || return 1; [[ -n $h ]] && echo "${h,,}"; }
+tpm_token() { # tpm_token DEV: the volume's systemd-tpm2 token (JSON), empty if none
+  cryptsetup luksDump --dump-json-metadata "$1" 2>/dev/null |
+    python3 -I -c 'import json,sys
+d=json.load(sys.stdin)
+for t in d.get("tokens",{}).values():
+    if t.get("type")=="systemd-tpm2": print(json.dumps(t)); break' 2>/dev/null
+}
+# seal_matches TOKEN_JSON: 0 = sealed to the PCR values of this start, 1 = not (re-seal), 2 = can't tell (left alone).
+# The token keeps the TPM policy's digest: PolicyPCR over the PCRs it names (+ PolicyAuthValue with a PIN), which is
+# worked out here from the PCRs as they are now. No TPM unseal, no PIN needed to check.
+seal_matches() {
+  local pcrs p vals=""
+  pcrs=$(python3 -I -c 'import json,sys; t=json.loads(sys.argv[1]); print(" ".join(map(str,t.get("tpm2-pcrs",[]))) if t.get("tpm2-pcr-bank","sha256")=="sha256" and not t.get("tpm2_pubkey_pcrs") and not t.get("tpm2_pcrlock") else "?")' "$1") || return 2
+  [[ $pcrs == "?" || -z $pcrs ]] && return 2
+  for p in $pcrs; do vals+="$p=$(pcr_hex "$p" || echo x) "; done
+  [[ $vals == *=x* ]] && return 2
+  python3 -I - "$1" $vals <<'PY'
+import hashlib, json, struct, sys
+t = json.loads(sys.argv[1]); vals = dict(a.split("=") for a in sys.argv[2:])
+pcrs = sorted(int(k) for k in vals)
+sel = bytearray(3)
+for p in pcrs: sel[p // 8] |= 1 << (p % 8)
+selection = struct.pack(">IHB", 1, 0x000B, 3) + bytes(sel)            # TPML_PCR_SELECTION: sha256, 3 bytes
+digest = hashlib.sha256(b"".join(bytes.fromhex(vals[str(p)]) for p in pcrs)).digest()
+policy = hashlib.sha256(b"\0" * 32 + struct.pack(">I", 0x17F) + selection + digest).digest()   # TPM2_PolicyPCR
+if t.get("tpm2-pin"):
+    policy = hashlib.sha256(policy + struct.pack(">I", 0x16B)).digest()                       # TPM2_PolicyAuthValue
+sys.exit(0 if policy.hex() == t.get("tpm2-policy-hash", "").lower() else 1)
+PY
+}
+
+vol_dev() { # vol_dev win|mac: the volume's partition on this system's disk (where /boot is), like donkeybox does
+  local b disk; b=$(findmnt -no SOURCE /boot 2>/dev/null)
+  [[ -b $b ]] && disk=/dev/$(lsblk -no PKNAME "$b" | head -1)
+  lsblk -rnpo NAME,PARTLABEL ${disk:-} 2>/dev/null | awk -v n="donkeybox-$1" '$2 == n {print $1; exit}'
+}
+
+test_pin() { # practice VMs only: the PIN the launcher types for itself (TEST_PIN in its launcher.conf)
+  local dev m p=""; dev=$(blkid -L DBXLAUNCH 2>/dev/null) || return 0
+  m=$(mktemp -d); mount -o ro "$dev" "$m" 2>/dev/null || { rmdir "$m"; return 0; }
+  p=$(sed -n 's/^TEST_PIN=//p' "$m/etc/donkeybox/launcher.conf" 2>/dev/null)
+  umount "$m"; rmdir "$m"; echo "$p"
+}
+ask_pin() { # the boot PIN, typed twice (a typo sealed into the TPM would never be noticed here)
+  local a b try
+  for try in 1 2 3; do
+    a=$(systemd-ask-password --timeout=300 --id=donkeybox-pin \
+      "Secure Boot changed. Type your Windows/macOS boot PIN once, so they keep unlocking by themselves (Enter = later):") || return 1
+    [[ -n $a ]] || return 1
+    b=$(systemd-ask-password --timeout=300 --id=donkeybox-pin2 "The same boot PIN again:") || return 1
+    [[ $a == "$b" ]] && { printf '%s' "$a"; return 0; }
+    echo "The two PINs differ (try $try of 3)." >/dev/console 2>/dev/null || true
+  done
+  return 1
+}
+
+cmd_reseal() { # [--check]: --check only says whether a re-seal is needed (exit 0 = all good)
+  local check=no; [[ ${1:-} == --check ]] && check=yes
+  [[ -e /dev/tpmrm0 || -n ${DBX_PCR_DIR:-} ]] || { say "No TPM: nothing to re-seal."; return 0; }
+  local v dev tok need=() pinned=no
+  for v in win mac; do
+    dev=$(vol_dev "$v"); [[ -n $dev ]] || continue
+    tok=$(tpm_token "$dev"); [[ -n $tok ]] || continue
+    seal_matches "$tok"; case $? in
+      0) say "$v volume: TPM seal matches this start (PCR 7)" ;;
+      1) need+=("$v:$dev"); [[ $tok == *'"tpm2-pin":true'* || $tok == *'"tpm2-pin": true'* ]] && pinned=yes ;;
+      *) say "$v volume: TPM seal can't be checked here (left as it is)" ;;
+    esac
+  done
+  ((${#need[@]})) || return 0
+  [[ $check == yes ]] && { say "Re-seal needed: ${need[*]%%:*}"; return 1; }
+  local pin="" e
+  if [[ $pinned == yes ]]; then
+    pin=$(test_pin)
+    [[ -n $pin ]] || pin=$(ask_pin) || pin=""
+    if [[ -z $pin ]]; then
+      news "Secure Boot (or the firmware) changed, so Windows and macOS ask for their recovery passphrase for now. Restart Ubuntu and type your boot PIN when asked, or run: sudo donkeybox-secureboot reseal"
+      return 1
+    fi
+  fi
+  local rc=0 done_=()
+  for e in "${need[@]}"; do
+    v=${e%%:*}; dev=${e#*:}
+    [[ -f $KEYS/$v.key ]] || { say "$v volume: no key file in $KEYS, can't re-seal (its recovery passphrase still works)."; rc=1; continue; }
+    local pinarg=(); tok=$(tpm_token "$dev"); [[ $tok == *'"tpm2-pin":'*true* ]] && pinarg=(--tpm2-with-pin=yes)
+    # Only the TPM slot is replaced; the key file and recovery passphrase slots stay as they are.
+    if NEWPIN=$pin systemd-cryptenroll --wipe-slot=tpm2 --unlock-key-file="$KEYS/$v.key" --tpm2-device=auto \
+         --tpm2-pcrs=7 "${pinarg[@]}" "$dev" >>"$LOG" 2>&1 && seal_matches "$(tpm_token "$dev")"; then
+      say "$v volume: TPM unlock re-sealed to this start's PCR 7"; done_+=("$v")
+    else say "$v volume: re-seal FAILED (see $LOG); its recovery passphrase still works"; rc=1; fi
+  done
+  unset pin
+  ((${#done_[@]})) && news "Secure Boot is $(sb_on && echo ON || echo OFF) now, so DonkeyBox re-sealed the Windows/macOS unlock to the TPM (${done_[*]}). They start as before$([[ $pinned == yes ]] && echo ', with your boot PIN')."
+  return $rc
+}
+
+cmd_status() {
+  local m; m=$(mok_state)
+  echo "secureboot $(sb_on && echo on || echo off)"
+  if [[ -f $RF/refind.conf ]]; then
+    if [[ -f $KEYDIR/mok.crt ]] && done_right "$RF/grubx64.efi" && [[ -f $RF/shimx64.efi ]]; then echo "refind signed"; else echo "refind unsigned"; fi
+  else echo "refind none"; fi
+  echo "key $m"
+  local v dev tok r
+  for v in win mac; do
+    dev=$(vol_dev "$v"); [[ -n $dev ]] || continue; tok=$(tpm_token "$dev"); [[ -n $tok ]] || { echo "tpm-$v none"; continue; }
+    seal_matches "$tok"; r=$?; case $r in 0) echo "tpm-$v matches" ;; 1) echo "tpm-$v reseal" ;; *) echo "tpm-$v unknown" ;; esac
+  done
+  return 0
+}
+
+cmd_boot() {
+  quiet=yes
+  [[ -f $RF/refind.conf && -f $KEYDIR/mok.key ]] && { done_right "$RF/grubx64.efi" && [[ -f $RF/shimx64.efi ]] && ! modsign_key || cmd_sign; }
+  if [[ -f $STATE/mok-wanted ]]; then
+    case $(mok_state) in
+      enrolled) rm -f "$STATE/mok-wanted"
+        sb_on || news "DonkeyBox's key is enrolled. Secure Boot can go on now: F1 at power-on > Security > Secure Boot > On (also set 'Allow Microsoft 3rd Party UEFI CA' to On). DonkeyBox does the rest by itself." ;;
+      no) (( $(cat "$STATE/mok-tries" 2>/dev/null || echo 0) < 3 )) && cmd_enroll ;;   # the blue screen was skipped: ask again, 3 times at most
+    esac
+  fi
+  cmd_reseal || true
+  return 0
+}
+
+cmd_note() { # desktop autostart: show what changed since this user last looked, once
+  local f=$STATE/news.txt seen=${XDG_CACHE_HOME:-$HOME/.cache}/donkeybox-secureboot-seen
+  [[ -s $f ]] || return 0
+  local n; n=$(wc -l <"$f"); local s; s=$(cat "$seen" 2>/dev/null || echo 0)
+  (( n > s )) || return 0
+  local msg; msg=$(tail -n $((n - s)) "$f")
+  mkdir -p "$(dirname "$seen")"; echo "$n" >"$seen"
+  command -v zenity >/dev/null && zenity --info --title="DonkeyBox: Secure Boot" --width=520 --text="$msg" 2>/dev/null || echo "$msg"
+}
+
+case ${1:-} in
+  sign)   shift; [[ ${1:-} == --quiet ]] && { quiet=yes; shift; }; cmd_sign "$@" ;;
+  enroll) cmd_enroll ;;
+  reseal) shift; cmd_reseal "$@" ;;
+  boot)   cmd_boot ;;
+  status) cmd_status ;;
+  note)   cmd_note ;;
+  *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

@@ -82,6 +82,14 @@ else
 fi
 QMP=$STATE/qmp.sock; rm -f "$QMP"; args+=(-qmp "unix:$QMP,server=on,wait=off")
 [[ -n $FULL ]] && args+=(-qmp "tcp:127.0.0.1:4444,server=on,wait=off")   # launcher: the power button (donkeybox-launch)
+# Stand-in guests only: no KVM (the cloud Secure Boot practice rig, tests/secureboot-vm) -> QEMU's own emulation.
+# Slow but fine for the tiny stand-in; the real guests never get here (they need KVM).
+if [[ ${1:-} == --fake ]] && [[ ! -w /dev/kvm ]]; then
+  for i in "${!args[@]}"; do
+    case ${args[$i]} in *accel=kvm*) args[i]=${args[$i]/accel=kvm/accel=tcg} ;; esac
+    [[ $i -gt 0 && ${args[$((i - 1))]} == -cpu ]] && args[i]=max
+  done
+fi
 qemu-system-x86_64 "${args[@]}" & QPID=$!
 trap 'kill "$QPID" 2>/dev/null || true' EXIT INT TERM
 seen=0; tick=0
