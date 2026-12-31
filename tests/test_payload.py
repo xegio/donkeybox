@@ -159,9 +159,18 @@ class TestMain(Tmp):
     def test_answer_file_and_local_iso_go_in(self):
         src = os.path.join(self.d, "Downloads")
         write(os.path.join(src, "autounattend.xml"), b"<unattend/>"); write(os.path.join(src, "autounattend.e2e.xml"), b"<e2e/>")
-        rc, out = self.run_main("build", self.root, "--no-fetch", "--only", "windows", "--from", src)
-        self.assertEqual(read(os.path.join(self.root, "windows", "autounattend.xml")), b"<e2e/>")   # the test one wins
+        rc, out = self.run_main("build", self.root, "--no-fetch", "--only", "windows", "--from", src, "--practice")
+        self.assertEqual(read(os.path.join(self.root, "windows", "autounattend.xml")), b"<e2e/>")   # practice: the test one wins
         self.assertIn("MISSING Windows 11 ISO", out)
+
+    def test_real_stick_never_takes_the_practice_answer_file(self):
+        src = os.path.join(self.d, "Downloads")
+        write(os.path.join(src, "autounattend.xml"), b"<unattend/>"); write(os.path.join(src, "sub", "autounattend.e2e.xml"), b"<e2e/>")
+        self.run_main("build", self.root, "--no-fetch", "--only", "windows", "--from", src)
+        self.assertEqual(read(os.path.join(self.root, "windows", "autounattend.xml")), b"<unattend/>")
+        os.remove(os.path.join(src, "autounattend.xml")); os.remove(os.path.join(self.root, "windows", "autounattend.xml"))
+        self.run_main("build", self.root, "--no-fetch", "--only", "windows", "--from", src)   # only the test file: none goes in
+        self.assertFalse(os.path.exists(os.path.join(self.root, "windows", "autounattend.xml")))
 
 
 class TestVirtioPin(Tmp):

@@ -523,6 +523,7 @@ if (-not $LiveOnly) {
         $pa += '--macinst', "$P3/"
     }   # the ROM checked with MAME above, wherever -NoLocal looks
     if ($NoFetch) { $pa += '--no-fetch' }; if ($AI) { $pa += '--ai' }
+    if ($TargetImage) { $pa += '--practice' }   # a practice image may take the test answer file; a real stick never
     $only = Get-DbxPayloadItems $script:Choice
     if ($only) { $pa += '--only', ($only -join ','); Say "Payload: only what your choices use ($($only -join ', '))" }
     Say "Payload: $cmd (local copies first$(if ($NoFetch) { ', no downloads' }))"

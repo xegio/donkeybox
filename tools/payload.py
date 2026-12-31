@@ -343,8 +343,13 @@ def is_windows_iso(path):
 
 def item_windows(pl, a):
     # Your answer file (no key, no password: activation comes from the firmware MSDM table). Newest wins.
+    # A practice run's answer file (autounattend.e2e.xml, made for the hands-off VM runs) wins only in a practice
+    # build (--practice: Stage 0 -TargetImage). A real stick never takes it, even when one lies around on this PC.
     xmls = find_local(a.dirs, r"autounattend(\.e2e)?\.xml")
-    xmls = [x for x in xmls if x.endswith(".e2e.xml")] or xmls
+    if getattr(a, "practice", False):
+        xmls = [x for x in xmls if x.lower().endswith(".e2e.xml")] or xmls
+    else:
+        xmls = [x for x in xmls if not x.lower().endswith(".e2e.xml")]
     if xmls:
         place(pl, xmls[0], "windows/autounattend.xml", None, "local (your answer file)")
     # Microsoft's links expire: the ISO always comes from a local copy (the download page, guided by Stage 0).
@@ -798,6 +803,7 @@ def main():
     ap.add_argument("--no-fetch", action="store_true", help="never touch the network")
     ap.add_argument("--ai", action="store_true", help="include the optional AI stack (Ollama, models)")
     ap.add_argument("--macinst", default="", help="the stick's DBXMACINST partition: the macOS full installer goes there")
+    ap.add_argument("--practice", action="store_true", help="practice build (a disk image): a test answer file (autounattend.e2e.xml) wins")
     ap.add_argument("--only", default="", help="comma list of items (ubuntu,windows,virtio,macos,mame,claude,apt,ai)")
     a = ap.parse_args()
     global PAYLOAD_PL
