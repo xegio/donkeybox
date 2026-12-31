@@ -71,6 +71,8 @@ laptop sleeps on lid close, except with the GPU handed over until the laptop tes
   device (through vfio-pci), a USB disk plugged in later, the keyboard, a touchpad and a lid to an inner VM, which
   sees all of them. Two levels of emulation make it slow (about 40 minutes), and the outer VM can't really sleep
   (its 9p root file system doesn't survive suspend), so laptop sleep is recorded there, not done.
+  The Dec 31 run also restarted the inner guest with the device handed over: QEMU ended, the device was taken off
+  the bus and rescanned, a fresh VM started and saw the device again (restart 1 of 5).
 - `tests/nested/guest-sleep.sh`: the lid chain end to end at one level, with a real Linux guest and the real guest
   agent: lid closed, guest into S3, laptop sleep command, lid opened, guest woken and carrying on.
 

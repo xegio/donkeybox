@@ -64,6 +64,7 @@ print("qga exec:", f.readline().strip())
 PY
   step "inner restart requested through its guest agent"; }
 waitfor go-off 3600 && {
+  for _ in $(seq 120); do [[ -S $S/qga.sock ]] && break; sleep 5; done
   python3 -I - "$S/qga.sock" <<'PY'
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX); s.settimeout(900); s.connect(sys.argv[1]); f = s.makefile("rw")

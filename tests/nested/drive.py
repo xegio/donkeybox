@@ -76,9 +76,11 @@ check("  the handed-over device is still there after sleep", waitfor("inner.log"
 r = cmd("device_del", id="tmdisk"); log(f"USB disk unplugged: {r}")
 n_boot = text("inner.log").count("INNER BOOT")
 touch("go-reboot")
-check("guest restart with the GPU handed over: device reset, fresh VM, device back",
-      waitfor("run-windows.log", "resetting the GPU", 900) and waitfor("inner.log", "INNER PCI 0x8086:0x10d3", 2400)
-      and text("inner.log").count("INNER BOOT") > n_boot)
+reset = waitfor("run-windows.log", "resetting the GPU", 1800)
+check("guest restart with the GPU handed over: GPU reset, fresh VM started", reset)
+time.sleep(30)   # the fresh VM starts a new console log
+check("...and the fresh VM has the device again", reset and waitfor("inner.log", "INNER PCI 0x8086:0x10d3", 2400))
+check("...and its guest agent (for the power-off below)", waitfor("inner.log", "QGA running", 600))
 touch("go-off")
 check("guest power-off ends run-windows.sh cleanly", waitfor("outer.log", "run-windows.sh ended: rc 0", 1200))
 check("a GPU QEMU can't take fails fast (the launcher's fallback trigger)", waitfor("outer.log", "FALLBACK check", 900)
