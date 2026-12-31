@@ -385,7 +385,7 @@ $Keep = Join-Path $KeepRoot (Get-Date -Format 'yyyyMMdd-HHmmss')
 # A conf written by test-vm.ps1 (TEST_MODE, a test password, small VMs) and its SSH key are for practice runs only: not
 # carried into a rebuilt stick (review H3). test-vm.ps1 writes them again for the next practice run.
 function Test-DbxTestConf([string]$Path) {
-    $t = [IO.File]::ReadAllText($Path)
+    $t = [IO.File]::ReadAllText((Convert-Path -LiteralPath $Path))   # Convert-Path: a full file path for .NET (also on Linux pwsh in tests)
     # Any TEST_ setting counts (TEST_MODE, TEST_GUESTS=fake for the stand-in guests, TEST_PASSWORD...), not just TEST_MODE=yes.
     return ($t -match 'Written by test-vm\.ps1') -or ($t -match '(?m)^[ \t]*(export[ \t]+)?TEST_[A-Z_]*=')
 }
