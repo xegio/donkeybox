@@ -65,8 +65,14 @@ laptop sleeps on lid close, except with the GPU handed over until the laptop tes
   mouse, switched to the USB one, since macOS has no PS/2 driver).
 - `tests/test-hostdev.sh`: the QEMU lines on a fake ThinkPad sysfs (GPU + audio + vBIOS + GOP, IOMMU group refusal,
   USB per guest, input), the GPU reset loop, macOS.
+- `tests/test-launcher-gpu.sh`: the launcher always comes up: GPU works, QEMU refuses it, binding fails, no Radeon,
+  a key at the prompt, two unclean runs in a row, `GPU_PASSTHROUGH=no`.
 - `tests/nested/run.sh`: an outer VM with an emulated IOMMU plays the laptop; DonkeyBox's own scripts hand a PCI
-  device, a USB disk plugged in later, the keyboard, a touchpad and a lid to an inner VM. Results in the PR.
+  device (through vfio-pci), a USB disk plugged in later, the keyboard, a touchpad and a lid to an inner VM, which
+  sees all of them. Two levels of emulation make it slow (about 40 minutes), and the outer VM can't really sleep
+  (its 9p root file system doesn't survive suspend), so laptop sleep is recorded there, not done.
+- `tests/nested/guest-sleep.sh`: the lid chain end to end at one level, with a real Linux guest and the real guest
+  agent: lid closed, guest into S3, laptop sleep command, lid opened, guest woken and carrying on.
 
 ## Needs the real laptop
 

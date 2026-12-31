@@ -24,4 +24,7 @@ Run (about 25 minutes; two levels of software emulation):
     sudo ln -sfn ~/rig/k/lib/modules /lib/modules; sudo mkdir -p /var/lib/donkeybox /mnt/out
     bash tests/nested/run.sh
 
+`bash tests/nested/guest-sleep.sh` (2 minutes, after the build above) proves the lid -> guest agent -> S3 -> wake
+chain at one level, where it's fast enough.
+
 The repo must be at `/home/user/donkeybox` (the outer VM runs `outer.sh` from the shared root at that path).

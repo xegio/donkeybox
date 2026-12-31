@@ -57,7 +57,7 @@ waitfor go-lidopen 1800 && { echo "lid 0" >&7; step "lid opened"; }
 waitfor go-reboot 1800 && {
   python3 -I - "$S/qga.sock" <<'PY'
 import json, socket, sys
-s = socket.socket(socket.AF_UNIX); s.settimeout(20); s.connect(sys.argv[1]); f = s.makefile("rw")
+s = socket.socket(socket.AF_UNIX); s.settimeout(900); s.connect(sys.argv[1]); f = s.makefile("rw")
 f.write(json.dumps({"execute": "guest-sync", "arguments": {"id": 7}}) + "\n"); f.flush(); print("qga sync:", f.readline().strip())
 f.write(json.dumps({"execute": "guest-exec", "arguments": {"path": "/bin/sh", "arg": ["-c", "echo INNER asked to restart >/dev/ttyS0; reboot -f"]}}) + "\n"); f.flush()
 print("qga exec:", f.readline().strip())
@@ -66,7 +66,7 @@ PY
 waitfor go-off 3600 && {
   python3 -I - "$S/qga.sock" <<'PY'
 import json, socket, sys
-s = socket.socket(socket.AF_UNIX); s.settimeout(20); s.connect(sys.argv[1]); f = s.makefile("rw")
+s = socket.socket(socket.AF_UNIX); s.settimeout(900); s.connect(sys.argv[1]); f = s.makefile("rw")
 f.write(json.dumps({"execute": "guest-sync", "arguments": {"id": 8}}) + "\n"); f.flush(); f.readline()
 f.write(json.dumps({"execute": "guest-exec", "arguments": {"path": "/bin/sh", "arg": ["-c", "poweroff -f"]}}) + "\n"); f.flush(); f.readline()
 PY
