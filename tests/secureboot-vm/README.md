@@ -16,7 +16,7 @@ sudo bash tests/secureboot-vm/build-rig.sh /root/sbtest/w      # Ubuntu 24.04 cl
 R="bash tests/secureboot-vm/rig.sh /root/sbtest/w"
 $R sync; $R fresh-vars; $R start; $R wait-ssh                  # Secure Boot OFF, new TPM
 $R ssh 'bash /opt/donkeybox/tests/secureboot-vm/guest-stage.sh install'   # DonkeyBox's own steps, practice mode
-$R ssh reboot   # -> blue MokManager screen: drive it with $R shot NAME / $R key ... / $R type donkeybox
+$R ssh reboot   # -> blue MokManager screen within 10 s: $R key ret; $R key down ret; $R key down ret; $R key down ret; $R type donkeybox; $R key ret; $R key ret
 $R stop; $R sb on; $R start                                     # Secure Boot ON (keys and MOK list kept)
 $R ssh 'bash /opt/donkeybox/tests/secureboot-vm/guest-stage.sh status'
 ```
