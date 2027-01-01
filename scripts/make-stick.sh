@@ -97,7 +97,18 @@ cleanup() { umount "$M1" "$M2" ${M3:+"$M3"} 2>/dev/null || true; rmdir "$KEEP" 2
 trap cleanup EXIT
 # A conf written by test-vm.ps1 (TEST_MODE, a test password, small VMs) and its SSH key are for practice runs only:
 # they are not carried into a rebuilt stick (review H3). test-vm.ps1 writes them again for the next practice run.
-is_test_conf() { grep -q 'Written by test-vm.ps1' <<<"$(head -n 5 "$1")" || grep -q '^TEST_MODE=yes' "$1"; }
+# Any TEST_ setting counts (TEST_MODE, TEST_GUESTS=fake for the stand-in guests, TEST_PASSWORD...), not just TEST_MODE=yes.
+is_test_conf() { grep -q 'Written by test-vm.ps1' <<<"$(head -n 5 "$1")" || grep -qE '^[[:space:]]*(export[[:space:]]+)?TEST_[A-Z_]*=' "$1"; }
+# A real stick never carries practice settings: checked on the finished stick, just before "Stick ready" (Beast, Dec 31:
+# no stand-in guests on the real install). A stray SSH test key is removed; a conf with TEST_ lines stops the build.
+real_stick_guard() { # real_stick_guard STICK_ROOT
+  local f bad=""
+  [[ -f $1/donkeybox-test.pub ]] && { rm -f "$1/donkeybox-test.pub"; warn "Removed donkeybox-test.pub from the stick (practice runs only)"; }
+  for f in "$1/donkeybox.conf" "$1/donkeybox/donkeybox.conf"; do
+    [[ -f $f ]] && is_test_conf "$f" && bad+=" ${f#"$1"/}"
+  done
+  [[ -z $bad ]] || die "Practice-run settings (TEST_ lines: test mode, stand-in guests, test password) are on the stick in:$bad. A real stick must not have them. Remove those lines and build again."
+}
 keep() {
   local p d f; for p in "$(partof DONKEYBOX)" "$(partof DBXPAYLOAD)"; do
     [[ -n $p ]] || continue; mount -o ro "$p" "$M1" 2>/dev/null || continue
@@ -211,8 +222,9 @@ if [[ $MODE != refresh ]]; then
     [[ -f $ROMDIR/$w.wav ]] && { mkdir -p "$M1/donkeybox/sounds"; cp "$ROMDIR/$w.wav" "$M1/donkeybox/sounds/"; ok "Your $w.wav is on board"; }
   done
   for f in donkeybox.conf donkeybox-test.pub; do [[ -f $KEEP/$f ]] && cp "$KEEP/$f" "$M1/$f"; done
-  [[ -f $REPO/../donkeybox.conf && ! -f $M1/donkeybox.conf ]] && cp "$REPO/../donkeybox.conf" "$M1/donkeybox.conf"   # a clone keeps your settings
+  [[ -f $REPO/../donkeybox.conf && ! -f $M1/donkeybox.conf ]] && grep -vE '^[[:space:]]*(export[[:space:]]+)?TEST_[A-Z_]*=' "$REPO/../donkeybox.conf" >"$M1/donkeybox.conf"   # a clone keeps your settings, never practice ones
 fi
+real_stick_guard "$M1"
 restore_msdm
 run_metered "Flush to the stick" 0 "echo 0" -- sync
 play "done"

@@ -1,0 +1,16 @@
+[Unit]
+Description=DonkeyBox Secure Boot: keep rEFInd signed, finish the key enrollment, re-seal the VM unlock after a PCR 7 change
+# Before the login screen: when the boot PIN is needed once, the start screen asks for it (Enter skips).
+After=local-fs.target tpm2.target systemd-udev-settle.service
+Wants=tpm2.target
+Before=display-manager.service
+ConditionPathExists=/sys/firmware/efi
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/donkeybox-secureboot boot
+TimeoutStartSec=15min
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

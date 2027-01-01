@@ -50,6 +50,7 @@ else
   fi
   [[ -e /dev/mapper/donkeybox-$v ]] ||
     { echo "No TPM unlock for this volume: type the ${vm^} volume's RECOVERY passphrase."
+      echo "(Turned Secure Boot on or off, or a firmware update? Start Ubuntu once: it re-seals the TPM unlock by itself.)"
       cryptsetup open --tries 3 "$dev" "donkeybox-$v" || fail "couldn't unlock the ${vm^} volume."
       how="recovery passphrase${how:+ ($how)}"; }
 fi

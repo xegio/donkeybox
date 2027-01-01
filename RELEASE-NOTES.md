@@ -17,6 +17,28 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   logind leaves the lid alone. Tests: `tests/test-hostdev.sh`, `tests/test_handover.py` (also against a real QEMU),
   and `tests/nested/` (a VM with an emulated IOMMU hands a PCI device, a USB disk, keyboard, touchpad and lid to a
   VM inside it). The real-laptop check: `scripts/vm/handover-check.sh` from the stick. Not yet run on the laptop.
+- **Secure Boot can go back on, and the signing is automatic** (Dec 31): install with Secure Boot off as before. DonkeyBox
+  now makes its own signing key (`/etc/donkeybox/keys/secureboot`, on the encrypted Ubuntu partition, never on the stick
+  or in git), signs rEFInd and its drivers, puts it behind Ubuntu's Microsoft-signed shim, and queues the key with
+  mokutil. At the next start a blue key screen asks once: Enroll MOK, Continue, Yes, password `donkeybox`
+  (`SB_MOK_PASSWORD`). The apt hook re-signs after updates. A start-up service (`donkeybox-secureboot.service`)
+  re-seals the Windows/macOS TPM unlock to the new PCR 7 by itself and leaves a plain desktop note. The boot PIN is
+  kept root-only next to the VM key files so this never asks (`SB_RESEAL_PIN=ask` asks once each time instead). The recovery passphrase slot is never touched, and with Secure Boot off everything still boots.
+  `donkeybox --check` and the launcher's recovery prompt say what to do. Tested in a cloud VM with Microsoft-key OVMF
+  and a software TPM (`tests/secureboot-vm/`, docs/secure-boot.md); not yet on the real ThinkPad. That rig caught two
+  things that would have stopped the real laptop with Secure Boot on: rEFInd needs an SBAT section (now added before
+  signing) and the key must not be marked kernel-modules-only (an older key is replaced; the blue screen asks once more).
+  Also: the macOS start script no longer stops when the kvm module is missing (stand-in guests only).
+  The Gamma practice run found one more: signing needs binutils (now installed), and without it the firmware skipped
+  rEFInd and Ubuntu sealed the TPM to the wrong boot path. The service now re-seals only on a start that came through
+  the picker, and otherwise restarts once through it by itself. Practice-run fixes from Gamma: stand-in guests report
+  RESULT lines, `test-vm.ps1 -Remove` leaves the USB stick alone after a run from a disk image, 60 GB free is enough with
+  stand-in guests.
+- **Boot picker highlights the picked icon from the start** (Dec 31): rEFInd's touch mode hid the highlight until a key was
+  pressed (seen in the cloud rig). Touch is off by default now; `BOOT_TOUCH=yes` brings it back.
+- **A real stick can't carry practice settings** (Dec 31): building a real stick strips `donkeybox-test.pub` and refuses
+  any `TEST_*` line (so `TEST_GUESTS=fake`, the busybox stand-ins, can never reach a real install), in both stick
+  makers (Linux and Windows); the clone copy strips them too. `tests/test-real-stick-guard.sh`.
 - **"Copy from old drive" desktop icon** (Dec 31): click it to copy your files off the old laptop's Windows drive
   (in a USB enclosure). It finds the NTFS partition that holds `Users/<you>/Downloads/claude_work/ssd_copy/copy-plan.json`,
   mounts it read-only (a writable mount from the file manager is closed and reopened read-only), asks where to copy

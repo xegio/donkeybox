@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=DonkeyBox Secure Boot note
+Comment=Says once what DonkeyBox's Secure Boot helper changed (key enrolled, TPM re-sealed)
+Exec=/usr/local/sbin/donkeybox-secureboot note
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
