@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Puts the firmware's boot list back the way a DonkeyBox rehearsal found it (gap analysis item 1).
+#   donkeybox-bootlist save FILE                 what efibootmgr shows now, into FILE
+#   donkeybox-bootlist restore FILE              the saved boot order first again; entries added since go to the end
+#   donkeybox-bootlist restore FILE --drop-new   the same, and entries added since are deleted
+# Entries that were there before are never deleted or changed. A one-time BootNext is cleared.
+set -uo pipefail
+cmd=${1:-}; file=${2:-}; drop=no; [[ ${3:-} == --drop-new ]] && drop=yes
+[[ $cmd =~ ^(save|restore)$ && -n $file ]] || { sed -n '2,6p' "$0"; exit 2; }
+command -v efibootmgr >/dev/null || { echo "efibootmgr is missing"; exit 1; }
+if [[ $cmd == save ]]; then efibootmgr >"$file"; exit; fi
+[[ -f $file ]] || { echo "no saved boot list: $file"; exit 1; }
+entries() { sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\)[* ].*/\1/p' | tr a-f A-F; }
+old_order=$(sed -n 's/^BootOrder: //p' "$file" | tr a-f A-F)
+old=$(entries <"$file"); now_list=$(efibootmgr) || exit 1; now=$(entries <<<"$now_list")
+new=(); for n in $now; do grep -qx "$n" <<<"$old" || new+=("$n"); done
+if [[ $drop == yes ]]; then
+  for n in "${new[@]}"; do efibootmgr -q -b "$n" -B && echo "deleted Boot$n ($(sed -n "s/^Boot$n[* ] *//Ip" <<<"$now_list" | cut -c1-60))"; done
+  new=()
+fi
+order=$old_order; for n in "${new[@]}"; do order+=${order:+,}$n; done
+# only entries that still exist (the firmware may have dropped one)
+order=$(tr ',' '\n' <<<"$order" | while read -r n; do [[ -n $n ]] && efibootmgr | grep -qi "^Boot$n" && echo "$n"; done | paste -sd,)
+[[ -n $order ]] && efibootmgr -q -o "$order" && echo "BootOrder: $order (as found: $old_order)"
+efibootmgr -q -N 2>/dev/null || true

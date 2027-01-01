@@ -4,6 +4,12 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Rehearsal onto a USB drive** (Jan 1, gap analysis item 1): `donkeybox --rehearsal` (or `REHEARSAL=yes`) runs
+  the real install on the real laptop onto a USB drive only; every internal disk is refused, whatever is typed. The
+  firmware boot list is saved before partitioning and the boot order put back as found at the end (factory Windows
+  starts again; F12 picks the USB drive); `donkeybox-bootlist restore FILE --drop-new` also removes the new entries.
+  The Secure Boot service never reorders during a rehearsal; the battery charge limit is skipped.
+  `tests/test-rehearsal.sh` (stand-in efibootmgr and disks). Not yet run on the laptop.
 - **Disk layout: one pool, a sizing screen, an encrypted shared volume** (Jan 1, gap analysis item 4, Beast's Dec 31
   handoff). Ubuntu keeps its own LUKS2 partition (the most-tested install path) and takes the rest of the disk.
   Windows, macOS and a shared volume are logical volumes in one LVM pool partition (group `dbx_` + 8 hex digits,

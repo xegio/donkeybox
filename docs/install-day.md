@@ -51,6 +51,18 @@ starts exactly as it does today, because nothing was written to the old drive (i
 reads it). If BitLocker asks for its key after a firmware change, type the recovery key from step 1 and put the
 changed firmware settings back to their written-down old values.
 
+## The rehearsal (item 1): the same day, onto a USB drive first
+
+Start the stick with `donkeybox --rehearsal` (or `REHEARSAL=yes` in the stick's `donkeybox.conf`). The target must
+be a USB drive: the new 4 TB drive in its enclosure, or any spare one. An internal disk is refused, whatever is
+typed. The old drive stays inside, untouched. Before partitioning, DonkeyBox saves the firmware's boot list; at the
+end it puts the boot order back as found, so the laptop starts factory Windows again, and F12 > DonkeyBox starts
+the USB drive. The battery charge limit is skipped (it lives in the laptop's firmware). When the rehearsal is over,
+`sudo donkeybox-bootlist restore /var/lib/donkeybox/bootlist.before --drop-new` (from the rehearsal drive's Ubuntu)
+also deletes its boot entries. Two things stay in the firmware: a Secure Boot key confirmed on the blue screen
+(harmless; `mokutil --delete` takes it out with one more blue screen), and the TPM's standard storage key, which
+Windows shares. Pass: the checks under "The day", and factory Windows starts normally afterwards.
+
 ## What this page can't promise
 
 That the Radeon lights the built-in screen, that Windows activates, or how long macOS takes. The rehearsal

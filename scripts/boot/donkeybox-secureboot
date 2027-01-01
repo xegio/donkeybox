@@ -167,6 +167,8 @@ nvram_entry() {
   for old in $(grep -i '\\EFI\\refind\\refind_x64.efi' <<<"$list" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p'); do
     efibootmgr -q -b "$old" -B >>"$LOG" 2>&1 && say "Removed the old direct rEFInd entry Boot$old"
   done
+  # A rehearsal (USB drive, docs/install-day.md) never puts itself first: the laptop keeps starting its own drive.
+  if [[ -f ${DBX_REHEARSAL_FLAG:-/etc/donkeybox/rehearsal} ]]; then say "Rehearsal: boot entry Boot$num kept, boot order left as it is"; return 0; fi
   # Ours first; Ubuntu's own entry stays right behind it, so the laptop still starts if ours is ever refused.
   local order; order=$(efibootmgr | sed -n 's/^BootOrder: //p' | tr ',' '\n' | grep -vix "$num" | paste -sd,)
   efibootmgr -q -o "$num${order:+,$order}" >>"$LOG" 2>&1 || true

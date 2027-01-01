@@ -52,6 +52,8 @@ Usage: donkeybox [options]          (from the web: wget -qO- .../live | bash -s 
   -f, --fresh       start over (wipes the SSD again; you'll type ERASE)
   -l, --log URL     also send logs to a Grafana Loki server, e.g. -l http://pi.local:3100
   -n, --no-window   stay in this terminal (no all-in-one window with Donkey Kong, terminal and web pages)
+      --rehearsal   practice the real install on the real laptop onto a USB drive (never an internal disk); the
+                    laptop's own drive and its boot list are left as found (docs/install-day.md)
   -c, --check       check this laptop and the stick (virtualization, RAM, disk, TPM, clock, key table...):
                     PASS / WARN / FAIL per item, nothing is changed or written
       bigsad        Pac-Man instead of Donkey Kong: game, banners, meters, sounds (your pacman.zip in donkeybox/roms/;
@@ -70,6 +72,7 @@ for ((_i = 0; _i < ${#_args[@]}; _i++)); do
     -T|--test-real) TEST_MODE=yes; TEST_GUESTS=real; CLI_CONF+=$'TEST_MODE=yes\nTEST_GUESTS=real\n' ;;
     -d|--debug) DEBUG=yes; CLI_CONF+=$'DEBUG=yes\n' ;;
     -f|--fresh) FRESH=yes ;;
+    --rehearsal) REHEARSAL=yes; CLI_CONF+=$'REHEARSAL=yes\n' ;;
     -l|--log) _i=$((_i + 1)); LOG_SINK=${_args[$_i]:-}; [[ $LOG_SINK == http* ]] || { echo "--log needs a URL like http://host:3100" >&2; exit 2; }
               CLI_CONF+="LOG_SINK=$LOG_SINK"$'\n' ;;
     -n|--no-window) WINDOW=no ;;
@@ -361,16 +364,30 @@ disk_guess() { # disk_guess BOOT_DEV: the biggest fixed internal disk that isn't
     '$4=="disk" && $3==0 && $1!=b && $5!="usb" {print $2, $1}' | sort -rn | while read -r _ d; do
       [[ $(blkid -s LABEL -o value "$d" 2>/dev/null) == DBXCACHE ]] && continue; echo "$d"; break; done
 }
+# Rehearsal (gap analysis item 1, --rehearsal or REHEARSAL=yes): the real install on the real laptop, onto a drive in
+# a USB enclosure. The target must be a USB disk; every internal disk is refused, whatever is typed.
+rehearsal() { [[ ${REHEARSAL:-no} == yes ]]; }
+usb_guess() { # usb_guess BOOT_DEV: the biggest USB disk that isn't the stick
+  lsblk -dnbpo NAME,SIZE,TYPE,TRAN | awk -v b="/dev/$1" '$3=="disk" && $1!=b && $4=="usb" {print $2, $1}' | sort -rn | awk 'NR==1 {print $2}'
+}
 pick_disk() {
   local boot_dev; boot_dev=$(boot_dev)
   info "Disks found:"
   lsblk -dno NAME,SIZE,MODEL,SERIAL,TRAN | grep -v '^loop' | sed 's/^/    /'
   local guess; guess=$(disk_guess "$boot_dev")
+  if rehearsal; then
+    guess=$(usb_guess "$boot_dev")
+    warn "REHEARSAL: installing onto a USB drive. The laptop's own drive is never touched; its boot list is put back at the end."
+    [[ -n $guess ]] || die "Rehearsal: no USB drive found besides the stick. Plug in the drive (in its enclosure) and start again."
+  fi
   local d
   if tm; then d=${TEST_DISK:-${guess:-/dev/nvme0n1}}; info "Test mode: target disk $d"
   else _waiting; read -r -p "Target disk [${guess:-/dev/nvme0n1}]: " d; d=${d:-${guess:-/dev/nvme0n1}}; _resumed; fi
   [[ -b $d ]] || die "$d is not a disk"
   [[ $(basename "$d") != "$boot_dev" ]] || die "$d is the stick we booted from"
+  if rehearsal && [[ $(lsblk -dno TRAN "$d" 2>/dev/null | tr -d ' ') != usb ]] && ! tm; then
+    die "Rehearsal: $d is not a USB drive. A rehearsal never installs onto an internal disk. Nothing was changed."
+  fi
   # The stick, also when /cdrom isn't mounted (web one-liner, toram) and the test above can't tell (review M2).
   # A here-string, not a pipe: with pipefail, grep -q quitting early could SIGPIPE lsblk and hide a match (SC2337).
   ! grep -qxE 'DONKEYBOX|DBXPAYLOAD|DBXMACINST' <<<"$(lsblk -no LABEL "$d" 2>/dev/null)" || die "$d is a DonkeyBox stick, not a disk to install to"
@@ -987,7 +1004,9 @@ live_main() {
     p_preflight
     [[ -n ${DONKEYBOX_UI_DIR:-} ]] && { payload_apt; p_donkey_kong; }   # in the window, the game from here on (its apt/ was checked when the window started; sudo dropped APT_CONFIG)
     payload_check   # ready-to-go stick: every file checked against SHA256SUMS; stops here, BEFORE any wipe
+    rehearsal && bootlist_save /tmp/donkeybox-bootlist.before
     p_msdm; banner "Partition the SSD"; p_partition; mount_staging; sizes_save
+    [[ -f /tmp/donkeybox-bootlist.before ]] && cp /tmp/donkeybox-bootlist.before "$STATE_DIR/bootlist.before"
     [[ -f $MENU_CONF ]] && mv -f "$MENU_CONF" "$STATE_DIR/menu.conf"
     mark preflight; mark msdm; mark partition
   fi
@@ -1751,6 +1770,21 @@ pool_grow() { # pool_grow DISK: the freed staging space (plus anything left at t
       warn "The freed staging space couldn't join the pool (see $LOG_FILE): it stays unused, nothing else changes."
   fi
 }
+# The firmware's boot list (NVRAM), saved before a rehearsal touches anything and put back at its end: the boot
+# order as found comes first again, so the laptop starts its own drive (factory Windows) as before. DonkeyBox's and
+# Ubuntu's new entries stay at the end of the list (F12 picks them while the USB drive is plugged in);
+# donkeybox-bootlist restore FILE --drop-new takes them out too, once the rehearsal is over.
+bootlist_save() { # bootlist_save FILE
+  command -v efibootmgr >/dev/null && [[ -d /sys/firmware/efi ]] || { warn "No UEFI boot list to save (efibootmgr or UEFI missing)."; return 0; }
+  efibootmgr >"$1" 2>>"$LOG_FILE" && ok "Boot list saved: $(sed -n 's/^BootOrder: //p' "$1")" || warn "Couldn't read the boot list."
+}
+p_bootlist_restore() {
+  local f=/var/lib/donkeybox/bootlist.before
+  [[ -f $f ]] || { warn "No saved boot list: leaving the firmware's boot order as it is."; return 0; }
+  "$REPO/scripts/boot/donkeybox-bootlist" restore "$f" >>"$LOG_FILE" 2>&1 || { warn "Couldn't put the boot order back (see $LOG_FILE)."; return 0; }
+  install -D -m 755 "$REPO/scripts/boot/donkeybox-bootlist" /usr/local/sbin/donkeybox-bootlist
+  ok "Boot order as found: the laptop starts its own drive again. F12 > DonkeyBox starts this USB drive. When the rehearsal is over: sudo donkeybox-bootlist restore $f --drop-new"
+}
 p_cleanup() {
   tm || ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run donkeybox again when ready."
   local disk n
@@ -2138,6 +2172,8 @@ installed_main() {
     banner "Done"; play "done"; finished "DonkeyBox finished."; exit 0
   fi
   mount_staging; sizes_load
+  if rehearsal; then mkdir -p /etc/donkeybox; : >/etc/donkeybox/rehearsal   # donkeybox-secureboot then never puts itself first
+    [[ -f $STATE_DIR/bootlist.before ]] && install -D -m 644 "$STATE_DIR/bootlist.before" /var/lib/donkeybox/bootlist.before; fi
   scrub_secrets
   payload_find staged; payload_apt   # the payload copy on staging (stick checked before the wipe): still offline
   [[ -f $STATE_DIR/msdm.sha256 ]] && install -D -m 600 "$STATE_DIR/msdm.sha256" /var/lib/donkeybox/msdm.sha256
@@ -2150,7 +2186,8 @@ installed_main() {
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
   [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
   [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu" "Boot picker" "Secure Boot signing")
-  FLOORS+=("Delete staging, free space to the pool" "Battery charge limit")
+  FLOORS+=("Delete staging, free space to the pool")
+  if rehearsal; then FLOORS+=("Put the laptop's boot list back"); else FLOORS+=("Battery charge limit"); fi
   vm_recovery_ask_all   # every question up front, then the long part runs by itself
   phase deps_host    "VM packages"                p_deps_host
   p_donkey_kong   # mandatory here too: the VM installs are the long part
@@ -2179,7 +2216,10 @@ installed_main() {
     phase secureboot "Secure Boot signing" p_secureboot
   fi
   phase cleanup      "Delete staging, free space to the pool" p_cleanup
-  phase battery      "Battery charge limit"           p_battery   # the very last step: its window waits for you
+  rehearsal && phase bootlist "Put the laptop's boot list back" p_bootlist_restore
+  # The charge limit lives in the laptop's own firmware (it holds for factory Windows too): a rehearsal leaves it alone.
+  if rehearsal; then info "Rehearsal: the battery charge limit is left as it is (it would change the laptop itself)."
+  else phase battery      "Battery charge limit"           p_battery; fi   # the very last step: its window waits for you
   hwcheck
   banner "Done"; play "done"
   local vms=""   # only the VMs this install set up
