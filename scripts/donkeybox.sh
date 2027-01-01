@@ -52,6 +52,9 @@ Usage: donkeybox [options]          (from the web: wget -qO- .../live | bash -s 
   -f, --fresh       start over (wipes the SSD again; you'll type ERASE)
   -l, --log URL     also send logs to a Grafana Loki server, e.g. -l http://pi.local:3100
   -n, --no-window   stay in this terminal (no all-in-one window with Donkey Kong, terminal and web pages)
+      --update-launcher    build a fresh Windows/macOS launcher (current code, kernel and QEMU) into the spare slot;
+                           the one in use stays as the way back
+      --launcher-rollback  go back to the previous launcher
       --rehearsal   practice the real install on the real laptop onto a USB drive (never an internal disk); the
                     laptop's own drive and its boot list are left as found (docs/install-day.md)
   -c, --check       check this laptop and the stick (virtualization, RAM, disk, TPM, clock, key table...):
@@ -73,6 +76,8 @@ for ((_i = 0; _i < ${#_args[@]}; _i++)); do
     -d|--debug) DEBUG=yes; CLI_CONF+=$'DEBUG=yes\n' ;;
     -f|--fresh) FRESH=yes ;;
     --rehearsal) REHEARSAL=yes; CLI_CONF+=$'REHEARSAL=yes\n' ;;
+    --update-launcher) LAUNCHER_CMD=update; WINDOW=no ;;
+    --launcher-rollback) LAUNCHER_CMD=rollback; WINDOW=no ;;
     -l|--log) _i=$((_i + 1)); LOG_SINK=${_args[$_i]:-}; [[ $LOG_SINK == http* ]] || { echo "--log needs a URL like http://host:3100" >&2; exit 2; }
               CLI_CONF+="LOG_SINK=$LOG_SINK"$'\n' ;;
     -n|--no-window) WINDOW=no ;;
@@ -1847,15 +1852,11 @@ p_cleanup() {
   else ok "Staging deleted; the pool has $(vgs --noheadings -o vg_free --units g "$(pool_vg)" | tr -d ' ') free to grow into later"; fi
 }
 
-p_launcher() {
-  # The boot manager's Windows and macOS entries boot this: a stripped-down Ubuntu on its own partition
-  # (launcher A) with no desktop and no login. It unlocks that VM's volume, runs the VM full screen and powers off.
-  # It holds no keys: the VM volumes unlock by TPM (enrolled below) or their recovery passphrase.
-  local part r=/mnt/donkeybox-launcher v
-  part=$(bylabel donkeybox-launcher-a); [[ -e $part ]] || die "No launcher partition (donkeybox-launcher-a)."
+launcher_build() { # launcher_build PARTITION LABEL: the launcher OS, built fresh onto that partition
+  local part=$1 fslabel=$2 r=/mnt/donkeybox-launcher
   command -v mmdebstrap >/dev/null || run_apt "Install mmdebstrap" install -y mmdebstrap
   mountpoint -q "$r" && umount -R "$r"
-  mkfs.ext4 -q -F -L DBXLAUNCH "$part"; mkdir -p "$r"; mount "$part" "$r"
+  mkfs.ext4 -q -F -L "$fslabel" "$part"; mkdir -p "$r"; mount "$part" "$r"
   local pkgs="linux-image-generic-hwe-24.04,linux-firmware,initramfs-tools,systemd-sysv,systemd-resolved,udev,kmod"
   pkgs+=",cryptsetup,lvm2,qemu-system-x86,qemu-system-gui,ovmf,swtpm,swtpm-tools,cage,dbus,libpam-systemd,tpm2-tools,fonts-dejavu-core"
   pkgs+=",iwd,wireless-regdb"   # Wi-Fi (the laptop has no Ethernet port); networks come from the unlocked VM volume
@@ -1905,6 +1906,14 @@ FSTAB
   # mmdebstrap's hooks can leave /proc (etc.) mounted inside: take everything down, lazily if something holds on.
   umount -R "$r" 2>/dev/null || umount -lR "$r"
   ok "Launcher OS on $(basename "$part"): $(human "$used"), read-only, no desktop, no login"
+}
+p_launcher() {
+  # The boot manager's Windows and macOS entries boot this: a stripped-down Ubuntu on its own partition
+  # (launcher A) with no desktop and no login. It unlocks that VM's volume, runs the VM full screen and powers off.
+  # It holds no keys: the VM volumes unlock by TPM (enrolled below) or their recovery passphrase.
+  local part v
+  part=$(bylabel donkeybox-launcher-a); [[ -e $part ]] || die "No launcher partition (donkeybox-launcher-a)."
+  launcher_build "$part" DBXLAUNCH
   # Wi-Fi for the launcher: Ubuntu's saved networks, copied onto each VM's encrypted volume (now and on every change).
   install -m 644 "$REPO/scripts/systemd/donkeybox-wifi-sync.service" "$REPO/scripts/systemd/donkeybox-wifi-sync.path" /etc/systemd/system/
   systemctl daemon-reload; systemctl enable --now donkeybox-wifi-sync.path >>"$LOG_FILE" 2>&1 || true
@@ -1935,6 +1944,53 @@ FSTAB
   fi
 }
 
+# Launcher A/B (gap analysis item 5): the launcher in use is the one labelled DBXLAUNCH. `donkeybox --update-launcher`
+# builds a fresh one (current code, current kernel and QEMU from Ubuntu's archive) into the other slot, checks it,
+# then swaps the labels: the new one becomes DBXLAUNCH, the old one DBXLAUNCH-OLD and stays as the way back
+# (`donkeybox --launcher-rollback` swaps them again). Nothing on the VM volumes changes. The boot entries look for
+# DBXLAUNCH and fall back to DBXLAUNCH-OLD when its kernel isn't there (a half-made or broken new slot).
+launcher_grub_pick() { # GRUB lines: root = the launcher in use, or the previous one if that has no kernel
+  cat <<'PICK'
+set dbxl=DBXLAUNCH-OLD
+if search --no-floppy --label --set=root DBXLAUNCH; then
+  if [ -f /boot/vmlinuz ]; then set dbxl=DBXLAUNCH; fi
+fi
+if [ "$dbxl" = DBXLAUNCH-OLD ]; then search --no-floppy --label --set=root DBXLAUNCH-OLD; fi
+PICK
+}
+launcher_slot_label() { blkid -s LABEL -o value "$1" 2>/dev/null; }
+launcher_check() { # launcher_check PARTITION: the pieces a start needs are there (read-only look)
+  local m=/mnt/donkeybox-launcher-check rc=0 f; mkdir -p "$m"; mount -o ro "$1" "$m" || return 1
+  for f in boot/vmlinuz boot/initrd.img usr/local/sbin/donkeybox-launch etc/systemd/system/donkeybox-launch.service \
+           opt/donkeybox/scripts/vm/run-windows.sh opt/donkeybox/scripts/vm/run-macos.sh usr/bin/qemu-system-x86_64 usr/bin/cage; do
+    [[ -e $m/$f ]] || { warn "New launcher: $f missing"; rc=1; }
+  done
+  ((rc == 0)) && { chroot "$m" /usr/bin/qemu-system-x86_64 --version >/dev/null 2>&1 || { warn "New launcher: its QEMU doesn't run"; rc=1; }; }
+  umount "$m"; return $rc
+}
+update_launcher() {
+  local a b act new; a=$(bylabel donkeybox-launcher-a); b=$(bylabel donkeybox-launcher-b)
+  [[ -e $a && -e $b ]] || die "This install has no second launcher slot (donkeybox-launcher-b)."
+  if [[ $(launcher_slot_label "$a") == DBXLAUNCH ]]; then act=$a new=$b
+  elif [[ $(launcher_slot_label "$b") == DBXLAUNCH ]]; then act=$b new=$a
+  else die "No launcher labelled DBXLAUNCH on $(disk_desc "$DBX_DISK"). Nothing was changed."; fi
+  info "Launcher in use: $(basename "$act"). Building a fresh one on $(basename "$new") (the one in use isn't touched)."
+  OFFLINE=no launcher_build "$new" DBXLNEW
+  launcher_check "$new" || { e2label "$new" DBXLBAD 2>/dev/null; die "The new launcher failed its check: the one in use stays as it is. See $LOG_FILE"; }
+  # Old one first: if this stops in between, no DBXLAUNCH exists and the boot entries take DBXLAUNCH-OLD.
+  e2label "$act" DBXLAUNCH-OLD && e2label "$new" DBXLAUNCH || die "Couldn't swap the launcher labels. See $LOG_FILE"
+  ok "Launcher updated: $(basename "$new") is in use now; $(basename "$act") is the way back (donkeybox --launcher-rollback)"
+}
+launcher_rollback() {
+  local a b cur old p; a=$(bylabel donkeybox-launcher-a); b=$(bylabel donkeybox-launcher-b)
+  for p in "$a" "$b"; do
+    case $(launcher_slot_label "$p") in DBXLAUNCH) cur=$p ;; DBXLAUNCH-OLD) old=$p ;; esac
+  done
+  [[ -n ${old:-} ]] || die "There is no previous launcher (DBXLAUNCH-OLD) to go back to. Nothing was changed."
+  [[ -n ${cur:-} ]] && e2label "$cur" DBXLAUNCH-OLD
+  e2label "$old" DBXLAUNCH || die "Couldn't relabel $(basename "$old"). See $LOG_FILE"
+  ok "Back to the previous launcher ($(basename "$old"))${cur:+; $(basename "$cur") is now the way back}"
+}
 p_bootmenu() {
   # Boot manager: Ubuntu, Windows 11, macOS. Windows/macOS boot the launcher partition, not Ubuntu.
   local e id name on f=/etc/grub.d/42_donkeybox
@@ -1943,8 +1999,8 @@ p_bootmenu() {
       IFS=: read -r id name on <<<"$e"; [[ $on == yes ]] || continue
       echo "cat <<MENU"
       echo "menuentry '$name' --class $id {"
-      echo "  search --no-floppy --label --set=root DBXLAUNCH"
-      echo "  linux /boot/vmlinuz root=LABEL=DBXLAUNCH ro quiet \${GRUB_CMDLINE_LINUX} donkeybox.vm=$id $(grep -o 'amd_iommu=on\|iommu=pt' /etc/default/grub.d/donkeybox.cfg 2>/dev/null | tr '\n' ' ' || true)"
+      launcher_grub_pick | sed 's/^/  /; s/\$/\\$/g'   # $dbxl: GRUB's, not update-grub's shell
+      echo "  linux /boot/vmlinuz root=LABEL=\\\$dbxl ro quiet \${GRUB_CMDLINE_LINUX} donkeybox.vm=$id $(grep -o 'amd_iommu=on\|iommu=pt' /etc/default/grub.d/donkeybox.cfg 2>/dev/null | tr '\n' ' ' || true)"
       echo "  initrd /boot/initrd.img"
       echo "}"
       echo "MENU"
@@ -2020,8 +2076,8 @@ PY
     install -d "$t"; cfg=$(mktemp)
     cat >"$cfg" <<GRUBCFG
 set timeout=0
-search --no-floppy --label --set=root DBXLAUNCH
-linux /boot/vmlinuz root=LABEL=DBXLAUNCH ro quiet $cmd donkeybox.vm=$id $extra
+$(launcher_grub_pick)
+linux /boot/vmlinuz root=LABEL=\$dbxl ro quiet $cmd donkeybox.vm=$id $extra
 initrd /boot/initrd.img
 boot
 GRUBCFG
@@ -2029,7 +2085,7 @@ GRUBCFG
       cp /boot/efi/EFI/ubuntu/grubx64.efi "$t/grubx64.efi"; install -m 644 "$cfg" "$t/grub.cfg"
       [[ -f /boot/efi/EFI/ubuntu/mmx64.efi ]] && cp /boot/efi/EFI/ubuntu/mmx64.efi "$t/"   # shim's key manager, if it needs it
     else
-      grub-mkstandalone -O x86_64-efi -o "$t/grubx64.efi" --modules="part_gpt part_msdos ext2 search search_label linux normal gzio" \
+      grub-mkstandalone -O x86_64-efi -o "$t/grubx64.efi" --modules="part_gpt part_msdos ext2 search search_label linux normal gzio test" \
         "boot/grub/grub.cfg=$cfg" >>"$LOG_FILE" 2>&1 || die "Couldn't build the $id boot loader (grub-mkstandalone, see $LOG_FILE)."
       warn "Ubuntu's signed GRUB not found: the $id entry uses an unsigned GRUB and needs Secure Boot off."
     fi
@@ -2244,6 +2300,13 @@ trace_shred() {
 
 # Library mode (the Secure Boot practice rig, tests): every function defined, nothing run.
 [[ ${DONKEYBOX_LIB:-} == 1 ]] && return 0 2>/dev/null
+if [[ -n ${LAUNCHER_CMD:-} ]]; then   # installed Ubuntu only; changes only the launcher slots
+  is_live && { echo "Run this from the installed Ubuntu, not the stick." >&2; exit 2; }
+  [[ $EUID -eq 0 ]] || { echo "Run it with sudo." >&2; exit 2; }
+  LOG_FILE=/var/log/donkeybox.log; dbx_disk_find "$(installed_disk)"
+  if [[ $LAUNCHER_CMD == update ]]; then update_launcher; else launcher_rollback; fi
+  E2E_SENT=1; exit 0
+fi
 if [[ ${CHECK:-no} == yes ]]; then   # before the window, the lock and the log: it changes nothing
   _rc=0; dbx_check || _rc=$?; E2E_SENT=1; exit $_rc   # E2E_SENT: a FAIL here is no failed run for the EXIT trap to log
 fi

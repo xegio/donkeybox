@@ -103,7 +103,7 @@ check "M4 enrolment seals the key with the PIN (VM_PIN=yes), handed over in NEWP
   'fn p_launcher | grep -q "pin=(--tpm2-with-pin=yes)" && fn p_launcher | grep -q "NEWPIN=\$VM_PIN_VALUE systemd-cryptenroll"'
 check "M4 VM_PIN=yes is the default in donkeybox.conf" 'grep -q "^VM_PIN=yes " donkeybox.conf'
 check "M4 only a practice run writes TEST_PIN into the launcher, before it is unmounted" \
-  'fn p_launcher | awk "/if tm && vm_pin_wanted; then/{a=NR} /TEST_PIN=/{b=NR} /umount -R/{c=NR} END{exit !(a && b > a && c > b)}"'
+  'fn launcher_build | awk "/if tm && vm_pin_wanted; then/{a=NR} /TEST_PIN=/{b=NR} /umount -R/{c=NR} END{exit !(a && b > a && c > b)}"'
 unset -f tm ask_secret
 # The launcher's unlock, lifted out with its calls stubbed: STUB_OK_PIN opens the TPM key, PIN_ON says one is sealed.
 { echo 'fail() { echo "FAIL: $*"; exit 1; }'

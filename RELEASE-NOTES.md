@@ -4,6 +4,13 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Updating the launcher** (Jan 1, gap analysis item 5): `sudo donkeybox --update-launcher` builds a fresh
+  Windows/macOS launcher (today's code, kernel and QEMU from Ubuntu's archive) into the spare slot, checks it (kernel,
+  initrd, launcher script, VM scripts, QEMU runs), then swaps labels: the new one is `DBXLAUNCH`, the old one
+  `DBXLAUNCH-OLD`, the way back (`sudo donkeybox --launcher-rollback`). The old label goes first, and the boot
+  entries take `DBXLAUNCH-OLD` when `DBXLAUNCH` has no kernel, so a stop halfway still starts. A failed check changes
+  nothing. `tests/test-launcher-update.sh` (label swaps with stand-ins, the GRUB lines through grub-script-check).
+  Not yet run on a real install: a broken new slot booting the old one is next for the fake-stick run.
 - **Rehearsal onto a USB drive** (Jan 1, gap analysis item 1): `donkeybox --rehearsal` (or `REHEARSAL=yes`) runs
   the real install on the real laptop onto a USB drive only; every internal disk is refused, whatever is typed. The
   firmware boot list is saved before partitioning and the boot order put back as found at the end (factory Windows
