@@ -15,7 +15,7 @@ old_order=$(sed -n 's/^BootOrder: //p' "$file" | tr a-f A-F)
 old=$(entries <"$file"); now_list=$(efibootmgr) || exit 1; now=$(entries <<<"$now_list")
 new=(); for n in $now; do grep -qx "$n" <<<"$old" || new+=("$n"); done
 if [[ $drop == yes ]]; then
-  for n in "${new[@]}"; do efibootmgr -q -b "$n" -B && echo "deleted Boot$n ($(sed -n "s/^Boot$n[* ] *//Ip" <<<"$now_list" | cut -c1-60))"; done
+  for n in "${new[@]}"; do efibootmgr -q -b "$n" -B && echo "deleted Boot$n ($(sed -n "s/^Boot${n}[* ] *//Ip" <<<"$now_list" | cut -c1-60))"; done
   new=()
 fi
 order=$old_order; for n in "${new[@]}"; do order+=${order:+,}$n; done
