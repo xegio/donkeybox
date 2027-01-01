@@ -23,6 +23,7 @@ IOMMU). **Not yet run on the ThinkPad.** The Radeon and the built-in screen can 
 | Cameras (RGB, IR) | Handed over (USB): Hello face, calls | RGB camera handed over (USB) | Ubuntu keeps them |
 | Bluetooth (MediaTek, USB) | Handed over | No driver | Ubuntu keeps it |
 | USB devices plugged in outside | Every one, while plugged in (hot-plug). Never one Linux has mounted | Same (a Time Machine drive for Migration Assistant) | **USB drives** plugged in while the VM runs go to it; mice etc. stay with Ubuntu |
+| Shared volume (encrypted, exFAT) | Handed over as a drive (VirtIO disk), opened by the launcher with nothing typed | Same (SATA disk) | Stays with Ubuntu at /srv/shared |
 | Wi-Fi | Stays with the launcher (it carries the VM's network) | Same | Ubuntu |
 | Battery level / AC in the guest | Not shown in the guest: QEMU has no virtual battery yet (patches posted upstream, not merged) | Same | |
 | Brightness keys | Work only if Windows' AMD driver owns the panel (GPU handed over). Laptop test | Software screen: no real brightness | Ubuntu |

@@ -9,6 +9,10 @@
 set -euo pipefail
 # --fullscreen (boot menu): the VM fills the screen like a native OS.
 FULL=""; [[ ${1:-} == --fullscreen ]] && { FULL=",full-screen=on"; shift; }
+# The shared volume (Dec 31): open already when the launcher starts a guest (donkeybox-launch). Handed over as a plain
+# drive only while no one else has it: from the Ubuntu desktop, Ubuntu has it mounted at /srv/shared and keeps it.
+SHARED=${DONKEYBOX_SHARED_DEV:-/dev/mapper/donkeybox-shared}
+shared_free() { [[ -b $SHARED && -z $(losetup -j "$SHARED" -n 2>/dev/null) ]] && ! findmnt -rn -S "$SHARED" >/dev/null 2>&1; }
 STATE=${DONKEYBOX_MAC_STATE:-/var/lib/donkeybox/mac}
 HERE=$(dirname "$(readlink -f "$0")")
 # shellcheck source=/dev/null
@@ -96,6 +100,9 @@ fi
 # DonkeyBox Extras disc (ROM + Donkey Kong/Claude installers), read-only; shows up in Finder as DBXEXTRAS.
 if [[ ${1:-} != --install && ${FAKE:-0} != 1 && ${1:-} != --fake && -f $STATE/extras.iso ]]; then
   args+=(-drive "id=Extras,if=none,file=$STATE/extras.iso,media=cdrom,readonly=on" -device ide-cd,bus=sata.5,drive=Extras)
+fi
+if [[ ${1:-} != --install ]] && shared_free; then   # macOS mounts the exFAT partition on it by itself
+  args+=(-drive "id=Shared,if=none,file=$SHARED,format=raw,cache=none,aio=native,discard=unmap" -device ide-hd,bus=sata.1,drive=Shared)
 fi
 # Launcher: the power button (donkeybox-launch), on a unix socket, never a network port (see run-windows.sh).
 PQMP=$STATE/qmp-power.sock; rm -f "$PQMP"; [[ -n $FULL ]] && args+=(-qmp "unix:$PQMP,server=on,wait=off")

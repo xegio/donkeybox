@@ -13,6 +13,10 @@ set -euo pipefail
 ARGS0=("$@")
 # --fullscreen (boot menu): the VM fills the screen like a native OS.
 FULL=""; [[ ${1:-} == --fullscreen ]] && { FULL=",full-screen=on"; shift; }
+# The shared volume (Dec 31): open already when the launcher starts a guest (donkeybox-launch). Handed over as a plain
+# drive only while no one else has it: from the Ubuntu desktop, Ubuntu has it mounted at /srv/shared and keeps it.
+SHARED=${DONKEYBOX_SHARED_DEV:-/dev/mapper/donkeybox-shared}
+shared_free() { [[ -b $SHARED && -z $(losetup -j "$SHARED" -n 2>/dev/null) ]] && ! findmnt -rn -S "$SHARED" >/dev/null 2>&1; }
 GPU=""; [[ ${1:-} == --gpu ]] && { GPU=$2; shift 2; }
 STATE=${DONKEYBOX_WIN_STATE:-/var/lib/donkeybox/win}   # overridable for tests (tests/test-windows-watchdog.sh)
 HERE=$(dirname "$(readlink -f "$0")")
@@ -120,6 +124,10 @@ else
   args+=(-nic user,model=virtio-net-pci)
   # DonkeyBox Extras disc (ROM + Donkey Kong/Claude installers), read-only.
   [[ -f $STATE/extras.iso ]] && args+=(-drive "file=$STATE/extras.iso,media=cdrom,if=none,id=cdx,readonly=on" -device ide-cd,drive=cdx,bus=ide.2)
+  if shared_free; then   # Windows has the VirtIO disk driver (installed with the guest tools)
+    args+=(-drive "file=$SHARED,if=none,id=sh0,format=raw,cache=none,aio=native,discard=unmap" -device virtio-blk-pci,drive=sh0)
+    say "Windows VM: the shared volume goes in as a drive"
+  fi
 fi
 # Crash counter: hv_crash makes Windows report each real crash (blue screen) to QEMU with its stop code;
 # planned restarts during setup report nothing, so they don't count. 3 crashes in one run = boot loop: stop.

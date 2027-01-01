@@ -38,8 +38,8 @@ for _c in "$(dirname "$REPO")/donkeybox.conf" /etc/donkeybox/donkeybox.conf; do
   # tr: a conf edited or written on Windows has CRLF line endings
   [[ -f $_c ]] && source <(tr -d '\r' < "$_c")
 done
-# a time zone name like Europe/Berlin, and one this system knows (else the log and the install fall back to Denver)
-[[ ${TIMEZONE:-} =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f /usr/share/zoneinfo/${TIMEZONE:-} ]] || TIMEZONE=America/Denver
+# a time zone name like Europe/Berlin, and one this system knows (else the log and the install fall back to Phoenix)
+[[ ${TIMEZONE:-} =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f /usr/share/zoneinfo/${TIMEZONE:-} ]] || TIMEZONE=America/Phoenix
 # ---- Command-line switches (DonkeyBox's "#ifdef DEBUG"): set once, remembered for the whole run ----
 usage() { cat <<'HELP'
 DonkeyBox: one stick rebuilds the whole laptop (Ubuntu + Windows/macOS VMs + AI workbench).
@@ -157,7 +157,7 @@ test_ssh() {
 }
 
 # Partition numbers are fixed; everything is found by PARTLABEL afterwards.
-P_ESP=1 P_BOOT=2 P_LA=3 P_LB=4 P_UBUNTU=5 P_WIN=6 P_MAC=7 P_STAGING=8
+P_ESP=1 P_BOOT=2 P_LA=3 P_LB=4 P_UBUNTU=5 P_POOL=6 P_STAGING=7
 STAGING=/mnt/staging
 STATE_DIR=$STAGING/donkeybox
 STATE=$STATE_DIR/state
@@ -384,21 +384,86 @@ pick_disk() {
   (( size > MIN_DISK_GIB * 1024**3 )) || die "$d is $(human "$size"); DonkeyBox expects at least $MIN_DISK_GIB GiB (MIN_DISK_GIB)"
   TARGET=$d
   plan_sizes "$size"
+  if ! tm && [[ ${SIZE_SCREEN:-yes} == yes ]]; then _waiting; size_screen $(( size / 1024**3 )); _resumed; fi
 }
-# SIZES=auto: Windows ~28% (max 1 TiB), macOS ~14% (max 512 GiB), Ubuntu 60% of the rest (85% under 1.5 TiB),
-# exchange the remainder plus the staging space.
-# A VM you switched off keeps a 1 GiB placeholder so partition numbers never change.
-plan_sizes() { # plan_sizes DISK_BYTES
-  [[ ${SIZES:-auto} == auto ]] || return 0
-  local total=$(( $1 / 1024**3 )) fixed rest
-  fixed=$(( SZ_ESP + SZ_BOOT + 2 * SZ_LAUNCHER + SZ_STAGING ))
-  SZ_WIN=1; SZ_MAC=1
-  if [[ $ENABLE_WINDOWS == yes ]]; then SZ_WIN=$(( total * 28 / 100 )); ((SZ_WIN > 1024)) && SZ_WIN=1024; ((SZ_WIN < 96)) && SZ_WIN=96; fi
-  if [[ $ENABLE_MACOS == yes ]]; then SZ_MAC=$(( total * 14 / 100 )); ((SZ_MAC > 512)) && SZ_MAC=512; ((SZ_MAC < 80)) && SZ_MAC=80; fi
-  rest=$(( total - fixed - SZ_WIN - SZ_MAC ))
-  SZ_UBUNTU=$(( rest * (total >= 1500 ? 60 : 85) / 100 ))   # small disks: the staging space becomes exchange anyway
-  (( SZ_UBUNTU >= 100 )) || die "The disk is too small for these choices ($total GiB). Switch a VM off in the menu, or use a bigger disk."
-  info "Plan for $total GiB: Ubuntu $SZ_UBUNTU, Windows $SZ_WIN, macOS $SZ_MAC, exchange about $(( rest - SZ_UBUNTU + SZ_STAGING )) GiB"
+# Disk layout (Beast, Dec 31): ESP, boot, launcher A/B, Ubuntu (LUKS2, its own partition as before), then ONE pool
+# partition (LVM) holding Windows, macOS and the shared volume as logical volumes, each encrypted on its own, then
+# staging (deleted at the end, its space joins the pool as room to grow). Ubuntu takes the rest of the disk.
+# Sizes (GiB) come from donkeybox.conf (SZ_WIN=250 SZ_MAC=250 SZ_SHARED=500 by default) and are shown on the sizing
+# screen at install time, where they can be changed. SIZES=auto: shrunk to fit a smaller disk (shared first, then the
+# two guests down to their minimum). SIZES=manual: exactly as set, or stop.
+MIN_WIN=64 MIN_MAC=64 MIN_SHARED=8 MIN_UBUNTU=100 POOL_SLACK=2
+plan_fixed() { echo $(( SZ_ESP + SZ_BOOT + 2 * SZ_LAUNCHER + SZ_STAGING + POOL_SLACK )); }
+plan_ubuntu() { # plan_ubuntu TOTAL_GIB: what is left for Ubuntu with the current SZ_WIN/SZ_MAC/SZ_SHARED
+  echo $(( $1 - $(plan_fixed) - SZ_WIN - SZ_MAC - SZ_SHARED ))
+}
+sizes_check() { # sizes_check TOTAL_GIB: empty if the split works, else one line saying why not
+  local u; u=$(plan_ubuntu "$1")
+  if [[ $ENABLE_WINDOWS == yes ]] && (( SZ_WIN < MIN_WIN )); then echo "Windows needs at least $MIN_WIN GiB (Windows 11 itself takes about 30)."
+  elif [[ $ENABLE_MACOS == yes ]] && (( SZ_MAC < MIN_MAC )); then echo "macOS needs at least $MIN_MAC GiB (the system and one update)."
+  elif (( SZ_SHARED > 0 && SZ_SHARED < MIN_SHARED )); then echo "Shared space: 0 (none) or at least $MIN_SHARED GiB."
+  elif (( u < MIN_UBUNTU )); then echo "That leaves Ubuntu $u GiB: it needs at least $MIN_UBUNTU. Make something smaller."
+  fi
+}
+plan_sizes() { # plan_sizes DISK_BYTES: sets SZ_WIN SZ_MAC SZ_SHARED SZ_UBUNTU SZ_POOL
+  local total=$(( $1 / 1024**3 )) over r
+  [[ $ENABLE_WINDOWS == yes ]] || SZ_WIN=0
+  [[ $ENABLE_MACOS == yes ]] || SZ_MAC=0
+  if [[ ${SIZES:-auto} == auto ]]; then
+    over=$(( MIN_UBUNTU - $(plan_ubuntu "$total") ))
+    if (( over > 0 )); then   # a smaller disk: the shared space gives way first...
+      SZ_SHARED=$(( SZ_SHARED > over ? SZ_SHARED - over : 0 )); (( SZ_SHARED < MIN_SHARED )) && SZ_SHARED=0
+      over=$(( MIN_UBUNTU - $(plan_ubuntu "$total") ))
+    fi
+    if (( over > 0 )); then   # ...then the two guests, shared out by size, never under their minimum
+      local g=$(( SZ_WIN + SZ_MAC ))
+      if (( g > 0 )); then
+        (( SZ_WIN > 0 )) && { SZ_WIN=$(( SZ_WIN - (over * SZ_WIN + g - 1) / g )); (( SZ_WIN < MIN_WIN )) && SZ_WIN=$MIN_WIN; }
+        (( SZ_MAC > 0 )) && { SZ_MAC=$(( SZ_MAC - (over * SZ_MAC + g - 1) / g )); (( SZ_MAC < MIN_MAC )) && SZ_MAC=$MIN_MAC; }
+      fi
+    fi
+  fi
+  r=$(sizes_check "$total")
+  [[ -z $r ]] || die "The disk is too small for these choices ($total GiB): $r Switch a VM off in the menu, or use a bigger disk."
+  SZ_UBUNTU=$(plan_ubuntu "$total"); SZ_POOL=$(( SZ_WIN + SZ_MAC + SZ_SHARED + POOL_SLACK ))
+  info "Plan for $total GiB: Windows $SZ_WIN, macOS $SZ_MAC, shared $SZ_SHARED, Ubuntu $SZ_UBUNTU (+ $SZ_STAGING GiB room to grow after the install)"
+}
+# The sizing screen (Design C, Beast Dec 31): one small screen, not a partition manager. A row per guest and the shared
+# space; Ubuntu takes the rest, so the total always adds up. Up/Down: 10 GiB more/less. Left/Right or Tab: another row.
+# Digits: type a size. Enter: done (refused, with the reason, if a size is below its minimum). Reads keys from stdin.
+size_screen() { # size_screen TOTAL_GIB
+  local total=$1 rows=() i=0 n k k2 typed="" r v
+  [[ $ENABLE_WINDOWS == yes ]] && rows+=(WIN)
+  [[ $ENABLE_MACOS == yes ]] && rows+=(MAC)
+  rows+=(SHARED)
+  local -A label=([WIN]="Windows" [MAC]="macOS" [SHARED]="Shared (all three)")
+  while true; do
+    r=$(sizes_check "$total")
+    [[ -t 1 ]] && printf '\e[H\e[J'   # redraw in place on a terminal
+    printf '\n%s  Disk: %s GiB (a %s TB drive). Ubuntu gets whatever the others leave.%s\n\n' "$C_BOLD" "$total" "$(awk -v g="$total" 'BEGIN {printf "%.1f", g * 1.073741824 / 1000}')" "$C_0"
+    for n in "${!rows[@]}"; do
+      v=SZ_${rows[$n]}; local mark="  "; (( n == i )) && mark="> "
+      printf '  %s%-20s %6s GiB%s\n' "$mark" "${label[${rows[$n]}]}" "${!v}" "$( (( n == i )) && [[ -n $typed ]] && echo "   (typing $typed)")"
+    done
+    printf '    %-20s %6s GiB\n\n' "Ubuntu (the rest)" "$(plan_ubuntu "$total")"
+    if [[ -n $r ]]; then printf '  %s%s%s\n' "$C_R" "$r" "$C_0"; else printf '  %s\n' "Looks good."; fi
+    printf '  Up/Down: 10 GiB more/less. Left/Right: another row. Type a number to set it. Enter: done.\n'
+    IFS= read -rsn1 k || return 0
+    if [[ $k == $'\e' ]]; then read -rsn2 -t 0.1 k2 || true; k+=$k2; fi
+    v=SZ_${rows[$i]}
+    case $k in
+      [0-9]) typed+=$k; printf -v "$v" '%d' "$((10#$typed))" ;;
+      $'\x7f'|$'\b') typed=${typed%?}; printf -v "$v" '%d' "$((10#${typed:-0}))" ;;
+      $'\e[A') typed=""; printf -v "$v" '%d' $(( ${!v} + 10 )) ;;
+      $'\e[B') typed=""; printf -v "$v" '%d' $(( ${!v} >= 10 ? ${!v} - 10 : 0 )) ;;
+      $'\e[C'|$'\t') typed=""; i=$(( (i + 1) % ${#rows[@]} )) ;;
+      $'\e[D') typed=""; i=$(( (i + ${#rows[@]} - 1) % ${#rows[@]} )) ;;
+      '') [[ -z $r ]] && break; typed="" ;;   # Enter
+    esac
+    (( ${!v} < 0 )) && printf -v "$v" '%d' 0
+  done
+  SZ_UBUNTU=$(plan_ubuntu "$total"); SZ_POOL=$(( SZ_WIN + SZ_MAC + SZ_SHARED + POOL_SLACK ))
+  ok "Sizes: Windows $SZ_WIN, macOS $SZ_MAC, shared $SZ_SHARED, Ubuntu $SZ_UBUNTU GiB"
 }
 
 # shellcheck disable=SC2120  # the optional path argument is only for the tests
@@ -524,13 +589,12 @@ size=${SZ_BOOT}GiB,     type=L, name=donkeybox-boot
 size=${SZ_LAUNCHER}GiB, type=L, name=donkeybox-launcher-a
 size=${SZ_LAUNCHER}GiB, type=L, name=donkeybox-launcher-b
 size=${SZ_UBUNTU}GiB,   type=L, name=donkeybox-ubuntu
-size=${SZ_WIN}GiB,      type=L, name=donkeybox-win
-size=${SZ_MAC}GiB,      type=L, name=donkeybox-mac
+size=${SZ_POOL}GiB,     type=L, name=donkeybox-pool
 size=${SZ_STAGING}GiB,  type=L, name=donkeybox-staging
 EOF
   partprobe "$TARGET"; udevadm settle
   mkfs.ext4 -q -F -L DBOX-STAGE "$(bylabel donkeybox-staging)"
-  ok "Partitioned $TARGET (rest of the disk stays free for the exchange partition at the end)"
+  ok "Partitioned $TARGET (Windows, macOS and the shared volume share the pool partition; staging joins it at the end)"
   lsblk -o NAME,SIZE,PARTLABEL "$TARGET" | sed 's/^/    /'
 }
 
@@ -816,7 +880,7 @@ autoinstall:
   interactive-sections: []
   locale: en_US.UTF-8
   keyboard: {layout: us}
-  timezone: ${TIMEZONE:-America/Denver}
+  timezone: ${TIMEZONE:-America/Phoenix}
   identity: {hostname: donkeybox, realname: '$user', username: '$user', password: '$hash'}
   storage:
     config:
@@ -826,9 +890,8 @@ autoinstall:
     - {type: partition, id: p3, device: disk0, number: $P_LA, size: $(psize donkeybox-launcher-a), preserve: true}
     - {type: partition, id: p4, device: disk0, number: $P_LB, size: $(psize donkeybox-launcher-b), preserve: true}
     - {type: partition, id: p5, device: disk0, number: $P_UBUNTU, size: $(psize donkeybox-ubuntu), preserve: true}
-    - {type: partition, id: p6, device: disk0, number: $P_WIN, size: $(psize donkeybox-win), preserve: true}
-    - {type: partition, id: p7, device: disk0, number: $P_MAC, size: $(psize donkeybox-mac), preserve: true}
-    - {type: partition, id: p8, device: disk0, number: $P_STAGING, size: $(psize donkeybox-staging), preserve: true}
+    - {type: partition, id: p6, device: disk0, number: $P_POOL, size: $(psize donkeybox-pool), preserve: true}
+    - {type: partition, id: p7, device: disk0, number: $P_STAGING, size: $(psize donkeybox-staging), preserve: true}
     - {type: format, id: f1, volume: p1, fstype: fat32}
     - {type: format, id: f2, volume: p2, fstype: ext4}
     - {type: dm_crypt, id: c5, dm_name: donkeybox-ubuntu, volume: p5, key: '$q'}
@@ -924,7 +987,7 @@ live_main() {
     p_preflight
     [[ -n ${DONKEYBOX_UI_DIR:-} ]] && { payload_apt; p_donkey_kong; }   # in the window, the game from here on (its apt/ was checked when the window started; sudo dropped APT_CONFIG)
     payload_check   # ready-to-go stick: every file checked against SHA256SUMS; stops here, BEFORE any wipe
-    p_msdm; banner "Partition the SSD"; p_partition; mount_staging
+    p_msdm; banner "Partition the SSD"; p_partition; mount_staging; sizes_save
     [[ -f $MENU_CONF ]] && mv -f "$MENU_CONF" "$STATE_DIR/menu.conf"
     mark preflight; mark msdm; mark partition
   fi
@@ -991,9 +1054,89 @@ vm_recovery_ask_all() { # before the first long step: every VM volume this run s
   for vm in win mac; do
     [[ $vm == win && $ENABLE_WINDOWS != yes || $vm == mac && $ENABLE_MACOS != yes ]] && continue
     done_phase "${vm}_prep" && continue
-    [[ -f $KEYS/$vm.key ]] && cryptsetup isLuks "$(bylabel "donkeybox-$vm")" 2>/dev/null && continue
+    [[ -f $KEYS/$vm.key ]] && cryptsetup isLuks "$(vmvol "$vm")" 2>/dev/null && continue
     vm_recovery_ask "$vm"
   done
+}
+# ---- The pool (Beast, Dec 31): one LVM group on the donkeybox-pool partition; Windows, macOS and the shared space are
+# logical volumes in it, each a LUKS2 volume of its own (inside: the same state + disk LVM as before). Its name is
+# dbx_ + 8 random hex digits, so an old DonkeyBox disk plugged in later can never clash with this one (review C1).
+# Room to change your mind later: lvextend/lvreduce, or drop a guest and give its space to another; the staging
+# space joins the pool at the end as free room. Older installs (a partition per VM) still work: vmvol falls back.
+pool_vg() { # the pool's LVM group on this disk, or nothing (return 1)
+  local p vg; p=$(bylabel donkeybox-pool); [[ -b $p ]] || return 1
+  vg=$(pvs --noheadings -o vg_name "$p" 2>/dev/null | tr -d ' '); [[ -n $vg ]] || return 1; echo "$vg"
+}
+vmvol() { # vmvol win|mac|shared: the volume's block device (a logical volume in the pool; older layout: its partition)
+  local vg
+  if vg=$(pool_vg); then
+    lvs "$vg/$1" >/dev/null 2>&1 || { echo "/dev/$vg/$1.missing"; return 0; }
+    [[ -e /dev/$vg/$1 ]] || lvchange -q -ay "$vg/$1" >/dev/null 2>&1 || true
+    echo "/dev/$vg/$1"
+  else bylabel "donkeybox-$1"; fi
+}
+sizes_save() { printf 'SZ_WIN=%d\nSZ_MAC=%d\nSZ_SHARED=%d\n' "$SZ_WIN" "$SZ_MAC" "$SZ_SHARED" >"$STATE_DIR/sizes.conf"; }
+sizes_load() { # the sizes picked in the live session (numbers only: nothing in the file is run)
+  local k v
+  [[ -f $STATE_DIR/sizes.conf ]] || return 0
+  while IFS='=' read -r k v; do
+    [[ $k =~ ^SZ_(WIN|MAC|SHARED)$ && $v =~ ^[0-9]+$ ]] && printf -v "$k" '%d' "$v"
+  done <"$STATE_DIR/sizes.conf"
+}
+p_pool() {
+  local p vg lv sz; p=$(bylabel donkeybox-pool)
+  [[ -b $p ]] || die "No pool partition (donkeybox-pool) on $(disk_desc "$DBX_DISK"). Start over with donkeybox --fresh."
+  if ! vg=$(pool_vg); then
+    vg=dbx_$(od -An -tx1 -N4 /dev/urandom | tr -d ' \n')
+    pvcreate -q -y "$p" >>"$LOG_FILE" 2>&1 && vgcreate -q "$vg" "$p" >>"$LOG_FILE" 2>&1 || die "Couldn't make the pool on $p. See $LOG_FILE"
+  fi
+  [[ $ENABLE_WINDOWS == yes ]] || SZ_WIN=0
+  [[ $ENABLE_MACOS == yes ]] || SZ_MAC=0
+  for lv in "win:$SZ_WIN" "mac:$SZ_MAC" "shared:$SZ_SHARED"; do
+    sz=${lv#*:}; lv=${lv%%:*}; (( sz > 0 )) || continue
+    lvs "$vg/$lv" >/dev/null 2>&1 || lvcreate -q -y -W y -L "${sz}G" -n "$lv" "$vg" >>"$LOG_FILE" 2>&1 ||
+      die "Couldn't make the $lv volume ($sz GiB) in the pool $vg. See $LOG_FILE"
+  done
+  ok "Pool $vg: $(lvs --noheadings -o lv_name,lv_size --units g "$vg" | awk '{printf "%s %s, ", $1, $2}')free $(vgs --noheadings -o vg_free --units g "$vg" | tr -d ' ')"
+}
+# The shared volume (Beast, Dec 31): encrypted, and already open whenever Windows or macOS starts, with nothing typed.
+# Its key file is kept in Ubuntu's key folder and copied onto each guest's own encrypted volume, so the launcher can
+# open it only after that guest's volume is open. Inside: a GPT with one exFAT partition (label SHARED), which
+# Windows, macOS and Ubuntu all read and write. Only one system has it open at a time: Ubuntu isn't running while
+# the launcher runs a guest, and from the Ubuntu desktop it stays with Ubuntu.
+SHARED_PART_TYPE=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7   # "Microsoft basic data": Windows and macOS mount it as is
+p_shared() {
+  (( SZ_SHARED > 0 )) || { info "No shared volume (size 0 on the sizing screen)"; return 0; }
+  local dev map=/dev/mapper/donkeybox-shared lo; dev=$(vmvol shared)
+  [[ -b $dev ]] || die "No shared volume in the pool ($dev)."
+  mkdir -p "$KEYS"; chmod 700 "$KEYS"
+  [[ -f $KEYS/shared.key ]] || { dd if=/dev/urandom of="$KEYS/shared.key" bs=512 count=8 status=none; chmod 400 "$KEYS/shared.key"; }
+  if ! cryptsetup open --test-passphrase --key-file "$KEYS/shared.key" "$dev" 2>/dev/null; then
+    cryptsetup luksFormat --type luks2 --batch-mode --key-file "$KEYS/shared.key" "$dev" >>"$LOG_FILE" 2>&1 ||
+      die "Couldn't encrypt the shared volume. See $LOG_FILE"
+  fi
+  [[ -e $map ]] || cryptsetup open --key-file "$KEYS/shared.key" "$dev" donkeybox-shared
+  if [[ -z $(blkid -p -s PTTYPE -o value "$map" 2>/dev/null) ]]; then
+    echo "label: gpt
+type=$SHARED_PART_TYPE, name=DonkeyBox-Shared" | sfdisk -q "$map" >>"$LOG_FILE" 2>&1 || die "Couldn't partition the shared volume."
+  fi
+  lo=$(losetup -P -f --show "$map"); udevadm settle 2>/dev/null || true
+  [[ $(blkid -s TYPE -o value "${lo}p1" 2>/dev/null) == exfat ]] || mkfs.exfat -L SHARED "${lo}p1" >>"$LOG_FILE" 2>&1 ||
+    { losetup -d "$lo"; die "Couldn't format the shared volume."; }
+  losetup -d "$lo"
+  sed -i '/^donkeybox-shared /d' /etc/crypttab 2>/dev/null
+  echo "donkeybox-shared UUID=$(blkid -s UUID -o value "$dev") $KEYS/shared.key luks,discard" >>/etc/crypttab
+  install -D -m 755 "$REPO/scripts/systemd/donkeybox-shared-mount" /usr/local/sbin/donkeybox-shared-mount
+  install -D -m 644 "$REPO/scripts/systemd/donkeybox-shared.service" /etc/systemd/system/donkeybox-shared.service
+  mkdir -p /etc/donkeybox; echo "SHARED_USER=$LIVE_USER" >/etc/donkeybox/shared.conf
+  systemctl daemon-reload; systemctl enable donkeybox-shared.service >>"$LOG_FILE" 2>&1 || true
+  systemctl start donkeybox-shared.service >>"$LOG_FILE" 2>&1 || warn "The shared volume didn't mount yet (it does at the next start)."
+  local v; for v in win mac; do shared_key_to "$v"; done
+  ok "Shared volume: $(human "$(blockdev --getsize64 "$dev")"), encrypted, exFAT, at /srv/shared (Windows and macOS see it as a drive)"
+}
+shared_key_to() { # shared_key_to win|mac: a copy of the shared volume's key on that guest's own encrypted volume
+  [[ -f $KEYS/shared.key ]] && mountpoint -q "$VM_DIR/$1" 2>/dev/null || return 0
+  install -m 400 "$KEYS/shared.key" "$VM_DIR/$1/shared.key"
 }
 # vol_half win|mac PART: did an earlier run stop while making this volume (review D4)? Then nothing is in it yet and it
 # is made again. The two stops: after luksFormat, before the key file was added (only the recovery slot exists), and
@@ -1013,7 +1156,8 @@ vol_half() {
   cryptsetup close "donkeybox-$vm" || die "The half-made $vm volume is still in use and can't be made again. See $LOG_FILE"
 }
 make_volume() { # make_volume win|mac STATE_GIB
-  local vm=$1 sgib=$2 part; part=$(bylabel "donkeybox-$vm")
+  local vm=$1 sgib=$2 part; part=$(vmvol "$vm")
+  [[ -e $part ]] || die "No $vm volume in the pool ($part). Run donkeybox --fresh to start over."
   if [[ -f $KEYS/$vm.key ]] && cryptsetup isLuks "$part" 2>/dev/null; then
     if vol_half "$vm" "$part"; then
       warn "The $vm volume was only half made when the last run stopped: making it again (nothing was in it yet)"
@@ -1025,7 +1169,7 @@ make_volume() { # make_volume win|mac STATE_GIB
       if (( have < sgib * 1024**3 )); then
         lvremove -q -y "vg_$vm/disk"; lvextend -q -r -L "${sgib}G" "vg_$vm/state"; lvcreate -q -y -l 100%FREE -n disk "vg_$vm"
       fi
-      ok "$vm volume reused (state at least $(human $((sgib * 1024**3))), disk = the rest)"; return 0
+      shared_key_to "$vm"; ok "$vm volume reused (state at least $(human $((sgib * 1024**3))), disk = the rest)"; return 0
     fi
   fi
   mkdir -p "$KEYS"; chmod 700 "$KEYS"
@@ -1042,7 +1186,7 @@ make_volume() { # make_volume win|mac STATE_GIB
   mkfs.ext4 -q -L "donkeybox-$vm-state" "/dev/vg_$vm/state"
   mkdir -p "$VM_DIR/$vm"
   grep -q "vg_$vm/state" /etc/fstab || echo "/dev/vg_$vm/state $VM_DIR/$vm ext4 defaults,nofail 0 2" >>/etc/fstab
-  mount "$VM_DIR/$vm"; chmod 700 "$VM_DIR/$vm"
+  mount "$VM_DIR/$vm"; chmod 700 "$VM_DIR/$vm"; shared_key_to "$vm"
   ok "$vm volume: LUKS2 → LVM (state $(human $((sgib * 1024**3))), disk = the rest)"
 }
 
@@ -1592,6 +1736,21 @@ p_ai_later() { # after an offline install: "sudo donkeybox" with a network adds 
   soft_phase ai_online "AI workbench: the parts that need the network" p_ai
 }
 
+pool_grow() { # pool_grow DISK: the freed staging space (plus anything left at the end) joins the pool as room to grow
+  local disk=$1 n vg; vg=$(pool_vg) || die "The pool's LVM group isn't there. See $LOG_FILE"
+  if [[ ! -e $(bylabel donkeybox-pool2) ]]; then
+    echo ",,L" | sfdisk --no-reread --force --append "$disk" >>"$LOG_FILE" 2>&1
+    n=$(sfdisk -d "$disk" | grep -c '^/dev/')
+    sfdisk --no-reread --force --part-label "$disk" "$n" donkeybox-pool2 >>"$LOG_FILE" 2>&1
+    partx -a --nr "$n" "$disk" 2>>"$LOG_FILE" || partx -u --nr "$n" "$disk" 2>>"$LOG_FILE" || true
+    udevadm settle
+    [[ -e $(bylabel donkeybox-pool2) ]] || die "The freed staging space didn't show up as a partition. Reboot and run donkeybox again: it picks up here."
+  fi
+  if ! pvs "$(bylabel donkeybox-pool2)" >/dev/null 2>&1; then
+    pvcreate -q -y "$(bylabel donkeybox-pool2)" >>"$LOG_FILE" 2>&1 && vgextend -q "$vg" "$(bylabel donkeybox-pool2)" >>"$LOG_FILE" 2>&1 ||
+      warn "The freed staging space couldn't join the pool (see $LOG_FILE): it stays unused, nothing else changes."
+  fi
+}
 p_cleanup() {
   tm || ask_yes "Both VMs installed and working? Staging (ISOs, downloads) gets deleted now." n || die "Stopped before cleanup. Run donkeybox again when ready."
   local disk n
@@ -1621,8 +1780,10 @@ p_cleanup() {
     disk=/dev/$(lsblk -no PKNAME "$(bylabel donkeybox-ubuntu)")   # staging already gone: an earlier try stopped after deleting it
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log
   fi
-  if [[ ! -e $(bylabel donkeybox-exchange) ]]; then
-    # New exchange partition fills the freed staging space plus the rest of the disk.
+  if [[ -e $(bylabel donkeybox-pool) ]]; then
+    pool_grow "$disk"
+  elif [[ ! -e $(bylabel donkeybox-exchange) ]]; then
+    # Older layout: a new exchange partition fills the freed staging space plus the rest of the disk.
     echo ",,L" | sfdisk --no-reread --force --append "$disk" >>"$LOG_FILE" 2>&1
     n=$(sfdisk -d "$disk" | grep -c '^/dev/')
     sfdisk --no-reread --force --part-label "$disk" "$n" donkeybox-exchange >>"$LOG_FILE" 2>&1
@@ -1631,10 +1792,12 @@ p_cleanup() {
     [[ -e $(bylabel donkeybox-exchange) ]] || die "The new exchange partition didn't show up. Reboot and run donkeybox again: it picks up here."
     mkfs.exfat -L EXCHANGE "$(bylabel donkeybox-exchange)" >>"$LOG_FILE"
   fi
+  if [[ -e $(bylabel donkeybox-exchange) ]]; then
   mkdir -p /srv/exchange
   # exFAT has no owners: the mount gives every file to the desktop user (not always uid 1000)
   grep -q donkeybox-exchange /etc/fstab || echo "PARTLABEL=donkeybox-exchange /srv/exchange exfat nosuid,nodev,noexec,uid=$(id -u "$LIVE_USER"),gid=$(id -g "$LIVE_USER"),nofail 0 0" >>/etc/fstab
   mountpoint -q /srv/exchange || mount /srv/exchange
+  fi
   grep -q donkeybox-staging /etc/fstab && sed -i '/donkeybox-staging/d' /etc/fstab
   dk_shortcut; ssd_copy_shortcut; extras_iso
   rm -f /etc/xdg/autostart/donkeybox.desktop
@@ -1644,7 +1807,10 @@ p_cleanup() {
   trace_shred   # --debug: the trace of the install so far goes too (review N4)
   # Back to Ubuntu's normal Wayland desktop from the next login.
   [[ -f /etc/gdm3/custom.conf ]] && sed -i '/^# DonkeyBox: X11 while installing/{N;d}' /etc/gdm3/custom.conf
-  ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
+  touch /var/lib/donkeybox/cleanup-done
+  if [[ -e $(bylabel donkeybox-exchange) ]]; then
+    ok "Staging deleted; exchange partition ($(human "$(lsblk -bno SIZE "$(bylabel donkeybox-exchange)")"), exFAT) mounted at /srv/exchange"
+  else ok "Staging deleted; the pool has $(vgs --noheadings -o vg_free --units g "$(pool_vg)" | tr -d ' ') free to grow into later"; fi
 }
 
 p_launcher() {
@@ -1723,10 +1889,10 @@ FSTAB
       fi
     fi
     for v in win mac; do
-      [[ -e $(bylabel "donkeybox-$v") && -f $KEYS/$v.key ]] || continue
+      [[ -e $(vmvol "$v") && -f $KEYS/$v.key ]] || continue
       trace_pause
       NEWPIN=$VM_PIN_VALUE systemd-cryptenroll --wipe-slot=tpm2 --unlock-key-file="$KEYS/$v.key" --tpm2-device=auto \
-        --tpm2-pcrs=7 "${pin[@]}" "$(bylabel "donkeybox-$v")" >>"$LOG_FILE" 2>&1 && ok "$v volume unlocks $how in the launcher" ||
+        --tpm2-pcrs=7 "${pin[@]}" "$(vmvol "$v")" >>"$LOG_FILE" 2>&1 && ok "$v volume unlocks $how in the launcher" ||
         warn "TPM enrolment for the $v volume failed: the launcher will ask for its recovery passphrase."
       trace_resume
     done
@@ -1944,7 +2110,7 @@ installed_main() {
   banner "DonkeyBox $VERSION (installed Ubuntu)"
   quiet_desktop
   dbx_disk_find "$(installed_disk)"   # this system's own disk only, whatever else is plugged in
-  if [[ -e $(bylabel donkeybox-exchange) ]]; then
+  if [[ -e $(bylabel donkeybox-exchange) || -f /var/lib/donkeybox/cleanup-done ]]; then
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log; touch "$STATE"
     # Finished before Claude was part of DonkeyBox, or its step failed (soft): add it now, still as a soft step (N3).
     if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then soft_phase claude "Claude Code + desktop app" p_claude; else soft_clear claude; fi
@@ -1967,11 +2133,11 @@ installed_main() {
   fi
   if [[ ! -e $(bylabel donkeybox-staging) && -f /var/lib/donkeybox/state ]]; then   # stopped halfway through cleanup
     STATE=/var/lib/donkeybox/state; LOG_FILE=/var/log/donkeybox.log
-    phase cleanup "Delete staging, create exchange" p_cleanup
+    phase cleanup "Delete staging, free space to the pool" p_cleanup
     phase battery "Battery charge limit" p_battery
     banner "Done"; play "done"; finished "DonkeyBox finished."; exit 0
   fi
-  mount_staging
+  mount_staging; sizes_load
   scrub_secrets
   payload_find staged; payload_apt   # the payload copy on staging (stick checked before the wipe): still offline
   [[ -f $STATE_DIR/msdm.sha256 ]] && install -D -m 600 "$STATE_DIR/msdm.sha256" /var/lib/donkeybox/msdm.sha256
@@ -1979,15 +2145,20 @@ installed_main() {
   dash_start "$STAGING/dash" 8080
   FLOORS=("VM packages")
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && FLOORS+=("Claude Code + desktop app")
+  [[ -e $(bylabel donkeybox-pool) ]] && FLOORS+=("Pool: Windows, macOS and shared volumes" "Shared volume (encrypted)")
   [[ $ENABLE_WINDOWS == yes ]] && FLOORS+=("Windows VM volume + config" "Install Windows (unattended)")
   [[ $ENABLE_MACOS == yes ]] && FLOORS+=("macOS VM volume + config" "Install macOS")
   [[ $ENABLE_AI == yes ]] && FLOORS+=("AI workbench (Lemonade, Ollama, Open WebUI, models)")
   [[ $ENABLE_WINDOWS == yes || $ENABLE_MACOS == yes ]] && FLOORS+=("Launcher OS" "Boot menu" "Boot picker" "Secure Boot signing")
-  FLOORS+=("Delete staging, create exchange" "Battery charge limit")
+  FLOORS+=("Delete staging, free space to the pool" "Battery charge limit")
   vm_recovery_ask_all   # every question up front, then the long part runs by itself
   phase deps_host    "VM packages"                p_deps_host
   p_donkey_kong   # mandatory here too: the VM installs are the long part
   [[ ${ENABLE_CLAUDE:-yes} == yes ]] && soft_phase claude "Claude Code + desktop app" p_claude
+  if [[ -e $(bylabel donkeybox-pool) ]]; then   # older installs had a partition per VM and no pool
+    phase pool   "Pool: Windows, macOS and shared volumes" p_pool
+    phase shared "Shared volume (encrypted)"               p_shared
+  fi
   if [[ $ENABLE_WINDOWS == yes ]]; then
     E2E_GUEST=windows
     phase win_prep     "Windows VM volume + config"   p_win_prep
@@ -2007,7 +2178,7 @@ installed_main() {
     phase bootpicker "Boot picker" p_bootpicker
     phase secureboot "Secure Boot signing" p_secureboot
   fi
-  phase cleanup      "Delete staging, create exchange" p_cleanup
+  phase cleanup      "Delete staging, free space to the pool" p_cleanup
   phase battery      "Battery charge limit"           p_battery   # the very last step: its window waits for you
   hwcheck
   banner "Done"; play "done"

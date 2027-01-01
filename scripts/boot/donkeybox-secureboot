@@ -230,9 +230,16 @@ sys.exit(0 if policy.hex() == t.get("tpm2-policy-hash", "").lower() else 1)
 PY
 }
 
-vol_dev() { # vol_dev win|mac: the volume's partition on this system's disk (where /boot is), like donkeybox does
-  local b disk; b=$(findmnt -no SOURCE /boot 2>/dev/null)
+vol_dev() { # vol_dev win|mac: the volume on this system's disk (where /boot is), like donkeybox does: a logical volume
+  # in the pool partition's LVM group (Dec 31 layout), or, on an older install, its own partition
+  local b disk pool vg; b=$(findmnt -no SOURCE /boot 2>/dev/null)
   [[ -b $b ]] && disk=/dev/$(lsblk -no PKNAME "$b" | head -1)
+  pool=$(lsblk -rnpo NAME,PARTLABEL ${disk:-} 2>/dev/null | awk '$2 == "donkeybox-pool" {print $1; exit}')
+  if [[ -n $pool ]]; then
+    vg=$(pvs --noheadings -o vg_name "$pool" 2>/dev/null | tr -d ' ')
+    [[ -n $vg ]] && lvs "$vg/$1" >/dev/null 2>&1 && echo "/dev/$vg/$1"
+    return 0
+  fi
   lsblk -rnpo NAME,PARTLABEL ${disk:-} 2>/dev/null | awk -v n="donkeybox-$1" '$2 == n {print $1; exit}'
 }
 

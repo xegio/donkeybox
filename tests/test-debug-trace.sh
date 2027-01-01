@@ -28,7 +28,7 @@ check "  ...and tracing is back on afterwards" '[[ $traced_after == x ]]'
 # vm_recovery_ask + make_volume (a new LUKS volume), stubs for the disk tools
 eval "$(fn vm_recovery_ask; fn make_volume)"
 declare -A VM_RECOVERY=()
-tm() { return 1; }; bylabel() { echo /dev/null; }; cryptsetup() { cat >/dev/null; return 0; }
+tm() { return 1; }; bylabel() { echo /dev/null; }; vmvol() { echo /dev/null; }; shared_key_to() { :; }; cryptsetup() { cat >/dev/null; return 0; }
 dd() { :; }; pvcreate() { :; }; vgcreate() { :; }; lvcreate() { :; }; mkfs.ext4() { :; }; mount() { :; }; blkid() { echo U; }
 grep() { command grep "$@" 2>/dev/null; }
 KEYS=$T/keys VM_DIR=$T/vms

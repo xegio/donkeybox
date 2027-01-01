@@ -1,0 +1,13 @@
+[Unit]
+Description=DonkeyBox shared volume at /srv/shared
+Requires=systemd-cryptsetup@donkeybox\x2dshared.service
+After=systemd-cryptsetup@donkeybox\x2dshared.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/donkeybox-shared-mount start
+ExecStop=/usr/local/sbin/donkeybox-shared-mount stop
+
+[Install]
+WantedBy=multi-user.target

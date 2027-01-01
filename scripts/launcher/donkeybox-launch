@@ -13,20 +13,31 @@ case $vm in
 esac
 # The VM volume on the disk this launcher booted from (its own donkeybox-launcher-a partition), never another
 # attached DonkeyBox disk that happens to carry the same partition names (review C1).
-vol() {
+# The pool layout (Dec 31): a donkeybox-pool partition holds an LVM group (dbx_ + 8 hex digits, unique per disk) with
+# one logical volume per guest plus "shared"; older installs have a donkeybox-win/-mac partition instead.
+part_on_disk() { # part_on_disk PARTLABEL
   local own disk
   own=$(lsblk -rnpo NAME,PARTLABEL | awk '$2 == "donkeybox-launcher-a" {print $1}')
   if [[ $(grep -c . <<<"$own") -gt 1 ]]; then   # two launchers: the one mounted as / (or under it) is ours
     own=$(findmnt -nro SOURCE / 2>/dev/null | sed 's/\[.*//'); [[ -b $own ]] || own=""
   fi
   disk=${own:+/dev/$(lsblk -no PKNAME "$own" 2>/dev/null | head -1)}
-  [[ -b ${disk:-} ]] || { lsblk -rnpo NAME,PARTLABEL | awk -v n="donkeybox-$v" '$2 == n && !f {print $1; f = 1}'; return; }
-  lsblk -rnpo NAME,PARTLABEL "$disk" | awk -v n="donkeybox-$v" '$2 == n && !f {print $1; f = 1}'
+  [[ -b ${disk:-} ]] || { lsblk -rnpo NAME,PARTLABEL | awk -v n="$1" '$2 == n && !f {print $1; f = 1}'; return; }
+  lsblk -rnpo NAME,PARTLABEL "$disk" | awk -v n="$1" '$2 == n && !f {print $1; f = 1}'
+}
+vol() { # vol win|mac|shared: that volume on this launcher's own disk
+  local pool vg; pool=$(part_on_disk donkeybox-pool)
+  if [[ -n $pool ]]; then
+    vg=$(pvs --noheadings -o vg_name "$pool" 2>/dev/null | tr -d ' '); [[ -n $vg ]] || return 0
+    lvs "$vg/$1" >/dev/null 2>&1 || return 0
+    [[ -e /dev/$vg/$1 ]] || lvchange -q -ay "$vg/$1" >/dev/null 2>&1
+    echo "/dev/$vg/$1"
+  else part_on_disk "donkeybox-$1"; fi
 }
 clear; echo "DonkeyBox: starting ${vm^}..."
 dev=""
-for _ in $(seq 20); do dev=$(vol); [[ -n $dev && -e $dev ]] && break; sleep 0.5; done
-[[ -n $dev && -e $dev ]] || fail "no donkeybox-$v partition on this disk."
+for _ in $(seq 20); do dev=$(vol "$v"); [[ -n $dev && -e $dev ]] && break; sleep 0.5; done
+[[ -n $dev && -e $dev ]] || fail "no ${vm^} volume (donkeybox-$v) on this disk."
 # TPM unlock. With a boot PIN (VM_PIN=yes, review M4) the TPM also wants that PIN: asked here, 3 tries, handed over
 # in $PIN (headless: systemd-cryptsetup asks nothing itself). A practice VM's launcher.conf has TEST_PIN, typed for you.
 tpm_attach() { PIN=${1:-} /usr/lib/systemd/systemd-cryptsetup attach "donkeybox-$v" "$dev" - tpm2-device=auto,headless=true 2>/dev/null; }
@@ -57,6 +68,14 @@ else
 fi
 vgchange -q -ay "vg_$v" >/dev/null || fail "no vg_$v inside the volume."
 mountpoint -q "/var/lib/donkeybox/$v" || mount "/dev/vg_$v/state" "/var/lib/donkeybox/$v" || fail "couldn't mount the VM's state."
+# The shared volume (Beast, Dec 31: already open when a guest starts, nothing typed). Its key is on this VM's own
+# encrypted volume, so it opens only now; run-*.sh hands /dev/mapper/donkeybox-shared to the guest as a drive.
+if [[ -f /var/lib/donkeybox/$v/shared.key && ! -e /dev/mapper/donkeybox-shared ]]; then
+  sdev=$(vol shared)
+  if [[ -n $sdev ]] && cryptsetup open --key-file "/var/lib/donkeybox/$v/shared.key" "$sdev" donkeybox-shared 2>/dev/null; then
+    lsay "shared volume open ($sdev)"
+  else lsay "shared volume: not opened (${sdev:-no shared volume on this disk})"; fi
+fi
 # Wi-Fi: the networks Ubuntu knows, kept on this (now unlocked) VM volume. Wired works without them.
 if compgen -G "/var/lib/donkeybox/$v/wifi/*" >/dev/null; then
   cp /var/lib/donkeybox/$v/wifi/* /var/lib/iwd/ 2>/dev/null && chmod 600 /var/lib/iwd/* && systemctl start iwd
@@ -184,5 +203,6 @@ if [[ -z $GPU_FNS ]]; then
 fi
 (( rc == 0 )) || fail "the ${vm^} VM stopped with an error (rc $rc)."
 lsay "${vm^} VM shut down: powering off"
+[[ -e /dev/mapper/donkeybox-shared ]] && cryptsetup close donkeybox-shared
 umount "/var/lib/donkeybox/$v"; vgchange -q -an "vg_$v" >/dev/null; cryptsetup close "donkeybox-$v"
 off

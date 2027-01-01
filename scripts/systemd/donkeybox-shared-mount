@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Mounts DonkeyBox's shared volume on Ubuntu at /srv/shared (donkeybox-shared.service, at every start).
+# crypttab opens it (/dev/mapper/donkeybox-shared, key in /etc/donkeybox/keys); inside is a GPT with one exFAT
+# partition, which a device-mapper device doesn't show by itself: a loop device with partition scanning does.
+#   donkeybox-shared-mount start|stop
+set -uo pipefail
+MAP=/dev/mapper/donkeybox-shared MNT=/srv/shared
+u=$(sed -n 's/^SHARED_USER=\([a-z_][a-z0-9_-]*\)$/\1/p' /etc/donkeybox/shared.conf 2>/dev/null | head -1)
+case ${1:-start} in
+  start)
+    [[ -b $MAP ]] || { echo "no $MAP (crypttab didn't open the shared volume)"; exit 1; }
+    mountpoint -q "$MNT" && exit 0
+    lo=$(losetup -j "$MAP" -O NAME -n | head -1); [[ -n $lo ]] || lo=$(losetup -P -f --show "$MAP")
+    udevadm settle 2>/dev/null || true
+    mkdir -p "$MNT"
+    opts=nosuid,nodev,noexec   # exFAT has no owners: the mount gives every file to the desktop user
+    if [[ -n $u ]] && id "$u" >/dev/null 2>&1; then opts+=",uid=$(id -u "$u"),gid=$(id -g "$u")"; fi
+    mount -t exfat -o "$opts" "${lo}p1" "$MNT" ;;
+  stop)
+    mountpoint -q "$MNT" && umount "$MNT"
+    for lo in $(losetup -j "$MAP" -O NAME -n); do losetup -d "$lo"; done; exit 0 ;;
+esac

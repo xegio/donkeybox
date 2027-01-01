@@ -4,6 +4,21 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Disk layout: one pool, a sizing screen, an encrypted shared volume** (Jan 1, gap analysis item 4, Beast's Dec 31
+  handoff). Ubuntu keeps its own LUKS2 partition (the most-tested install path) and takes the rest of the disk.
+  Windows, macOS and a shared volume are logical volumes in one LVM pool partition (group `dbx_` + 8 hex digits,
+  unique per disk), each LUKS2 on its own, so space can move between them later without a wipe; the staging space
+  joins the pool at the end. Defaults 250 / 250 / 500 GiB (`SZ_WIN`, `SZ_MAC`, `SZ_SHARED`), shrunk to fit smaller
+  disks (shared first). A sizing screen at install time: Up/Down 10 GiB, Left/Right another row, type a number,
+  Enter; minimums checked with a one-line reason (Windows and macOS 64, shared 0 or 8, Ubuntu 100). The shared
+  volume: LUKS2 with a key file, GPT + exFAT inside, at `/srv/shared` in Ubuntu (`donkeybox-shared.service`); its
+  key is also on each guest's own encrypted volume, so the launcher opens it right after the guest's volume, with
+  nothing typed, and hands it to the guest as a drive (Windows: VirtIO disk, macOS: SATA). From the Ubuntu desktop it
+  stays with Ubuntu. Older installs (a partition per VM, an exchange partition) still start. Default time zone is
+  Phoenix now. Tests: `tests/test-plan-sizes.sh` (every disk size, the screen driven by keys) and
+  `tests/pool-vm/run.sh` (one standalone VM, 28 checks: real partitioning, LUKS2, LVM, exFAT, the launcher's and the
+  Secure Boot re-seal's lookups, the hand-over rule, the pool growing). Not run: the Ubuntu installer keeping the
+  pool partition (next fake-stick run), Windows and macOS mounting the shared drive (the laptop rehearsal).
 - **Guests can't reach their own control port** (Jan 1, gap analysis item 6): the launcher's power-button QMP was a
   network port on 127.0.0.1 (4444 Windows, 4445 macOS), and a guest's user-mode network reaches the host's
   127.0.0.1 as 10.0.2.2. A real-QEMU test showed a guest getting QMP's greeting on the old code. It is a unix socket
