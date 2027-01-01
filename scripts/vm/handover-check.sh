@@ -35,6 +35,9 @@ else row FAIL "Radeon + audio" "$gpu"; fi
 for d in $gpu; do [[ -e /sys/bus/pci/devices/$d ]] && echo "       $d reset methods: $(cat "/sys/bus/pci/devices/$d/reset_method" 2>/dev/null || echo none)"; done
 if v=$(hd_vbios "/tmp/donkeybox-vbios.rom" 2>&1); then row PASS vBIOS "from the firmware's VFCT table: $(stat -c %s /tmp/donkeybox-vbios.rom) bytes ($(tail -1 <<<"$v"))"
 else row FAIL vBIOS "$v"; fi
+if w=$(hd_wifi_find 2>&1); then row PASS "Wi-Fi card" "$w $(lspci -nns "$w" 2>/dev/null | cut -d' ' -f2-) alone in its IOMMU group: can be Windows' own"
+else row FAIL "Wi-Fi card" "$w (stays with the launcher)"; fi
+for d in /sys/bus/pci/devices/*; do [[ $(cat "$d/class" 2>/dev/null) == 0x0480* ]] && row INFO "audio coprocessor" "${d##*/} (the built-in microphones), group $(basename "$(readlink -f "$d/iommu_group")")"; done
 row INFO "USB to Windows" "$(hd_usb_internal windows | tr '\n\t' '; ' )"
 row INFO "USB to macOS" "$(hd_usb_internal macos | tr '\n\t' '; ' )"
 lsusb -t 2>/dev/null | sed 's/^/       /'
