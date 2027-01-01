@@ -259,6 +259,41 @@ ask_pin() { # the boot PIN, typed twice (a typo sealed into the TPM would never 
   return 1
 }
 
+# The Windows/macOS entries start firmware -> rEFInd's shim -> rEFInd -> ... and their PCR 7 is what that path
+# measures. An Ubuntu start that skipped the picker (the firmware fell back to Ubuntu's own entry, e.g. rEFInd refused
+# with Secure Boot on before it was signed, or F12) measures a different PCR 7: a seal made there fails in the launcher
+# (Gamma practice run, Dec 31: Windows asked for its recovery passphrase on the first start after Secure Boot went on).
+came_via_picker() { # 0 = this start came through the DonkeyBox entry (or there's no rEFInd), 1 = it didn't, 2 = can't tell
+  [[ -f $RF/refind.conf ]] || return 0
+  command -v efibootmgr >/dev/null || return 2
+  local out cur; out=$(efibootmgr -v 2>/dev/null) || return 2
+  cur=$(sed -n 's/^BootCurrent: *\([0-9A-Fa-f]\{4\}\).*/\1/p' <<<"$out"); [[ -n $cur ]] || return 2
+  if grep -i "^Boot$cur" <<<"$out" | grep -qi '\\EFI\\refind\\shimx64.efi'; then return 0; fi
+  return 1
+}
+picker_entry() { efibootmgr -v 2>/dev/null | grep -i '\\EFI\\refind\\shimx64.efi' | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p' | head -1; }
+
+# This start skipped the picker: don't seal to it. If the picker can start now (rEFInd signed, key enrolled), restart
+# once through it, before the login screen, and seal there. Once only: a second skip in a row just leaves a note.
+restart_via_picker() {
+  local num; num=$(picker_entry)
+  if [[ -f $STATE/picker-restart ]]; then
+    news "Ubuntu started without the DonkeyBox boot picker twice in a row, so the Windows/macOS TPM unlock was left as it is (they may ask for their recovery passphrase). Check the BIOS boot order: DonkeyBox first."
+    return 1
+  fi
+  if [[ ${at_boot:-no} == yes && -n $num ]] && { ! sb_on || { done_right "$RF/grubx64.efi" && [[ $(mok_state) == enrolled ]]; }; }; then
+    mkdir -p "$STATE"; date '+%F %T' >"$STATE/picker-restart"
+    efibootmgr -q -n "$num" >>"$LOG" 2>&1 || true
+    news "Ubuntu started without the DonkeyBox boot picker, so DonkeyBox restarted once through it to finish the Windows/macOS TPM unlock."
+    say "Restarting once through the picker (Boot$num) to re-seal there"
+    echo "DonkeyBox: finishing the Secure Boot setup, restarting once..." >/dev/console 2>/dev/null || true
+    ${DBX_REBOOT:-systemctl reboot --no-block} >>"$LOG" 2>&1 || true
+    return 0
+  fi
+  news "Ubuntu started without the DonkeyBox boot picker, so the Windows/macOS TPM unlock was left as it is. At the next start through the picker DonkeyBox re-seals it by itself."
+  return 1
+}
+
 cmd_reseal() { # [--check]: --check only says whether a re-seal is needed (exit 0 = all good)
   local check=no; [[ ${1:-} == --check ]] && check=yes
   [[ $RESEAL_PIN == ask && -e $KEYS/boot-pin ]] && { shred -u "$KEYS/boot-pin" 2>/dev/null || rm -f "$KEYS/boot-pin"; say "SB_RESEAL_PIN=ask: the kept boot PIN was removed"; }
@@ -273,8 +308,16 @@ cmd_reseal() { # [--check]: --check only says whether a re-seal is needed (exit 
       *) say "$v volume: TPM seal can't be checked here (left as it is)" ;;
     esac
   done
-  ((${#need[@]})) || return 0
+  if ((${#need[@]} == 0)); then
+    came_via_picker && rm -f "$STATE/picker-restart"
+    return 0
+  fi
   [[ $check == yes ]] && { say "Re-seal needed: ${need[*]%%:*}"; return 1; }
+  came_via_picker; case $? in
+    0) rm -f "$STATE/picker-restart" ;;
+    1) say "This start didn't come through the DonkeyBox boot picker: not sealing to it"; restart_via_picker; return 1 ;;
+    *) say "Can't tell which boot entry started Ubuntu: sealing to this start" ;;
+  esac
   local pin="" e
   if [[ $pinned == yes ]]; then
     pin=$(test_pin)
@@ -317,7 +360,7 @@ cmd_status() {
 }
 
 cmd_boot() {
-  quiet=yes
+  quiet=yes; at_boot=yes   # only the start-up service may restart the laptop (restart_via_picker)
   [[ -f $RF/refind.conf && -f $KEYDIR/mok.key ]] && { done_right "$RF/grubx64.efi" && [[ -f $RF/shimx64.efi ]] && ! modsign_key || cmd_sign; }
   if [[ -f $STATE/mok-wanted ]]; then
     case $(mok_state) in

@@ -113,7 +113,7 @@ check "seal check: no PCR to read -> left alone" '(( rc == 2 ))'
 
 # ---- re-seal: the kept boot PIN (SB_RESEAL_PIN=keep, the default) means no prompt ----
 reseal_run() { # reseal_run MODE ASKED_PIN: cmd_reseal with one volume that needs it; prints the PIN systemd-cryptenroll got
-  ( eval "$(sb_in say)"; eval "$(sb_in news)"; eval "$(sb_in sb_on)"; eval "$(sb_in keep_pin)"; eval "$(sb_in cmd_reseal)"
+  ( say() { :; }; news() { :; }; eval "$(sb_in sb_on)"; eval "$(sb_in keep_pin)"; eval "$(sb_in cmd_reseal)"
     KEYS=$T/keys STATE=$T/state LOG=$T/sb.log SBVAR=$T/sbvar quiet=yes RESEAL_PIN=$1 DBX_PCR_DIR=$T/pcr
     touch "$T/keys/win.key"; n=0
     vol_dev() { [[ $1 == win ]] && echo /dev/fake-win; }
@@ -137,6 +137,37 @@ check "SB_RESEAL_PIN=ask: the kept PIN is removed and it asks again" '[[ $got ==
 check "install keeps the PIN next to the VM key files unless SB_RESEAL_PIN=ask" \
   'grep -q "SB_RESEAL_PIN:-keep} == keep" scripts/donkeybox.sh && grep -q ">\"\$KEYS/boot-pin\"" scripts/donkeybox.sh'
 
+# ---- re-seal only from a start that came through the picker (Gamma, Dec 31) ----
+via_run() { # via_run BOOTCURRENT [at_boot]: cmd_reseal with one volume to re-seal; prints what happened
+  ( for f in sb_on keep_pin cmd_reseal came_via_picker picker_entry restart_via_picker; do eval "$(sb_in $f)"; done
+    say() { echo "$*"; }; news() { mkdir -p "$STATE"; echo "$*" >>"$STATE/news.txt"; echo "NOTE: $*"; }
+    KEYS=$T/keys STATE=$T/state LOG=$T/sb.log SBVAR=$T/sbvar RF=$T/esp/EFI/refind quiet=yes RESEAL_PIN=keep DBX_PCR_DIR=$T/pcr
+    at_boot=${2:-no}; n=0; export CUR=$1
+    vol_dev() { [[ $1 == win ]] && echo /dev/fake-win; }
+    tpm_token() { echo '{"tpm2-pin":true}'; }
+    seal_matches() { ((n++ == 0)) && return 1; return 0; }
+    test_pin() { echo 1234; }
+    done_right() { return 0; }; mok_state() { echo enrolled; }
+    efibootmgr() { if [[ $1 == -v ]]; then printf 'BootCurrent: %s\nBoot0007* Ubuntu\tHD(15)/File(\\EFI\\ubuntu\\shimx64.efi)\nBoot0009* DonkeyBox\tHD(15)/File(\\EFI\\refind\\shimx64.efi)\n' "$CUR"; else echo "efibootmgr $*" >>"$T/actions"; fi; }
+    systemd-cryptenroll() { echo sealed >>"$T/actions"; }
+    fake_reboot() { echo reboot >>"$T/actions"; }; DBX_REBOOT=fake_reboot
+    cmd_reseal >>"$T/actions" 2>&1; true ) ; cat "$T/actions" 2>/dev/null; rm -f "$T/actions"
+}
+rm -f "$T/state/picker-restart"
+out=$(via_run 0009 yes)
+check "start through the picker: re-sealed as before" '[[ $out == *sealed* && $out != *reboot* ]]'
+out=$(via_run 0007 yes)
+check "start that skipped the picker: NOT sealed to it; BootNext = the picker entry, one restart" \
+  '[[ $out != *sealed* && $out == *"efibootmgr -q -n 0009"* && $out == *reboot* && -f $T/state/picker-restart ]]'
+out=$(via_run 0007 yes)
+check "skipped the picker twice in a row: no second restart (no loop), only a note" \
+  '[[ $out != *sealed* && $out != *reboot* ]] && grep -q "twice in a row" "$T/state/news.txt"'
+out=$(via_run 0009 yes)
+check "back through the picker: sealed, the one-restart guard is cleared" '[[ $out == *sealed* && ! -f $T/state/picker-restart ]]'
+out=$(via_run 0007 no)
+check "sudo donkeybox-secureboot reseal by hand never restarts the laptop" '[[ $out != *reboot* && $out != *sealed* ]]'
+rm -f "$T/state/picker-restart"
+
 # ---- the pieces DonkeyBox wires up ----
 check "service: runs before the login screen (the PIN prompt shows on the start screen)" \
   'grep -q "^Before=display-manager.service" scripts/systemd/donkeybox-secureboot.service && grep -q "donkeybox-secureboot boot" scripts/systemd/donkeybox-secureboot.service'
@@ -152,5 +183,8 @@ check "donkeybox.sh: Secure Boot phase after the boot picker, on new and finishe
 check "donkeybox.sh: practice runs skip the blue screen unless SB_MOK=yes" 'grep -q "if tm; then mok=no; else mok=yes; fi" scripts/donkeybox.sh'
 check "picker: touch mode (which hides the highlight on the picked icon) only with BOOT_TOUCH=yes" \
   'grep -qx "\$(\[\[ \${BOOT_TOUCH:-no} == yes \]\] && echo enable_touch || true)" scripts/donkeybox.sh && ! grep -qx "enable_touch" scripts/donkeybox.sh'
+check "Secure Boot step installs binutils (objcopy adds the SBAT section; Gamma found it missing)" 'grep -q "install -y sbsigntool mokutil binutils" scripts/donkeybox.sh'
+check "stand-in guests report RESULT windows/macos PASS like the real ones" \
+  'grep -q "e2e_result windows PASS \"stand-in ran" scripts/donkeybox.sh && grep -q "e2e_result macos PASS \"stand-in ran" scripts/donkeybox.sh'
 check "launcher: after a Secure Boot change it says Ubuntu re-seals" 'grep -q "Start Ubuntu once: it re-seals" scripts/launcher/donkeybox-launch'
 ((fails == 0)) && echo "all passed" || { echo "$fails failed"; exit 1; }

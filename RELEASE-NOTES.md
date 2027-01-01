@@ -16,6 +16,11 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   things that would have stopped the real laptop with Secure Boot on: rEFInd needs an SBAT section (now added before
   signing) and the key must not be marked kernel-modules-only (an older key is replaced; the blue screen asks once more).
   Also: the macOS start script no longer stops when the kvm module is missing (stand-in guests only).
+  The Gamma practice run found one more: signing needs binutils (now installed), and without it the firmware skipped
+  rEFInd and Ubuntu sealed the TPM to the wrong boot path. The service now re-seals only on a start that came through
+  the picker, and otherwise restarts once through it by itself. Practice-run fixes from Gamma: stand-in guests report
+  RESULT lines, `test-vm.ps1 -Remove` leaves the USB stick alone after a run from a disk image, 60 GB free is enough with
+  stand-in guests.
 - **Boot picker highlights the picked icon from the start** (Dec 31): rEFInd's touch mode hid the highlight until a key was
   pressed (seen in the cloud rig). Touch is off by default now; `BOOT_TOUCH=yes` brings it back.
 - **A real stick can't carry practice settings** (Dec 31): building a real stick strips `donkeybox-test.pub` and refuses

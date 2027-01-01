@@ -163,10 +163,14 @@ if ($Restore) {
 
 if ($Remove) {
     $ErrorActionPreference = 'Continue'   # PS 5.1: redirected native stderr would otherwise stop the script
+    # A VM that ran from a practice disk image (-TargetImage) never touched the USB stick: leave the stick's .vmdk (another
+    # test VM may use it), its hold and the USB disks alone (Gamma, Dec 31).
+    $fromImage = Test-Path (Join-Path $Dir "$Name\from-image.txt")
     & $VBox controlvm $Name poweroff 2>$null | Out-Null
     Start-Sleep 2; Detach-Cache; $ErrorActionPreference = 'Continue'
     & $VBox unregistervm $Name --delete 2>$null | Out-Null
     Drop-Medium (Join-Path $Dir "$Name\donkeybox-ssd.vdi")
+    if ($fromImage) { Remove-Item (Join-Path $Dir $Name) -Recurse -Force -ErrorAction SilentlyContinue; Say 'Test VM removed (it ran from a disk image; the USB stick was never involved).' Green; return }
     Get-ChildItem $Dir -Filter *.vmdk -ErrorAction SilentlyContinue | Remove-Item -Force
     Stop-StickHold   # gives the stick's volumes back to Windows
     Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.IsOffline } | Set-Disk -IsOffline $false
@@ -183,7 +187,7 @@ $oldSsd = Join-Path (Join-Path $Dir $Name) 'donkeybox-ssd.vdi'
 if (Test-Path $oldSsd) { $free += (Get-Item $oldSsd).Length }
 # Only the VM's own disk counts (the stick image already exists), but its peak, not its final size: without macOS it
 # peaks near 92 GB (run 26; the cleanup step trims it to 70). 150 GB keeps more than 50 GB free throughout.
-$need = if ($NoMacOS) { 150GB } else { 250GB }
+$need = if ($Guests -eq 'fake') { 60GB } elseif ($NoMacOS) { 150GB } else { 250GB }   # stand-in guests write almost nothing (Gamma, Dec 31)
 if ($free -lt $need) { throw ("Only {0:N0} GB free on {1}: this practice run needs about {2:N0} GB. Free some space first, or leave macOS out (-NoMacOS)." -f ($free/1GB), $Dir.Substring(0,2), ($need/1GB)) }
 
 # ---- 1. VirtualBox needs the CPU's virtualization to itself for nested VMs ----
@@ -351,9 +355,8 @@ if ($TargetImage) {
 # The old VM goes first: it still holds the old stick.vmdk, which Drop-Medium could not unregister while attached.
 if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; Detach-Cache; VBM unregistervm $Name --delete | Out-Null }
 $rawVmdk = Join-Path $Dir 'stick.vmdk'
-Drop-Medium $rawVmdk
-if ($TargetImage) { $rawVmdk = $TargetImage }
-else { VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null }
+if ($TargetImage) { $rawVmdk = $TargetImage }   # the shared stick.vmdk stays: another test VM may run from the stick
+else { Drop-Medium $rawVmdk; VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null }
 
 # ---- 4. The fake laptop ----
 # Sound is AC97, not HDA: with the HDA sound chip and the guest desktop running, most
@@ -363,6 +366,7 @@ else { VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk
 $vmDir = Join-Path $Dir $Name   # a folder left by a VM that's no longer registered blocks createvm
 if (Test-Path $vmDir) { $old = "$vmDir.old-$(Get-Date -Format yyyyMMdd-HHmmss)"; Rename-Item $vmDir $old; Say "Moved the old VM folder to $old" Yellow }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
+if ($TargetImage) { Set-Content (Join-Path $vmDir 'from-image.txt') $TargetImage }   # -Remove: leave the USB stick's things alone
 VBM modifyvm $Name --firmware efi --memory ($MemoryGB * 1024) --cpus 8 --nested-hw-virt $(if ($NoNested) { 'off' } else { 'on' }) --ioapic on `
     --graphicscontroller vboxvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller ac97 --audio-codec ad1980 --audio-driver dsound `
     --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `

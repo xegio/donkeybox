@@ -30,6 +30,7 @@ you type it at a later start or run `sudo donkeybox-secureboot reseal`). Practic
 | Key enrollment | `mokutil --import` with a password hash (no typing), so shim trusts rEFInd once the blue screen is confirmed |
 | Updates | the apt hook (`donkeybox-bootcopy`, after every apt run) keeps the shim copies in step with Ubuntu's and signs a new rEFInd from apt again |
 | TPM re-seal | `donkeybox-secureboot.service` at every Ubuntu start, before the login screen: it works out the TPM policy from the PCRs as they are now and compares it with the one each VM volume is sealed to (no unseal, no PIN needed to check). Changed (Secure Boot on/off, a new key, a firmware update)? It re-seals the TPM slot with the key file and the kept boot PIN (`SB_RESEAL_PIN=ask`: asks for it once). Only the TPM slot is replaced; the key file and **recovery passphrase** slots are never touched |
+| Only through the picker | The Windows/macOS entries start firmware → rEFInd's shim → rEFInd, so the service re-seals only on an Ubuntu start that came the same way (the firmware's BootCurrent is the DonkeyBox entry). An Ubuntu start that skipped the picker (rEFInd refused, F12, a changed BIOS boot order) measures a different PCR 7: the service then restarts once through the picker by itself, before the login screen, and seals there. Never twice in a row |
 | Status | `donkeybox --check` on the installed system, or `sudo donkeybox-secureboot status` |
 
 The Windows/macOS entries and both kernels (Ubuntu's and the launcher's) are Ubuntu's own signed shim, GRUB and kernel:
@@ -57,9 +58,10 @@ Screenshots in [media/secureboot](media/secureboot/).
 | First start after the install re-seals the TPM unlock by itself (shim in front of rEFInd changes PCR 7 even with Secure Boot off) | cloud rig | PASS |
 | Secure Boot **on**: shim refused rEFInd ("Verification failed: (0x1A) Security Violation") | cloud rig | FOUND, FIXED: rEFInd had no SBAT section, and the key was marked kernel-modules-only. Signing now adds the section and makes a proper key; an older key is replaced and the blue screen asks once more (`before-sbat-fix-refused.png`) |
 | Secure Boot on after the fix: picker, Ubuntu, service re-seals both volumes, status all "matches" | cloud rig | PASS (`picker-sb-on.png`) |
+| Gamma practice run (VirtualBox, PR 16 + 15): all steps passed except the first start after Secure Boot went on: Windows asked for its recovery passphrase | Gamma | FOUND, FIXED: signing had failed (no objcopy, binutils now installed), so the firmware skipped rEFInd and Ubuntu sealed to its own boot path. Now the service seals only from a start through the picker and otherwise restarts once through it; checked in the cloud rig by starting Ubuntu past the picker on purpose (restart, then seal matches). Gamma re-test pending |
 | Secure Boot on: Windows and macOS entries; launcher unlocks by TPM + boot PIN with the seal Ubuntu made | cloud rig | PASS (`windows-entry-sb-on.png`) |
 | Stand-in Windows install inside the launcher | cloud rig | PASS (slow: no KVM in the cloud); macOS stand-in started, not waited out |
-| Full practice stick in VirtualBox: stand-ins installed by the real install, Secure Boot on, then the "Copy from old drive" icon click (rehearsal) | Gamma | NOT RUN YET: steps in `tests/secureboot-vm/README.md` |
+| Full practice stick in VirtualBox: stand-ins installed by the real install, Secure Boot on, then the "Copy from old drive" icon click (rehearsal) | Gamma | PASS (Dec 31) apart from the first-start issue above |
 | The real ThinkPad | laptop | NOT RUN YET |
 
 Seen on the way and fixed: the picked icon had no highlight at start-up. rEFInd's touch mode (`enable_touch`) hides it until a

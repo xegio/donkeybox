@@ -97,3 +97,39 @@ Describe 'test-vm.ps1 -SecureBootTest' {
         $src | Should -Match '--portcount 4'
     }
 }
+
+Describe 'test-vm.ps1 -Remove after a run from a practice disk image (Gamma, Dec 31)' {
+    BeforeAll {
+        $if = Lift 'test-vm.ps1' { param($a) $a -is [Management.Automation.Language.IfStatementAst] -and $a.Clauses[0].Item1.Extent.Text -eq '$Remove' }
+        $script:RemoveBlock = $if[0].Extent.Text
+        function Invoke-Remove([switch]$FromImage) {
+            $Name = 'sbtest'; $Dir = Join-Path $TestDrive 'rm'; Remove-Item $Dir -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force (Join-Path $Dir $Name) | Out-Null
+            Set-Content (Join-Path $Dir 'stick.vmdk') 'shared'
+            if ($FromImage) { Set-Content (Join-Path $Dir "$Name/from-image.txt") 'x.vhd' }
+            $VBox = { $global:LASTEXITCODE = 0 }; $Remove = $true
+            $script:Calls = @()
+            function Start-Sleep {}; function Detach-Cache {}; function Drop-Medium { }
+            function Stop-StickHold { $script:Calls += 'Stop-StickHold' }
+            function Get-Disk { $script:Calls += 'Get-Disk' }
+            function Set-Disk { $script:Calls += 'Set-Disk' }
+            . ([scriptblock]::Create($script:RemoveBlock))
+        }
+    }
+    It 'from a disk image: keeps the shared stick.vmdk, no stick hold, no USB disks touched' {
+        Invoke-Remove -FromImage
+        Test-Path (Join-Path $TestDrive 'rm/stick.vmdk') | Should -BeTrue
+        $script:Calls | Should -BeNullOrEmpty
+    }
+    It 'from the USB stick: as before (its .vmdk goes, the stick is given back)' {
+        Invoke-Remove
+        Test-Path (Join-Path $TestDrive 'rm/stick.vmdk') | Should -BeFalse
+        $script:Calls | Should -Contain 'Stop-StickHold'
+    }
+    It 'a run from a disk image never drops the shared stick.vmdk, and marks the VM for -Remove; stand-ins need 60 GB, not 150' {
+        $src = Get-Content -Raw (Join-Path $PSScriptRoot '..\test-vm.ps1')
+        $src | Should -Match "if \(\`$TargetImage\) \{ \`$rawVmdk = \`$TargetImage \}"
+        $src | Should -Match "else \{ Drop-Medium \`$rawVmdk;"
+        $src | Should -Match "from-image.txt'\) \`$TargetImage"
+        $src | Should -Match "if \(\`$Guests -eq 'fake'\) \{ 60GB \}"
+    }
+}

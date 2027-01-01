@@ -1134,6 +1134,8 @@ p_win_install() {
   if fake; then
     fake_guest
     run_metered "Windows stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_win/disk" -- "$REPO/scripts/vm/run-windows.sh" --fake
+    # The host's practice-run check waits for this line, as for the real guest (Gamma, Dec 31: it never came).
+    e2e_result windows PASS "stand-in ran and powered off"
     return 0
   fi
   need_kvm Windows
@@ -1237,6 +1239,8 @@ p_mac_install() {
   if fake; then
     fake_guest
     run_metered "macOS stand-in (GiB written to VM disk)" 0 "dev_written /dev/vg_mac/disk" -- "$REPO/scripts/vm/run-macos.sh" --fake
+    # The host's practice-run check waits for this line, as for the real guest (Gamma, Dec 31: it never came).
+    e2e_result macos PASS "stand-in ran and powered off"
     return 0
   fi
   need_kvm macOS
@@ -1889,7 +1893,8 @@ p_secureboot() {
   if [[ ${BOOT_PICKER:-refind} != refind || ! -f /boot/efi/EFI/refind/refind.conf ]]; then
     ok "Secure Boot: nothing to sign (no rEFInd; Ubuntu's own signed boot files); the TPM re-seal service is on"; return 0
   fi
-  command -v sbsign >/dev/null && command -v mokutil >/dev/null || run_apt "Secure Boot tools" install -y sbsigntool mokutil
+  command -v sbsign >/dev/null && command -v mokutil >/dev/null && command -v objcopy >/dev/null ||
+    run_apt "Secure Boot tools" install -y sbsigntool mokutil binutils   # binutils: objcopy adds rEFInd's SBAT section (Gamma, Dec 31)
   if ! DBX_KEYS=$KEYS donkeybox-secureboot sign >>"$LOG_FILE" 2>&1; then
     warn "Couldn't sign rEFInd (see /var/log/donkeybox-secureboot.log): keep Secure Boot off. Everything boots as before."; return 0
   fi
