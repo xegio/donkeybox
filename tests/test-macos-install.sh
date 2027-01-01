@@ -21,7 +21,9 @@ chmod +x "$4/Applications/Install macOS Tahoe.app/Contents/Resources/startosinst
 S
 chmod +x "$t/bin/"*
 run() { PATH="$t/bin:$PATH" DONKEYBOX_MAC_TARGET="$t/Macintosh HD" bash "$t/stick/install.sh" 2>&1; }
-check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+# pipefail off inside a check: "... | grep -q" ends the pipe early, and the writer's SIGPIPE must not count as a
+# failure (it did, now and then, on a busy machine)
+check() { set +o pipefail; if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; set -o pipefail; }
 
 out=$(run || true)
 check "no package: says so and stops" '[[ $out == *"No InstallAssistant"* && ! -e "$t/Macintosh HD/.started" ]]'

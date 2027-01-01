@@ -5,7 +5,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 fails=0
-check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+# pipefail off inside a check: "... | grep -q" ends the pipe early, and the writer's SIGPIPE must not count as a
+# failure (it did, now and then, on a busy machine)
+check() { set +o pipefail; if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; set -o pipefail; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export LOG_FILE=$T/log NO_COLOR=1
 # shellcheck source=scripts/lib/ui.sh

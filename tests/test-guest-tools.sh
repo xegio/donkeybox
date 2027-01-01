@@ -6,7 +6,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 fails=0
-check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+# pipefail off inside a check: "... | grep -q" ends the pipe early, and the writer's SIGPIPE must not count as a
+# failure (it did, now and then, on a busy machine)
+check() { set +o pipefail; if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; set -o pipefail; }
 # shellcheck disable=SC2034  # S and G are read inside the check strings
 S=$(tr -d '\r' <scripts/vm-extras/DonkeyBox-Setup.cmd)
 # shellcheck disable=SC2034
