@@ -21,6 +21,7 @@ stage_install() {
   mkdir -p /var/lib/donkeybox /etc/donkeybox; touch "$STATE"
   mountpoint -q /boot/efi || mount /boot/efi
   local step fn rc all=0
+  # shellcheck disable=SC2034  # read by p_pool and p_shared
   SZ_WIN=3 SZ_MAC=9 SZ_SHARED=1   # the rig's pool partition (build-rig.sh)
   local pre=(); [[ -e $(bylabel donkeybox-pool) ]] && pre=("pool:p_pool" "shared:p_shared")
   for step in "${pre[@]}" "win_prep:p_win_prep" "win_install:p_win_install" "mac_prep:p_mac_prep" "mac_install:p_mac_install" \
@@ -69,7 +70,7 @@ stage_olddrive() {
 
 case ${1:-} in
   install) stage_install ;;
-  update-launcher) DONKEYBOX_LIB= bash /opt/donkeybox/scripts/donkeybox.sh --update-launcher ;;
+  update-launcher) DONKEYBOX_LIB="" bash /opt/donkeybox/scripts/donkeybox.sh --update-launcher ;;
   status) stage_status ;;
   olddrive) stage_olddrive "${2:-}" ;;
   *) echo "usage: $0 install|status|olddrive"; exit 2 ;;
