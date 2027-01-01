@@ -64,15 +64,26 @@ fi
 fake=(); [[ -f /etc/donkeybox/launcher.conf ]] && grep -q '^FAKE=1' /etc/donkeybox/launcher.conf && fake=(--fake)
 # Power button: a clean Windows/macOS shutdown, not a pulled plug. logind ignores a short press here (p_launcher's
 # logind.conf.d; a long press still powers off). Each press goes to the VM as its own ACPI power button, through the
-# QMP port run-*.sh opens on 127.0.0.1 in --fullscreen mode. The VM then shuts down, and this script powers off.
-qmp_port=4444; [[ $vm == macos ]] && qmp_port=4445
+# unix socket run-*.sh opens in --fullscreen mode (never a network port: a guest could reach that). The VM then shuts
+# down, and this script powers off.
+qmp_sock=/var/lib/donkeybox/$v/qmp-power.sock
 LLOG=/var/lib/donkeybox/$v/launcher.log   # on the VM's own encrypted volume (the launcher's disk is read-only)
 lsay() { echo "$(date '+%F %T') $*" >>"$LLOG" 2>/dev/null || true; }
 lsay "${vm^} volume unlocked by: $how"
 qmp_send() {   # one QMP command to the VM; prints its answer
-  local r=""
-  { exec 5<>"/dev/tcp/127.0.0.1/$qmp_port" && read -r -t 5 _ <&5 && echo '{"execute":"qmp_capabilities"}' >&5 &&
-    read -r -t 5 _ <&5 && echo "{\"execute\":\"$1\"}" >&5 && read -r -t 5 r <&5; exec 5>&-; } 2>/dev/null
+  local r
+  r=$(python3 -I - "$qmp_sock" "$1" <<'PY' 2>/dev/null
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1]); f = s.makefile("rw")
+f.readline(); r = ""
+for c in ("qmp_capabilities", sys.argv[2]):
+    f.write(json.dumps({"execute": c}) + "\n"); f.flush()
+    while True:   # skip events (SHUTDOWN, POWERDOWN...) until the command's own answer
+        r = f.readline()
+        if not r or '"return"' in r or '"error"' in r: break
+print(r.strip())
+PY
+)
   echo "${r:-no answer}"
 }
 qmp_powerdown() { lsay "power button -> ${vm^} asked to shut down (QMP: $(qmp_send system_powerdown))"; }

@@ -39,5 +39,5 @@ check "clean shutdown: exit 0, no bootloop file" '(( rc == 0 )) && [[ ! -e $t/wi
 win ok --install "$t/win.iso" "$t/virtio.iso"
 check "install gets the e1000e network and both DVDs" '[[ $(cat "$t/qemu.log") == *"user,model=e1000e"* && $(cat "$t/qemu.log") == *"file=$t/virtio.iso"* ]]'
 win ok --fullscreen
-check "full screen (launcher) opens the power-button port" '[[ $(cat "$t/qemu.log") == *"full-screen=on"* && $(cat "$t/qemu.log") == *"tcp:127.0.0.1:4444"* ]]'
+check "full screen (launcher) opens the power-button socket, not a network port" '[[ $(cat "$t/qemu.log") == *"full-screen=on"* && $(cat "$t/qemu.log") == *"unix:$t/win/qmp-power.sock"* && $(cat "$t/qemu.log") != *"tcp:"* ]]'
 if (( fails == 0 )); then echo "All passed"; else echo "$fails failed"; exit 1; fi

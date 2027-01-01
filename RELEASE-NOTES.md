@@ -4,6 +4,13 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Guests can't reach their own control port** (Jan 1, gap analysis item 6): the launcher's power-button QMP was a
+  network port on 127.0.0.1 (4444 Windows, 4445 macOS), and a guest's user-mode network reaches the host's
+  127.0.0.1 as 10.0.2.2. A real-QEMU test showed a guest getting QMP's greeting on the old code. It is a unix socket
+  in the VM's state folder now (`qmp-power.sock`); the launcher talks to it with python3. The hardware check's
+  Windows test VM has no network. `tests/test-qmp-isolation.sh`: a real guest reaches a test port on the host (so
+  the route is real), can't reach 4444/4445, and the launcher's power-button code still shuts it down. Still open:
+  from the Ubuntu desktop a guest can reach Ubuntu's own local-only services (Ollama, Open WebUI) the same way.
 - **Hardware hand-over** (Dec 31, `docs/hardware-handover.md`): the Windows and macOS boot entries now hand the
   laptop's own hardware to the guest. Windows: the Radeon 860M and its audio (VFIO, vBIOS read from the firmware's
   VFCT table at each boot, optional AMD GOP ROM from Lenovo's BIOS via `scripts/vm/gop-rom.py`, a Windows restart

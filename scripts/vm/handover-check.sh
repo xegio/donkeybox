@@ -64,7 +64,7 @@ vars=$(mktemp); cp /usr/share/OVMF/OVMF_VARS_4M.fd "$vars"
 args=(-machine q35,accel=kvm -cpu host -smp 4 -m 8G -vga none -display none -no-reboot
       -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive "if=pflash,format=raw,file=$vars"
       -drive "file=$iso,media=cdrom,readonly=on" -device pcie-root-port,id=rp,chassis=8,slot=8
-      -device qemu-xhci -device usb-kbd -device usb-tablet -qmp tcp:127.0.0.1:4444,server=on,wait=off)
+      -device qemu-xhci -device usb-kbd -device usb-tablet -nic none)   # no network: nothing in the guest reaches the stick
 for i in "${!fns[@]}"; do
   extra=""; (( i == 0 )) && extra=",multifunction=on,romfile=/tmp/donkeybox-vbios.rom"
   (( i == 1 )) && [[ -n $gop ]] && extra=",romfile=$gop"

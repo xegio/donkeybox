@@ -135,7 +135,10 @@ else
 fi
 QMP=$STATE/qmp.sock; rm -f "$QMP"; args+=(-qmp "unix:$QMP,server=on,wait=off")
 HQMP=$STATE/qmp-handover.sock; rm -f "$HQMP" "$STATE/qga.sock"; args+=(-qmp "unix:$HQMP,server=on,wait=off")   # handover.py's own
-[[ -n $FULL ]] && args+=(-qmp "tcp:127.0.0.1:4444,server=on,wait=off")   # launcher: the power button (donkeybox-launch)
+# Launcher: the power button (donkeybox-launch). A file-style (unix) socket, never a network port: the guest's user-mode
+# network reaches the host's 127.0.0.1 as 10.0.2.2, so a port there would let software in Windows drive its own VM
+# (gap analysis item 6). tests/test-qmp-isolation.sh checks it.
+PQMP=$STATE/qmp-power.sock; rm -f "$PQMP"; [[ -n $FULL ]] && args+=(-qmp "unix:$PQMP,server=on,wait=off")
 # Stand-in guests only: no KVM (the cloud Secure Boot practice rig, tests/secureboot-vm) -> QEMU's own emulation.
 # Slow but fine for the tiny stand-in; the real guests never get here (they need KVM).
 if [[ ${1:-} == --fake ]] && [[ ! -w /dev/kvm ]]; then
