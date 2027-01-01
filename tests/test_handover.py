@@ -3,7 +3,7 @@
 a fake QMP server stands in for QEMU, a fake sysfs for the USB bus and battery, FIFOs for the touchpad and lid.
 With real QEMU installed (qemu-system-x86_64), the same commands also go to a real QEMU to prove it accepts them.
 Run: python3 -I tests/test_handover.py"""
-import json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time
+import base64, json, os, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VM = os.path.join(ROOT, "scripts", "vm")
@@ -186,8 +186,8 @@ def test_desktop_mode(tmp):
 class FakeQGA:
     """A Windows guest agent: answers guest-sync/guest-ping, records suspend requests and (like Windows) goes to sleep:
     the fake QMP then reports SUSPEND."""
-    def __init__(self, path, qmp):
-        self.cmds, self.qmp = [], qmp
+    def __init__(self, path, qmp, screens=1):
+        self.cmds, self.qmp, self.screens = [], qmp, screens
         self.s = socket.socket(socket.AF_UNIX); self.s.bind(path); self.s.listen(4)
         threading.Thread(target=self.serve, daemon=True).start()
     def serve(self):
@@ -198,6 +198,11 @@ class FakeQGA:
                 if m["execute"] == "guest-sync": f.write(json.dumps({"return": m["arguments"]["id"]}) + "\n"); f.flush()
                 elif m["execute"] == "guest-ping": f.write('{"return": {}}\n'); f.flush()
                 elif m["execute"] == "guest-suspend-ram": threading.Timer(0.5, self.qmp.event, ["SUSPEND"]).start()
+                elif m["execute"] == "guest-exec":      # the black-screen check's PowerShell line
+                    self.exec_args = m["arguments"]; f.write('{"return": {"pid": 7}}\n'); f.flush()
+                elif m["execute"] == "guest-exec-status":
+                    out = base64.b64encode(f"DBX-SCREEN {self.screens}\r\n".encode()).decode()
+                    f.write(json.dumps({"return": {"exited": True, "exitcode": 0, "out-data": out}}) + "\n"); f.flush()
             c.close()
 
 def test_windows_sleep(tmp):
@@ -260,10 +265,74 @@ def test_real_qemu(tmp):
         try: p.wait(10)
         except subprocess.TimeoutExpired: p.kill()
 
+def test_screen_check(tmp):
+    """With the Radeon handed over: Windows drawing on no screen is shut down (and stopped if it doesn't go), so the
+    launcher falls back; a screen found ends the check; no guest agent at all never shuts anything down."""
+    env = dict(os.environ, DBX_SYS=f"{tmp}/nosys", DBX_POLL="0.2", DBX_SCREEN_POLL="0.3", DBX_SCREEN_GRACE="1",
+               DBX_SCREEN_BOOT_WAIT="1", DBX_SCREEN_QUIT_WAIT="1", DBX_QGA_TIMEOUT="1")
+    def run(n, screens, with_qga=True, seen=False):
+        qmp = FakeQMP(f"{tmp}/qmps{n}.sock"); state = f"{tmp}/states{n}"; os.makedirs(state)
+        if seen: open(f"{state}/qga-seen", "w").write("before\n")
+        qga = FakeQGA(f"{tmp}/qgas{n}.sock", qmp, screens) if with_qga else None
+        p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmps{n}.sock", "--state", state,
+                              "--guest", "windows", "--qga", f"{tmp}/qgas{n}.sock", "--usb", "none", "--screen-check", "yes"],
+                             env=env, stderr=open(f"{tmp}/hs{n}.log", "w"))
+        return qmp, qga, state, p
+    qmp, qga, state, p = run(1, 0)
+    try:
+        check("no screen: Windows is asked to shut down, then stopped", wait(lambda: qmp.named("system_powerdown"), 20)
+              and wait(lambda: qmp.named("quit"), 10))
+        check("  STATE/no-screen written (run-windows.sh exits 75 on it)", os.path.exists(f"{state}/no-screen"))
+        check("  Windows was asked through PowerShell for its active monitors", "WmiMonitorBasicDisplayParams" in
+              " ".join(getattr(qga, "exec_args", {}).get("arg", [])))
+        check("  the guest agent is remembered (qga-seen)", os.path.exists(f"{state}/qga-seen"))
+    finally: qmp.close(); p.kill()
+    qmp, qga, state, p = run(2, 1)
+    try:
+        check("a screen: the check ends, nothing is shut down", wait(lambda: "drives 1 screen" in open(f"{tmp}/hs2.log").read(), 20)
+              and (time.sleep(2) or True) and not qmp.named("system_powerdown") and not os.path.exists(f"{state}/no-screen"))
+    finally: qmp.close(); p.kill()
+    qmp, _, state, p = run(3, 0, with_qga=False, seen=True)
+    try:
+        check("no answer at all (Windows updating before sign-in?): never shut down, only logged",
+              wait(lambda: "still waiting" in open(f"{tmp}/hs3.log").read(), 20) and (time.sleep(2) or True)
+              and not qmp.named("system_powerdown") and not os.path.exists(f"{state}/no-screen"))
+    finally: qmp.close(); p.kill()
+    qmp2 = p = None
+    try:
+        qmp2 = FakeQMP(f"{tmp}/qmps5.sock"); os.makedirs(f"{tmp}/states5")
+        FakeQGA(f"{tmp}/qgas5.sock", qmp2, 0)
+        p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmps5.sock", "--state", f"{tmp}/states5",
+                              "--guest", "windows", "--qga", f"{tmp}/qgas5.sock", "--usb", "none", "--screen-check", "no"],
+                             env=env, stderr=open(f"{tmp}/hs5.log", "w"))
+        check("without the Radeon (--screen-check no): no screen is no reason to shut down; qga-seen still noted",
+              wait(lambda: os.path.exists(f"{tmp}/states5/qga-seen"), 20) and (time.sleep(3) or True) and not qmp2.named("system_powerdown"))
+    finally:
+        if qmp2: qmp2.close()
+        if p: p.kill()
+
+def test_usb_flags(tmp):
+    """Port flags don't decide alone: a USB drive on a port the firmware calls "fixed" still goes to the guest."""
+    sysd = f"{tmp}/sysu"; os.makedirs(sysd); open(f"{sysd}/mounts", "w").write("")
+    qmp = FakeQMP(f"{tmp}/qmpu.sock"); state = f"{tmp}/stateu"; os.makedirs(state)
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmpu.sock", "--state", state,
+                          "--guest", "windows", "--usb", "all", "--internal", "27c6:6594"],
+                         env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.2"), stderr=open(f"{tmp}/hu.log", "w"))
+    try:
+        wait(lambda: qmp.named("qmp_capabilities")); time.sleep(0.5)
+        usbdev(sysd, "2-5", "0781", "5583", "fixed", "08", "2", "9", "Stick on a 'fixed' port")
+        usbdev(sysd, "1-1", "27c6", "6594", "unknown", "ff", "1", "2", "Fingerprint")
+        check("a drive on a port flagged 'fixed' is handed over", wait(lambda: any(c["arguments"].get("hostaddr") == 9 for c in qmp.named("device_add"))))
+        time.sleep(1)
+        check("  the built-in fingerprint reader (in --internal) is not hot-plugged a second time",
+              not any(c["arguments"].get("hostaddr") == 2 for c in qmp.named("device_add")))
+    finally: qmp.close(); p.kill()
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="dbx-handover-")
     try:
-        test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_windows_sleep(tmp); test_real_qemu(tmp)
+        test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_windows_sleep(tmp)
+        test_screen_check(tmp); test_usb_flags(tmp); test_real_qemu(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("\n" + (f"{len(FAILS)} FAILED: {FAILS}" if FAILS else "all hand-over checks passed"))

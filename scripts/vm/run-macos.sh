@@ -58,6 +58,8 @@ if [[ -n $FULL ]]; then
   done < <(hd_evdev)
   INTERNAL=${USB_INTERNAL:-$(hd_usb_internal macos | cut -f1 | sort -u | tr '\n' ',')}
   IFS=, read -r -a ids <<<"$INTERNAL"
+  # Hot-plug leaves every built-in one alone (given here, or kept by the host), whatever the port flags say.
+  SKIP_USB=${USB_INTERNAL:-$(hd_usb_internal all | cut -f1 | sort -u | tr '\n' ',')}
   for id in "${ids[@]}"; do [[ $id == *:* ]] && args+=(-device "usb-host,bus=dbxxhci.0,vendorid=0x${id%%:*},productid=0x${id##*:}"); done
   # No PipeWire in the launcher: sound straight to the sound card.
   [[ -z $PULSE && -e /dev/snd/controlC0 ]] && args+=(-audiodev alsa,id=snd0 -device usb-audio,audiodev=snd0)
@@ -113,7 +115,7 @@ if [[ -n $FULL ]]; then usb=all; hs=yes; else usb=drives; hs=no; fi
 [[ ${LID_HOST_SUSPEND:-auto} =~ ^(yes|no)$ ]] && hs=$LID_HOST_SUSPEND
 [[ ${USB_HOTPLUG:-yes} == no ]] && usb=none
 python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest macos --usb "$usb" --touchpad "$TOUCHPAD" \
-  --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" --internal "$INTERNAL" \
+  --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" --internal "${SKIP_USB:-}" \
   2>>"$STATE/handover.log" & HPID=$!
 trap 'kill "$QPID" "$HPID" 2>/dev/null || true' EXIT INT TERM
 rc=0; wait "$QPID" || rc=$?

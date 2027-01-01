@@ -66,6 +66,17 @@ hd_fb_release() {
   return 0
 }
 
+# The text console back on the screen, once amdgpu has it again (the launcher's messages, the recovery prompt).
+hd_fb_restore() {
+  local c
+  [[ -n ${DBX_SYS_FAKE:-} ]] || for _ in $(seq 25); do compgen -G "$DBX_SYS/class/graphics/fb*" >/dev/null && break; sleep 0.2; done
+  for c in "$DBX_SYS"/class/vtconsole/vtcon*; do
+    [[ $(hd_rd "$c/name") == *"frame buffer"* ]] && echo 1 >"$c/bind" 2>/dev/null
+  done
+  [[ -n ${DBX_SYS_FAKE:-} ]] || chvt 1 2>/dev/null || true
+  return 0
+}
+
 hd_gpu_bind() {
   local a cur
   [[ $# -gt 0 ]] || return 1
@@ -92,6 +103,7 @@ hd_gpu_release() {
   done
   [[ -n ${DBX_SYS_FAKE:-} ]] || modprobe amdgpu 2>/dev/null || true   # blacklisted in the launcher: load it by hand
   for a in "$@"; do echo "$a" >"$DBX_SYS/bus/pci/drivers_probe" 2>/dev/null || true; done
+  hd_fb_restore
   hd_log "GPU given back to the host: $*"
 }
 
@@ -117,14 +129,17 @@ hd_vbios() {
 }
 
 # --- USB ------------------------------------------------------------------------------------------------------------
-# The laptop's own USB devices, by what they are (no fixed IDs except the fingerprint reader, so a board revision with
-# another camera still works). Windows: fingerprint (Goodix), cameras (incl. the IR one for Windows Hello face),
-# Bluetooth. macOS: the camera only (no drivers for the rest). USB_INTERNAL in vm.conf overrides the list.
+# The laptop's own USB devices, by KIND: the fingerprint reader (Goodix 27c6), cameras (incl. the IR face camera:
+# a video interface, 0e) and Bluetooth (class e0). The firmware's port flags (removable, port/connect_type) only
+# overrule the kind when they clearly say "outside port" (removable / hotplug): nobody has read them on this laptop
+# yet (handover-check.sh step 1 records them), so flags that are missing or unknown leave it to the kind. Anything
+# else plugged in goes through hot-plug (handover.py), whatever its flags say.
+# Prints "VID:PID <tab> kind <tab> why"; GUEST windows = all kinds, macos = cameras only, all = every internal one
+# (run-*.sh tell hot-plug to leave those alone). USB_INTERNAL in vm.conf overrides the list.
 hd_usb_internal() {
-  local guest=$1 d cls vid pid ifc want
+  local guest=$1 d cls vid pid ifc want rem ct why
   for d in "$DBX_SYS"/bus/usb/devices/*; do
     [[ -f $d/idVendor && ${d##*/} != usb* ]] || continue
-    [[ $(hd_rd "$d/removable") == fixed ]] || continue   # a port on the outside is "removable": hot-plug handles it
     vid=$(hd_rd "$d/idVendor"); pid=$(hd_rd "$d/idProduct"); cls=$(hd_rd "$d/bDeviceClass")
     [[ $cls == 09 ]] && continue                          # hubs stay
     ifc=$(cat "$d"/*:*/bInterfaceClass 2>/dev/null | sort -u | tr '\n' ' ')
@@ -133,8 +148,13 @@ hd_usb_internal() {
     elif [[ " $ifc" == *" 0e "* ]]; then want=camera
     elif [[ $cls == e0 || " $ifc" == *" e0 "* ]]; then want=bluetooth
     fi
+    [[ -n $want ]] || continue
+    rem=$(hd_rd "$d/removable"); ct=$(hd_rd "$d/port/connect_type")
+    if [[ $rem == fixed || $ct == hardwired ]]; then why="built in (removable=${rem:-none}, connect_type=${ct:-none})"
+    elif [[ $rem == removable || $ct == hotplug ]]; then continue   # an outside port says so: hot-plug's job
+    else why="built in by kind (removable=${rem:-none}, connect_type=${ct:-none})"; fi
     case $guest:$want in
-      windows:fingerprint|windows:camera|windows:bluetooth|macos:camera) echo "$vid:$pid	$want" ;;
+      all:*|windows:fingerprint|windows:camera|windows:bluetooth|macos:camera) printf '%s:%s\t%s\t%s\n' "$vid" "$pid" "$want" "$why" ;;
     esac
   done
 }

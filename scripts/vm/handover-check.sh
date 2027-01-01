@@ -38,6 +38,11 @@ else row FAIL vBIOS "$v"; fi
 row INFO "USB to Windows" "$(hd_usb_internal windows | tr '\n\t' '; ' )"
 row INFO "USB to macOS" "$(hd_usb_internal macos | tr '\n\t' '; ' )"
 lsusb -t 2>/dev/null | sed 's/^/       /'
+# The port flags hostdev.sh weighs (removable, port/connect_type): the real values, for docs/hardware-handover.md.
+for d in /sys/bus/usb/devices/*; do
+  [[ -f $d/idVendor && ${d##*/} != usb* ]] || continue
+  row INFO "USB ${d##*/}" "$(cat "$d/idVendor"):$(cat "$d/idProduct") $(cat "$d/product" 2>/dev/null || echo '?'), removable=$(cat "$d/removable" 2>/dev/null || echo none), connect_type=$(cat "$d/port/connect_type" 2>/dev/null || echo none)"
+done
 row INFO "input" "$(hd_evdev | cut -f1 | tr '\n' ' ')"
 for e in /sys/class/input/event*; do echo "       ${e##*/}: $(cat "$e/device/name")"; done
 row INFO "sleep" "$(cat /sys/power/mem_sleep 2>/dev/null)"

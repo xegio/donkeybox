@@ -15,7 +15,7 @@ IOMMU). **Not yet run on the ThinkPad.** The Radeon and the built-in screen can 
 | Built-in keyboard, TrackPoint | Grabbed by QEMU (input-linux): real keys, nothing reaches Linux | Same | Ubuntu keeps them |
 | Touchpad (I2C, can't be handed over as a device) | Forwarded as a mouse: move, tap = click, two-finger tap = right click, two-finger scroll. No Windows gestures | Same. No Mac gestures | Ubuntu keeps it |
 | Lid | Close: Windows sleeps (S3, through its guest agent), then the laptop sleeps. Open: both wake | Close: VM paused, laptop sleeps. Open: carries on | Ubuntu's own |
-| Power button | Short press: clean Windows shutdown, then power off. Long press: off | Same | Ubuntu's own |
+| Power button | Short press: clean Windows shutdown, then power off. **3 presses within 5 s with the Radeon handed over: "I see nothing"**, Windows shuts down (stopped after 60 s) and starts again on the virtual screen. Long press: off | Short press: clean shutdown. Long press: off | Ubuntu's own |
 | Sleep from the Start menu | Windows sleeps, the laptop follows, any key/lid wakes both | macOS sleep in a VM is unreliable: use the lid | n/a |
 | Hibernation | Works (Windows' own, onto its disk). The laptop powers off; the next Windows boot resumes it | No (shut down instead) | n/a |
 | Battery nearly empty (5%) | Windows hibernates | Clean shutdown | Ubuntu's own |
@@ -35,14 +35,24 @@ Linux has mounted is never handed over. The Ubuntu partition stays locked and un
 - `scripts/vm/hostdev.sh`: finds and hands over devices. GPU: the AMD display function plus every audio function in
   its slot whose IOMMU group is clean; lets go of the firmware's boot screen (simpledrm/efifb); binds to vfio-pci;
   gives everything back (amdgpu) on failure. vBIOS read fresh from the ACPI VFCT table at each boot. USB: the
-  laptop's own devices by kind (fingerprint by ID, cameras, Bluetooth), internal = "fixed" port. Input: keyboard,
-  TrackPoint, touchpad, lid by name.
+  laptop's own devices by KIND (fingerprint by vendor, cameras, Bluetooth). The firmware's port flags (`removable`,
+  `port/connect_type`) only overrule the kind when they say "outside port"; nobody has read them on this laptop yet
+  (handover-check step 1 records them). Everything else plugged in goes through hot-plug, whatever its port flags
+  say. Input: keyboard, TrackPoint, touchpad, lid by name.
 - `scripts/vm/handover.py`: runs next to QEMU. USB hot-plug (QMP `device_add usb-host`), touchpad to mouse, lid,
-  sleep, wake, low battery, QMP event log, last shutdown reason.
+  sleep, wake, low battery, QMP event log, last shutdown reason. Black-screen check (Windows with the Radeon only):
+  once Windows' guest agent answers, it is asked (PowerShell, `WmiMonitorBasicDisplayParams`) how many screens it
+  drives. None for 3 minutes: Windows is shut down (stopped after 2 minutes if it doesn't go), `STATE/no-screen` is
+  written and run-windows.sh exits 75. No answer at all never shuts Windows down (it may be installing updates before
+  sign-in); the power button pressed 3 times is the way out then.
 - `scripts/vm/run-windows.sh --fullscreen --gpu PCI,...` / `run-macos.sh --fullscreen`: build the QEMU line.
 - `scripts/launcher/donkeybox-launch`: on the Windows entry tries the GPU (3-second "press any key for the virtual
-  screen"), runs Windows without cage when the GPU is handed over, falls back to the virtual screen when QEMU
-  refuses the GPU within a minute, and skips the GPU by itself after two starts in a row that didn't end cleanly.
+  screen"), runs Windows without cage when the GPU is handed over, and falls back to the virtual screen (GPU reset,
+  back to amdgpu, the same Windows started again) when QEMU refuses the GPU within a minute or when a black screen
+  was noticed (exit 75: the check above or the power button 3 times). After two starts with the Radeon that didn't
+  end cleanly, or one black screen, the hand-over stays OFF (`gpu-tries` in the VM's state) until R is pressed at
+  the start prompt or a Radeon run ends cleanly. Any error the launcher shows first gives the GPU and the text
+  console back, so the message can be read.
   The launcher image keeps amdgpu unloaded at boot (it's loaded by hand for the virtual screen) and lets the
   hand-over helper own the lid.
 - GPU reset workaround: AMD iGPUs don't reset cleanly. With the GPU handed over QEMU runs with `-no-reboot`; a
@@ -88,6 +98,10 @@ laptop sleeps on lid close, except with the GPU handed over until the laptop tes
 5. Fingerprint (Windows Hello), cameras, Bluetooth in Windows; the camera in macOS.
 6. Touchpad feel (speed, scroll direction), the lid, the power button.
 7. Speakers: whether passing the HD Audio function is enough or the AMD audio coprocessor is needed too.
+8. The USB port flags (`removable`, `port/connect_type`) of the fingerprint reader, cameras and Bluetooth, and of the
+   outside ports (step 1 records them), so the built-in list can be checked against them.
+9. The black-screen check: Windows reports the built-in panel as an active monitor when it shows a picture, and none
+   when it doesn't; and the power button 3 times gets back to the virtual screen.
 
 ### Test plan (from the stick; the internal SSD is never touched)
 

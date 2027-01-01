@@ -36,6 +36,9 @@ mkdir -p /run/rigbin; ln -sf $R/tests/nested/qemu-tcg /run/rigbin/qemu-system-x8
 # waits 10 s instead. The real laptop's sleep with the GPU handed over is a laptop test (docs/hardware-handover.md).
 export DBX_SUSPEND_CMD="echo RIGSLEEP >/mnt/out/outer-sleep-request; sleep 10"
 export DBX_QGA_TIMEOUT=120 DBX_SLEEP_WAIT=600   # two levels of emulation: the guest agent answers slowly
+# Black-screen check: the stand-in has no Windows to ask, so the rig answers "screens driven" from a file: 1 for the
+# first VM, 0 after the restart (that VM then gets shut down: run-windows.sh exits 75).
+echo 1 >/run/rig-screens; export DBX_SCREEN_FAKE=/run/rig-screens DBX_SCREEN_GRACE=60 DBX_SCREEN_QUIT_WAIT=60
 export LID_HOST_SUSPEND=yes   # the rig proves laptop sleep with the "GPU" handed over; the real default waits for the laptop test
 
 source $R/scripts/vm/hostdev.sh
@@ -55,6 +58,7 @@ waitfor go-input 1800 && { echo swipe >&7; sleep 2; echo tap >&7; step "touchpad
 waitfor go-lid 1800 && { echo "lid 1" >&7; step "lid closed"; }
 waitfor go-lidopen 1800 && { echo "lid 0" >&7; step "lid opened"; }
 waitfor go-reboot 1800 && {
+  echo 0 >/run/rig-screens
   python3 -I - "$S/qga.sock" <<'PY'
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX); s.settimeout(900); s.connect(sys.argv[1]); f = s.makefile("rw")
@@ -63,16 +67,7 @@ f.write(json.dumps({"execute": "guest-exec", "arguments": {"path": "/bin/sh", "a
 print("qga exec:", f.readline().strip())
 PY
   step "inner restart requested through its guest agent"; }
-waitfor go-off 3600 && {
-  for _ in $(seq 120); do [[ -S $S/qga.sock ]] && break; sleep 5; done
-  python3 -I - "$S/qga.sock" <<'PY'
-import json, socket, sys
-s = socket.socket(socket.AF_UNIX); s.settimeout(900); s.connect(sys.argv[1]); f = s.makefile("rw")
-f.write(json.dumps({"execute": "guest-sync", "arguments": {"id": 8}}) + "\n"); f.flush(); f.readline()
-f.write(json.dumps({"execute": "guest-exec", "arguments": {"path": "/bin/sh", "arg": ["-c", "poweroff -f"]}}) + "\n"); f.flush(); f.readline()
-PY
-  step "inner power-off requested"; }
-wait "$RW"; step "run-windows.sh ended: rc $?, GPU driver now $(hd_driver "$GPU")"
+rc=0; wait "$RW" || rc=$?; step "run-windows.sh ended: rc $rc, GPU driver now $(hd_driver "$GPU")"
 step "handover.log:"; cat "$S/handover.log"
 # Fallback: QEMU refusing a device (here: an address that isn't there) ends fast with an error, so the launcher can
 # give the GPU back and use the virtual screen.

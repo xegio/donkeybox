@@ -27,6 +27,7 @@ pci 0000:00:08.1 0x1022 0x060400 10                 # a bridge in the GPU's grou
 pci 0000:c3:00.0 0x14c3 0x028000 14 mt7925e         # Wi-Fi: never handed over
 mkdir -p "$S/devices/platform/simple-framebuffer.0" "$S/bus/platform/drivers/simple-framebuffer" && : >"$S/bus/platform/drivers/simple-framebuffer/unbind"
 ln -s ../../../../devices/platform/simple-framebuffer.0 "$S/bus/platform/drivers/simple-framebuffer/simple-framebuffer.0"
+mkdir -p "$S/class/vtconsole/vtcon1"; echo "(M) frame buffer device" >"$S/class/vtconsole/vtcon1/name"; echo 1 >"$S/class/vtconsole/vtcon1/bind"
 export DBX_SYS=$S DBX_DEV=$t/dev DBX_SYS_FAKE=1 DBX_RESET_WAIT=0
 hd() { bash scripts/vm/hostdev.sh "$@" 2>>"$t/hd.err"; }
 
@@ -36,9 +37,11 @@ check "GPU found with its two audio functions, nothing else" '[[ $out == $'"'"'0
 hd gpu-bind $out; rc=$?
 check "bound to vfio-pci (driver_override set, old driver unbound)" '(( rc == 0 )) && [[ $(readlink $S/bus/pci/devices/0000:c4:00.0/driver) == */vfio-pci && $(cat $S/bus/pci/devices/0000:c4:00.0/driver_override) == vfio-pci && $(cat $S/bus/pci/drivers/amdgpu/unbind) == 0000:c4:00.0 ]]'
 check "  the firmware's boot screen (simpledrm/efifb) let go first" 'grep -q simple-framebuffer.0 $S/bus/platform/drivers/simple-framebuffer/unbind'
+check "  ...and the text console let go of it" '[[ $(cat $S/class/vtconsole/vtcon1/bind) == 0 ]]'
 check "  the Wi-Fi card and the PSP are untouched" '[[ $(readlink $S/bus/pci/devices/0000:c3:00.0/driver) == */mt7925e && $(readlink $S/bus/pci/devices/0000:c4:00.2/driver) == */ccp ]]'
 # shellcheck disable=SC2086
 hd gpu-release $out
+check "  the text console is back on the screen (launcher messages can be read)" '[[ $(cat $S/class/vtconsole/vtcon1/bind) == 1 ]]'
 check "released: back to the host, override cleared" '[[ ! -e $S/bus/pci/devices/0000:c4:00.0/driver && -z $(tr -d "\n" <$S/bus/pci/devices/0000:c4:00.0/driver_override) ]]'
 ln -sfn ../../../../bus/pci/devices/0000:c4:00.2 "$S/kernel/iommu_groups/10/devices/0000:c4:00.2"
 out=$(hd gpu-find); rc=$?
@@ -60,6 +63,23 @@ usb 1-4 0bda 5411 fixed 09 09    # internal hub
 usb 3-1 0781 5583 removable 00 08   # a USB stick in an outside port: hot-plug's job, not this list
 check "Windows gets fingerprint, camera, Bluetooth (not hubs, not outside ports)" '[[ $(hd usb-internal windows | cut -f1 | sort | tr "\n" " ") == "04f2:b7e1 0e8d:0717 27c6:6594 " ]]'
 check "macOS gets the camera only" '[[ $(hd usb-internal macos | cut -f1) == 04f2:b7e1 ]]'
+# The port flags, as nobody has read them on this laptop yet: the kind decides unless a flag says "outside port".
+rm -rf "$S/bus/usb/devices"/*
+usb 1-1 27c6 6594 unknown 00 ff                                   # fingerprint, flags silent
+usb 1-2 04f2 b7e1 unknown ef 0e; mkdir -p "$S/bus/usb/devices/1-2/port"; echo hardwired >"$S/bus/usb/devices/1-2/port/connect_type"
+usb 1-3 0e8d 0717 removable e0 e0                                  # Bluetooth the firmware calls removable
+usb 3-2 046d 0825 unknown ef 0e; mkdir -p "$S/bus/usb/devices/3-2/port"; echo hotplug >"$S/bus/usb/devices/3-2/port/connect_type"
+usb 3-1 0781 5583 fixed 00 08                                      # a USB stick on a port the firmware calls fixed
+out=$(hd usb-internal windows)
+check "flags silent: the fingerprint reader is built in by its kind" '[[ $out == *"27c6:6594	fingerprint	built in by kind"* ]]'
+check "connect_type=hardwired alone is enough (camera)" '[[ $out == *"04f2:b7e1	camera	built in (removable=unknown, connect_type=hardwired)"* ]]'
+check "a flag saying outside port overrules the kind (Bluetooth removable, webcam on a hotplug port)" '[[ $out != *0e8d:0717* && $out != *046d:0825* ]]'
+check "a USB stick on a 'fixed' port is never built in (it isn't a built-in kind): hot-plug passes it" '[[ $out != *0781* ]]'
+check "usb-internal all lists every built-in one for hot-plug to leave alone" '[[ $(hd usb-internal all | cut -f1 | sort | tr "\n" " ") == "04f2:b7e1 27c6:6594 " ]]'
+rm -rf "$S/bus/usb/devices"/*   # back to the laptop as the rest of this test expects
+usb 1-1 27c6 6594 fixed 00 ff; usb 1-2 04f2 b7e1 fixed ef 0e; usb 1-3 0e8d 0717 fixed e0 e0; usb 1-4 0bda 5411 fixed 09 09
+usb 3-1 0781 5583 removable 00 08
+
 
 ev() { mkdir -p "$S/class/input/$1/device"; echo "$2" >"$S/class/input/$1/device/name"; }
 ev event0 "Lid Switch"; ev event1 "Power Button"; ev event3 "AT Translated Set 2 keyboard"

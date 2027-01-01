@@ -90,6 +90,8 @@ if [[ -n $FULL ]]; then
   # The laptop's own USB devices: fingerprint reader (Windows Hello), cameras (incl. the IR face camera), Bluetooth.
   INTERNAL=${USB_INTERNAL:-$(hd_usb_internal windows | cut -f1 | sort -u | tr '\n' ',')}
   IFS=, read -r -a ids <<<"$INTERNAL"
+  # Hot-plug leaves every built-in one alone (given here, or kept by the host), whatever the port flags say.
+  SKIP_USB=${USB_INTERNAL:-$(hd_usb_internal all | cut -f1 | sort -u | tr '\n' ',')}
   for id in "${ids[@]}"; do [[ $id == *:* ]] && args+=(-device "usb-host,bus=dbxxhci.0,vendorid=0x${id%%:*},productid=0x${id##*:}"); done
 fi
 # OEM key: pass the laptop's own MSDM table. Windows reads the key from it.
@@ -145,14 +147,14 @@ fi
 qemu-system-x86_64 "${args[@]}" & QPID=$!
 # The hand-over helper (USB hot-plug, touchpad, lid/sleep, low battery). Not during the install. Laptop sleep with the
 # GPU handed over is off until the real-laptop test proves it (LID_HOST_SUSPEND=yes in vm.conf turns it on).
-HPID=""
+HPID=""; rm -f "$STATE/no-screen"
 if [[ ${1:-} != --install ]]; then
   if [[ -n $FULL ]]; then usb=all; hs=yes; [[ -n $GPU ]] && hs=no; else usb=drives; hs=no; fi
   [[ ${LID_HOST_SUSPEND:-auto} =~ ^(yes|no)$ ]] && hs=$LID_HOST_SUSPEND
   [[ ${USB_HOTPLUG:-yes} == no ]] && usb=none
   python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest windows --qga "$STATE/qga.sock" --usb "$usb" \
     --touchpad "$TOUCHPAD" --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" \
-    --internal "${INTERNAL:-}" 2>>"$STATE/handover.log" & HPID=$!
+    --internal "${SKIP_USB:-}" --screen-check "$([[ -n $GPU ]] && echo yes || echo no)" 2>>"$STATE/handover.log" & HPID=$!
 fi
 trap 'kill "$QPID" ${HPID:+"$HPID"} 2>/dev/null || true' EXIT INT TERM
 seen=0; tick=0
@@ -207,6 +209,12 @@ while kill -0 "$QPID" 2>/dev/null; do
 done
 rc=0; wait "$QPID" || rc=$?
 [[ -n $HPID ]] && { sleep 1; kill "$HPID" 2>/dev/null || true; }
+# Black screen with the Radeon handed over (handover.py's check, or the power button pressed 3 times: the launcher):
+# exit 75, and the launcher gives the GPU back and starts Windows on the virtual screen.
+if [[ -n $GPU && -f $STATE/no-screen ]]; then
+  say "Windows had no screen with the Radeon ($(head -1 "$STATE/no-screen")): back to the launcher for the virtual screen"
+  exit 75
+fi
 # GPU reset workaround: with the Radeon handed over, a restart inside Windows ends QEMU (-no-reboot) instead of
 # resetting the GPU in place, which AMD iGPUs don't survive. Take the GPU off the PCI bus and back (hostdev.sh
 # gpu-reset), then start Windows again with a fresh QEMU: the vBIOS runs again like at power-on. At most 5 in a row.

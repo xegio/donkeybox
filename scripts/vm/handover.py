@@ -11,13 +11,19 @@
     the VM is paused), then the laptop itself sleeps when that is allowed. Lid opened / laptop awake -> the guest wakes.
     A guest that goes to sleep by itself (Start > Sleep) puts the laptop to sleep too. Battery nearly empty -> Windows
     hibernates (macOS shuts down), so nothing is lost.
+  * Black screen (--screen-check, the launcher with the Radeon handed over): Windows is asked through its guest agent
+    how many screens it drives. None for a few minutes -> Windows is shut down and STATE/no-screen written, so the
+    launcher falls back to the virtual screen. No answer at all proves nothing (the power button is the way out then).
   * Every QMP event goes to a log; the last shutdown's reason goes to STATE/last-shutdown (run-windows.sh restarts
     the VM after a guest restart when the GPU is handed over: see the reset workaround there).
 
 Usage: handover.py --qmp SOCK --state DIR --guest windows|macos [--qga SOCK] [--usb all|drives|none]
                    [--touchpad /dev/input/eventN] [--lid /dev/input/eventN] [--host-suspend yes|no]
                    [--battery-hibernate PERCENT] [--internal VID:PID,...]
-Test hooks (env): DBX_SYS (fake sysfs), DBX_SUSPEND_CMD (instead of systemctl suspend), DBX_POLL (seconds).
+                   [--screen-check yes|no]
+Test hooks (env): DBX_SYS (fake sysfs), DBX_SUSPEND_CMD (instead of systemctl suspend), DBX_POLL (seconds),
+  DBX_SCREEN_BOOT_WAIT / DBX_SCREEN_GRACE / DBX_SCREEN_POLL / DBX_SCREEN_QUIT_WAIT (seconds),
+  DBX_SCREEN_FAKE (a host file holding the screen count, instead of asking Windows: the cloud rig).
 """
 import argparse, fcntl, json, os, select, socket, struct, subprocess, sys, threading, time
 
@@ -144,7 +150,8 @@ class USBHotplug:
         if f"{d['vid']}:{d['pid']}" in self.internal: return False   # already given at start (run-*.sh)
         if self.mode == "drives":                     # Ubuntu desktop: only USB drives plugged in while the VM runs
             return "08" in d["ifc"] and n not in self.start and not mounted_on_host(d)
-        if d["removable"] == "fixed": return False    # the laptop's own (camera etc.): only the ones in --internal
+        # The laptop's own fingerprint reader, cameras, Bluetooth: in --internal (hostdev.sh picks them by kind, not by
+        # the port flags, which nobody has read on this laptop). Anything else goes, even on a port flagged "fixed".
         if d["removable"] == "unknown" and n in self.start and "08" not in d["ifc"]: return False
         return not mounted_on_host(d)
 
@@ -339,6 +346,82 @@ class Power:
                     self.qmp.cmd("system_powerdown")
                 return
 
+class ScreenCheck(threading.Thread):
+    """Is Windows driving a screen? With the Radeon handed over nothing else can tell: QEMU runs on happily while the
+    laptop shows black. Also notes (STATE/qga-seen) that this Windows has a guest agent at all (handover-check and
+    the logs use it)."""
+    PS = ("$n = @(Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction "
+          "SilentlyContinue | Where-Object Active).Count; 'DBX-SCREEN ' + $n")
+    def __init__(self, qmp, qga, power, state, enabled):
+        super().__init__(daemon=True)
+        self.qmp, self.qga, self.power, self.state, self.enabled = qmp, qga, power, state, enabled
+        self.seen_file = os.path.join(state, "qga-seen")
+        self.verdict = None                                 # None | "ok" | "no-screen" | "unknown"
+        e = lambda k, d: float(os.environ.get(k, d))
+        self.boot_wait, self.grace = e("DBX_SCREEN_BOOT_WAIT", "600"), e("DBX_SCREEN_GRACE", "180")
+        self.poll, self.quit_wait = e("DBX_SCREEN_POLL", "15"), e("DBX_SCREEN_QUIT_WAIT", "120")
+
+    def screens(self):
+        fake = os.environ.get("DBX_SCREEN_FAKE")
+        if fake:
+            v = rd(fake); return int(v) if v.isdigit() else None
+        r = self.qga.call("guest-exec", timeout=30, path="powershell.exe", **{"capture-output": True,
+                          "arg": ["-NoProfile", "-NonInteractive", "-Command", self.PS]})
+        pid = (r or {}).get("return", {}).get("pid")
+        if pid is None: return None
+        for _ in range(30):
+            st = (self.qga.call("guest-exec-status", timeout=10, pid=pid) or {}).get("return", {})
+            if st.get("exited"):
+                import base64
+                out = base64.b64decode(st.get("out-data", "")).decode(errors="replace")
+                for w in out.split("DBX-SCREEN ")[1:]:
+                    if w.strip().split()[0].isdigit(): return int(w.strip().split()[0])
+                return None
+            time.sleep(2)
+        return None
+
+    def run(self):
+        had_agent = os.path.exists(self.seen_file)
+        if self.enabled:
+            log("black-screen check on" + ("" if had_agent else " (no guest agent seen in this Windows before)"))
+        t0 = time.time(); alive_at = None; zero_since = None
+        while not self.qmp.closed:
+            if self.power.how:                              # asleep: nothing to ask
+                time.sleep(self.poll); continue
+            alive = self.qga.alive()
+            if alive and not os.path.exists(self.seen_file):
+                open(self.seen_file, "w").write(time.strftime("%F %T") + "\n")
+            if not self.enabled:
+                if alive: return
+                time.sleep(self.poll); continue
+            now = time.time()
+            if alive:
+                alive_at = alive_at or now
+                n = self.screens()
+                if n and n > 0:
+                    self.verdict = "ok"; log(f"black-screen check: Windows drives {n} screen(s)"); return
+                if n == 0:
+                    zero_since = zero_since or now
+                    if now - zero_since >= self.grace:
+                        return self.no_screen(f"Windows has drawn on no screen for {now - zero_since:.0f} s")
+                elif now - alive_at >= self.grace + self.boot_wait:
+                    self.verdict = "unknown"; log("black-screen check: Windows doesn't say how many screens it has: giving up"); return
+            elif alive_at is None and now - t0 >= self.boot_wait and self.verdict is None:
+                # No answer proves nothing (Windows installing updates before sign-in runs no services for a long
+                # time): never shut it down for that. Keep asking; the power button pressed 3 times gets out.
+                self.verdict = "waiting"; log(f"black-screen check: no answer from Windows' guest agent after {now - t0:.0f} s: still waiting")
+            time.sleep(self.poll)
+
+    def no_screen(self, why):
+        self.verdict = "no-screen"
+        log(f"black screen: {why}. Shutting Windows down; the launcher switches to the virtual screen")
+        with open(os.path.join(self.state, "no-screen"), "w") as f: f.write(why + "\n")
+        self.qmp.cmd("system_powerdown")
+        end = time.time() + self.quit_wait
+        while time.time() < end and not self.qmp.closed: time.sleep(1)
+        if not self.qmp.closed:
+            log(f"Windows still running after {self.quit_wait:.0f} s: stopping the VM"); self.qmp.cmd("quit")
+
 # ---------------------------------------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
@@ -349,6 +432,7 @@ def main():
     ap.add_argument("--host-suspend", default="yes", choices=["yes", "no"])
     ap.add_argument("--battery-hibernate", type=int, default=5)
     ap.add_argument("--internal", default="")
+    ap.add_argument("--screen-check", default="no", choices=["yes", "no"])
     a = ap.parse_args()
 
     evlog = open(os.path.join(a.state, "qmp-events.log"), "a")
@@ -364,6 +448,8 @@ def main():
     except OSError: pass
     power = Power(qmp, QGA(a.qga), a.guest, a.host_suspend == "yes", a.battery_hibernate, a.state)
     usb = USBHotplug(qmp, a.usb, [x for x in a.internal.split(",") if x])
+    if a.guest == "windows" and a.qga:
+        ScreenCheck(qmp, power.qga, power, a.state, a.screen_check == "yes").start()
     log(f"hand-over helper for {a.guest}: USB {a.usb}, touchpad {a.touchpad or 'none'}, lid {a.lid or 'none'}, "
         f"laptop sleep {a.host_suspend}, low battery {a.battery_hibernate}%")
 
