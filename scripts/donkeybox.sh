@@ -1166,7 +1166,13 @@ type=$SHARED_PART_TYPE, name=DonkeyBox-Shared" | sfdisk -q "$map" >>"$LOG_FILE" 
   install -D -m 644 "$REPO/scripts/systemd/donkeybox-shared.service" /etc/systemd/system/donkeybox-shared.service
   mkdir -p /etc/donkeybox; echo "SHARED_USER=$LIVE_USER" >/etc/donkeybox/shared.conf
   systemctl daemon-reload; systemctl enable donkeybox-shared.service >>"$LOG_FILE" 2>&1 || true
-  systemctl start donkeybox-shared.service >>"$LOG_FILE" 2>&1 || warn "The shared volume didn't mount yet (it does at the next start)."
+  # Ubuntu reads exFAT with the kernel's exfat module, which lives in linux-modules-extra (the desktop install has
+  # it; a trimmed kernel may not: the cloud rig's didn't, Jan 1).
+  if ! modprobe exfat 2>/dev/null; then
+    run_apt "exFAT support for this kernel" install -y "linux-modules-extra-$(uname -r)" || true
+    modprobe exfat 2>/dev/null || warn "This kernel has no exFAT module: the shared volume won't open in Ubuntu until linux-modules-extra-$(uname -r) is installed (Windows and macOS are fine)."
+  fi
+  systemctl start donkeybox-shared.service >>"$LOG_FILE" 2>&1 || warn "The shared volume didn't mount yet (it does at the next start). See: journalctl -u donkeybox-shared"
   local v; for v in win mac; do shared_key_to "$v"; done
   ok "Shared volume: $(human "$(blockdev --getsize64 "$dev")"), encrypted, exFAT, at /srv/shared (Windows and macOS see it as a drive)"
 }
