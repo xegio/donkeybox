@@ -42,6 +42,7 @@ trap {   # say exactly where it broke, so a photo of the error is enough to fix 
     Write-Host ("DonkeyBox stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red
     Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
     if ($script:Attached) { try { Dismount-DiskImage -ImagePath $script:Attached | Out-Null } catch { } }
+    try { Stop-DbxGame } catch { }
     if ($Log) { try { Stop-Transcript | Out-Null } catch { } }
     break
 }
@@ -210,6 +211,22 @@ function Get-WebView2 {   # Microsoft's WebView2 SDK (NuGet): the browser engine
     Say "Web view parts ready (WebView2 SDK $v)" Green
     return $dir
 }
+# The game and the DonkeyBox window close themselves when the build ends, passed or failed (Beast, Jan 1: three leftover
+# Donkey Kong windows on Gamma after practice builds). Nice first (MAME saves its settings), then for sure.
+function Stop-DbxGame {
+    $ids = @()
+    if ($script:MameProc) { $ids += $script:MameProc.Id }
+    $act = Join-Path $Ui 'active'
+    if (Test-Path $act) { $w = "$(Get-Content $act -ErrorAction SilentlyContinue)".Trim(); if ($w -match '^\d+$') { $ids += [int]$w } }
+    foreach ($id in $ids) {
+        $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if (-not $p) { continue }
+        try { [void]$p.CloseMainWindow() } catch { }
+        if (-not $p.WaitForExit(5000)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+    }
+    Remove-Item $act -Force -ErrorAction SilentlyContinue
+    $script:MameProc = $null
+}
 function Start-DbxWindow([int]$MamePid) {
     try { $wv = Get-WebView2 } catch { $wv = $null; Say "No web view ($($_.Exception.Message)): pages open in your browser instead." Yellow }
     if (-not $wv) { return }
@@ -281,7 +298,7 @@ if (-not $NoGame) {
     $mameArgs = @('dkong', '-rompath', "`"$Work`"", '-artpath', "`"$KitDir\scripts\mame\artwork`"",
                   '-pluginspath', "`"$MameDir\plugins;$KitDir\scripts\mame\plugins`"", '-plugin', 'donkeybox',
                   '-view', '"DonkeyBox Cabinet"', '-uifont', 'Consolas', '-window', '-skip_gameinfo')
-    $mame = Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir -PassThru
+    $mame = Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir -PassThru; $script:MameProc = $mame
     $script:PanelStatus = "Stage 0 (Windows): $job"; Say 'Donkey Kong is up. Play while the stick gets built.' Green
     Start-DbxWindow $mame.Id
 }
@@ -588,6 +605,7 @@ if (-not $LiveOnly) {
         if ($P1 -and (Test-Path "$P1\donkeybox")) { Restore-Msdm $P1 $P2 }
         Export-LaptopDrivers $P2
         Say "Payload refreshed. Live partition untouched." Green
+        Stop-DbxGame
         if ($script:Attached) { Dismount-DiskImage -ImagePath $script:Attached | Out-Null }
         if ($Log) { Stop-Transcript | Out-Null }; return
     }
@@ -661,6 +679,7 @@ $script:PanelStatus = 'Stick ready'
 Say "Stick ready: DONKEYBOX ($P1) + DBXPAYLOAD ($P2)$(if ($P3) { " + DBXMACINST ($P3)" }). DonkeyBox starts by itself in the live session." Green
 if ($script:Missing.Count) { Say "Missing from the payload ($($script:Missing.Count)): the install refuses to start until they're there (-Refresh)." Yellow; $script:Missing | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow } }
 if ($script:Attached) { Dismount-DiskImage -ImagePath $script:Attached | Out-Null; $script:Attached = $null; Say "Disk image detached: $TargetImage" Green }
+Stop-DbxGame   # the build is done: game and window close (Beast, Jan 1)
 if ($Log) { Stop-Transcript | Out-Null }
 
 # ---- 4. One-time boot into the stick (only if you reboot now; answer N for a VirtualBox practice run) ----
