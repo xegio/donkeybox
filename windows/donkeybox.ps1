@@ -33,7 +33,7 @@
 # STATUS: 0.4.0-alpha, UNTESTED on the real laptop. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
 param(
     [switch]$LiveOnly, [switch]$Refresh, [switch]$NoFetch, [string[]]$From = @(),
-    [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8, [int]$MacInstSizeGB = 24,
+    [switch]$NoDrivers, [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8, [int]$MacInstSizeGB = 24,
     [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI, [switch]$NoLocal, [switch]$NoMenu,
     [string]$KitDir = '', [string]$Rom = '', [string]$Log = '', [switch]$NoVerify
 )
@@ -425,6 +425,29 @@ function Save-Keepers {
     $k = @(Get-ChildItem $Keep -Recurse -File).Count
     if ($k) { Say "Kept $k file(s) from the stick (msdm.bin, settings) for after the rebuild" Green }
 }
+# ---- this laptop's own Windows drivers, for the Windows VM (gap list items 8 and 10) ----
+# The stick is built on the laptop's factory Windows, which has every driver for its hardware already: Wi-Fi (MediaTek
+# MT7925: maybe not in Windows' own set, and with the card handed over there is no other network to fetch it with),
+# Bluetooth, Radeon, fingerprint reader, cameras, AMD audio (speakers, microphones). pnputil exports them (third-party
+# drivers only, oemN.inf) to DBXPAYLOAD\private\windows-drivers; the Windows VM installs them in its setup step. Not
+# secret, but Lenovo's/AMD's files: on the stick only, never in the repo. -NoDrivers skips it.
+function Export-LaptopDrivers($P2) {
+    if ($NoDrivers -or -not $P2) { return }
+    $dst = "$P2\private\windows-drivers"
+    $classes = 'NET', 'BLUETOOTH', 'DISPLAY', 'BIOMETRIC', 'CAMERA', 'IMAGE', 'MEDIA', 'HIDCLASS', 'SYSTEM', 'EXTENSION', 'SOFTWARECOMPONENT'
+    $infs = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue |
+        Where-Object { $_.InfName -like 'oem*.inf' -and $classes -contains "$($_.DeviceClass)".ToUpper() } |
+        Select-Object -ExpandProperty InfName -Unique)
+    if (-not $infs.Count) { Say 'No drivers of this laptop to export (not its factory Windows?): the Windows VM gets Windows Update''s' Yellow; return }
+    Remove-Item $dst -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $dst | Out-Null
+    $n = 0
+    foreach ($inf in $infs) {
+        $n++; Set-Panel 'Exporting this laptop''s drivers' ([int](100 * $n / $infs.Count)) "$inf ($n of $($infs.Count))"
+        & pnputil.exe /export-driver $inf "$dst\$($inf -replace '\.inf$','')" 2>&1 | Out-Null
+    }
+    $size = (Get-ChildItem $dst -Recurse -File | Measure-Object Length -Sum).Sum
+    Say "This laptop's drivers for the Windows VM: $($infs.Count) exported ($(Human $size)), Wi-Fi, Radeon, fingerprint, audio among them" Green
+}
 function Restore-Msdm($P1, $P2) {
     $src = if (Test-Path "$Keep\private\msdm.bin") { "$Keep\private\msdm.bin" } elseif (Test-Path $TestMsdm) { $TestMsdm } else { $null }
     if (-not $src) { Say 'No msdm.bin to put back (the live session saves the firmware''s copy on first boot).' Yellow; return }
@@ -563,6 +586,7 @@ if (-not $LiveOnly) {
     }
     if ($Refresh) {
         if ($P1 -and (Test-Path "$P1\donkeybox")) { Restore-Msdm $P1 $P2 }
+        Export-LaptopDrivers $P2
         Say "Payload refreshed. Live partition untouched." Green
         if ($script:Attached) { Dismount-DiskImage -ImagePath $script:Attached | Out-Null }
         if ($Log) { Stop-Transcript | Out-Null }; return
@@ -629,6 +653,7 @@ if ($script:MenuBlock) {   # the menu's choices go last in the stick's conf, so 
 }
 Assert-DbxRealStick $dst
 Restore-Msdm $P1 $(if ($LiveOnly) { $null } else { $P2 })
+if (-not $LiveOnly) { Export-LaptopDrivers $P2 }
 # The dated keep folder stays (a copy of msdm.bin off the stick); only its settings files go.
 foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { Remove-Item "$Keep\$f" -Force -ErrorAction SilentlyContinue }
 

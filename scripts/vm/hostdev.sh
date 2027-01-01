@@ -32,7 +32,8 @@ hd_gpu_find() {
   slot=${g%.*}
   for d in "$DBX_SYS"/bus/pci/devices/"$slot".*; do
     [[ ${d##*/} == "$g" ]] && continue
-    [[ $(hd_rd "$d/class") == 0x0403* ]] || continue
+    # 0x0403: HDMI audio and the HD Audio chip; 0x0480: AMD's audio coprocessor (ACP), the built-in microphones
+    [[ $(hd_rd "$d/class") == 0x0403* || ( $(hd_rd "$d/class") == 0x0480* && $(hd_rd "$d/vendor") == 0x1022 ) ]] || continue
     if hd_group_clean "${d##*/}"; then echo "${d##*/}"; else hd_log "audio ${d##*/} shares its IOMMU group: left with the host"; fi
   done
 }
@@ -45,7 +46,7 @@ hd_group_clean() {
     m=${m##*/}; [[ $m == "$a" ]] && continue
     cls=$(hd_rd "$DBX_SYS/bus/pci/devices/$m/class")
     [[ $cls == 0x0604* ]] && continue                                      # PCI bridge
-    [[ ${m%.*} == "${a%.*}" && ( $cls == 0x03* || $cls == 0x0403* ) ]] && continue   # the GPU's own display/audio
+    [[ ${m%.*} == "${a%.*}" && ( $cls == 0x03* || $cls == 0x0403* || $cls == 0x0480* ) ]] && continue   # the GPU's own display/audio/mics
     return 1
   done
 }
@@ -77,11 +78,11 @@ hd_fb_restore() {
   return 0
 }
 
-hd_gpu_bind() {
+hd_gpu_bind() { [[ $# -gt 0 ]] || return 1; hd_fb_release; hd_pci_bind "$@"; }
+hd_pci_bind() {   # hand PCI functions to vfio-pci (the GPU, the Wi-Fi card)
   local a cur
   [[ $# -gt 0 ]] || return 1
   [[ -n ${DBX_SYS_FAKE:-} ]] || modprobe vfio-pci 2>/dev/null || { hd_log "no vfio-pci module"; return 1; }
-  hd_fb_release
   for a in "$@"; do
     cur=$(hd_driver "$a")
     [[ $cur == vfio-pci ]] && continue
@@ -159,6 +160,20 @@ hd_usb_internal() {
   done
 }
 
+# --- Wi-Fi ----------------------------------------------------------------------------------------------------------
+# The Wi-Fi card (PCI class 0x0280, the MediaTek MT7925 on this laptop), when it is alone in its IOMMU group. Beast
+# (Dec 31): "Everything should be handed to the guest as if it's the guest's own." Windows only (macOS has no driver).
+hd_wifi_find() {
+  local d a
+  for d in "$DBX_SYS"/bus/pci/devices/*; do
+    [[ $(hd_rd "$d/class") == 0x0280* ]] || continue
+    a=${d##*/}
+    if hd_group_clean "$a"; then echo "$a"; return 0; fi
+    hd_log "Wi-Fi $a shares its IOMMU group with other devices: stays with the launcher"
+  done
+  return 1
+}
+
 # --- evdev ----------------------------------------------------------------------------------------------------------
 # Built-in keyboard (PS/2 through the embedded controller), touchpad + TrackPoint (I2C HID: not passable as a device,
 # forwarded as events instead), lid switch.
@@ -184,6 +199,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     gpu-bind) hd_gpu_bind "$@" ;;
     gpu-release) hd_gpu_release "$@" ;;
     gpu-reset) hd_gpu_reset "$@" ;;
+    wifi-find) hd_wifi_find ;;
     vbios) hd_vbios "$@" ;;
     usb-internal) hd_usb_internal "${1:-windows}" ;;
     evdev) hd_evdev ;;

@@ -113,13 +113,28 @@ if [[ -n $FULL ]]; then
   SKIP_USB=${USB_INTERNAL:-$(hd_usb_internal all | cut -f1 | sort -u | tr '\n' ',')}
   for id in "${ids[@]}"; do [[ $id == *:* ]] && args+=(-device "usb-host,bus=dbxxhci.0,vendorid=0x${id%%:*},productid=0x${id##*:}"); done
 fi
+# The Wi-Fi card itself (Beast, Dec 31: everything handed over as the guest's own): Windows sees the real networks,
+# joins new ones itself, and is the only one online (the launcher's own Wi-Fi stops; it needs none). Only from the
+# launcher, only once Windows has the card's driver (WIFI_DRIVER=yes: this laptop's drivers went in at install), and
+# never for an install or a stand-in. WIFI_PASSTHROUGH=no in vm.conf keeps the card with the launcher (virtual network).
+WIFI=""
+if [[ -n $FULL && ${1:-} != --install && ${1:-} != --fake && ${WIFI_PASSTHROUGH:-auto} != no ]] &&
+   [[ ${WIFI_PASSTHROUGH:-auto} == yes || ${WIFI_DRIVER:-no} == yes ]]; then
+  if WIFI=$(hd_wifi_find); then
+    [[ -n ${DBX_SYS_FAKE:-} ]] || systemctl stop iwd 2>/dev/null || true   # the launcher's own Wi-Fi lets go
+    if hd_pci_bind "$WIFI"; then args+=(-device "vfio-pci,host=$WIFI"); echo "Wi-Fi card $WIFI handed to Windows"
+    else hd_gpu_release "$WIFI" >/dev/null 2>&1 || true; [[ -n ${DBX_SYS_FAKE:-} ]] || systemctl start iwd 2>/dev/null || true; WIFI=""
+      echo "Wi-Fi card couldn't be handed over: Windows uses the virtual network"; fi
+  else WIFI=""; fi
+fi
 # OEM key: pass the laptop's own MSDM table. Windows reads the key from it.
 [[ -f $STATE/msdm.bin ]] && args+=(-acpitable "file=$STATE/msdm.bin")
 # Sound: QEMU runs as root, so point it at the desktop user's PipeWire (Pulse) socket; Windows has a built-in HDA driver.
+# hda-duplex: speakers and a microphone (the host's default input). With --gpu the real chips (mics included) are Windows'.
 # Launcher: no PipeWire there, so straight to the sound card (ALSA). With --gpu, Windows has the sound chip itself.
 PULSE=$(ls /run/user/*/pulse/native 2>/dev/null | head -1 || true)
-if [[ -n $PULSE ]]; then args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device ich9-intel-hda -device hda-output,audiodev=snd0)
-elif [[ -n $FULL && -z $GPU && -e /dev/snd/controlC0 ]]; then args+=(-audiodev alsa,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0)
+if [[ -n $PULSE ]]; then args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device ich9-intel-hda -device hda-duplex,audiodev=snd0)
+elif [[ -n $FULL && -z $GPU && -e /dev/snd/controlC0 ]]; then args+=(-audiodev alsa,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0)
 fi
 
 # Disk boots first: empty on the first boot so the installer CD runs; once Windows is on the
@@ -136,7 +151,8 @@ elif [[ ${1:-} == --install ]]; then
          -drive "file=$2,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bus=ide.0,bootindex=1
          -drive "file=$3,media=cdrom,if=none,id=cd1,readonly=on" -device ide-cd,drive=cd1,bus=ide.1)
 else
-  args+=(-nic user,model=virtio-net-pci)
+  if [[ -n $WIFI ]]; then args+=(-nic none)   # the card is Windows' own network; the launcher has none to share
+  else args+=(-nic user,model=virtio-net-pci); fi
   # DonkeyBox Extras disc (ROM + Donkey Kong/Claude installers), read-only.
   [[ -f $STATE/extras.iso ]] && args+=(-drive "file=$STATE/extras.iso,media=cdrom,if=none,id=cdx,readonly=on" -device ide-cd,drive=cdx,bus=ide.2)
   if shared_free; then   # Windows has the VirtIO disk driver (installed with the guest tools)

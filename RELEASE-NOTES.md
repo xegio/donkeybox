@@ -4,6 +4,13 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Wi-Fi card and microphones to Windows; the laptop's own drivers** (Jan 1, gap analysis item 8, Beast's "everything
+  handed to the guest as if it's the guest's own"): from the launcher, Windows gets the MediaTek Wi-Fi card itself
+  (VFIO, only when alone in its IOMMU group) once it has the card's driver; the launcher's Wi-Fi stops and there is no
+  virtual network then. The drivers: the stick builder exports this laptop's own (Wi-Fi, Radeon, fingerprint,
+  cameras, audio) from its factory Windows, and Windows installs them during setup. With the Radeon, the AMD audio
+  coprocessor (built-in microphones) goes along; the virtual sound card now records too. macOS keeps the virtual
+  network (no driver for the card). `tests/test-hostdev.sh`. Not yet run on the laptop.
 - **USB drives reach macOS during its install** (Jan 1, gap analysis item 9): the hand-over helper now runs during
   the macOS install and first-run setup too, where Migration Assistant offers the Time Machine restore. Every USB
   drive goes over, also one plugged in before; never the stick the installer is read from; one Ubuntu mounted goes

@@ -21,4 +21,7 @@ rem battery warning), whatever the answer file says (gap list item 10): copied n
 rem the first start by a one-time task that runs as SYSTEM and removes itself. Skipped when the agent is already there.
 for %%d in (D E F G H I J K L) do if exist "%%d:\virtio-win-guest-tools.exe" if not exist "C:\ProgramData\DonkeyBox\virtio-win-guest-tools.exe" copy /y "%%d:\virtio-win-guest-tools.exe" "C:\ProgramData\DonkeyBox\" >nul
 if exist "C:\ProgramData\DonkeyBox\virtio-win-guest-tools.exe" schtasks /create /f /ru SYSTEM /sc onstart /tn "DonkeyBox guest tools" /tr "C:\ProgramData\DonkeyBox\DonkeyBox-GuestTools.cmd" >nul
+rem This laptop's own drivers (exported from its factory Windows when the stick was built): Wi-Fi, Radeon,
+rem fingerprint reader, cameras, audio. Installed now, so each works the moment the launcher hands it over.
+if exist "%~dp0drivers" pnputil /add-driver "%~dp0drivers\*.inf" /subdirs /install > "C:\ProgramData\DonkeyBox\drivers.log" 2>&1
 exit /b 0

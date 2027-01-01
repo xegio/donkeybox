@@ -800,6 +800,18 @@ p_winiso() {
 
   # Started at each logon (All Users Startup): Donkey Kong from the Extras disc, Claude (see prep_xml.py).
   mkdir -p "$tree/donkeybox"; cp "$REPO"/scripts/vm-extras/DonkeyBox-{Logon,Setup,GuestTools}.cmd "$tree/donkeybox/"
+  # This laptop's own drivers (Wi-Fi, Radeon, fingerprint, audio), exported from its factory Windows when the stick was
+  # built (donkeybox.ps1 Export-LaptopDrivers): Windows installs them in its setup step, so the Wi-Fi card works the
+  # moment it is handed over (it is the only network Windows has then).
+  local drv; drv=$(pl private/windows-drivers)
+  if [[ -d $drv ]] && compgen -G "$drv/*/*.inf" >/dev/null; then
+    cp -a "$drv" "$tree/donkeybox/drivers"
+    : >"$STAGING/downloads/win-laptop-drivers"   # p_win_install notes it in vm.conf (the Wi-Fi hand-over needs it)
+    ok "This laptop's Windows drivers added ($(find "$drv" -name '*.inf' | wc -l) drivers, $(du -sh "$drv" | cut -f1))"
+  else
+    rm -f "$STAGING/downloads/win-laptop-drivers"
+    warn "No drivers from this laptop's factory Windows on the stick: Windows gets Wi-Fi, Radeon and fingerprint drivers from Windows Update only (the Wi-Fi card stays with the launcher until it has one)"
+  fi
   if [[ ${ENABLE_CLAUDE:-yes} == yes ]]; then
     cp "$REPO/scripts/vm-extras/install-claude.ps1" "$tree/donkeybox/"
     [[ ${CLAUDE_DESKTOP:-yes} == yes ]] || : >"$tree/donkeybox/claude-nodesktop"
@@ -1329,6 +1341,10 @@ p_win_install() {
   local w=$(( $(dev_written /dev/vg_win/disk) - w0 ))
   (( w > 10 * 1024**3 )) || die "Windows VM stopped after writing only $(human "$w") (an install writes over 10 GiB). Run DonkeyBox again: it starts Windows over."
   rm -f "$mk"
+  # Windows has this laptop's Wi-Fi driver: the launcher may hand the card over (run-windows.sh, WIFI_PASSTHROUGH=auto).
+  if [[ -f $STAGING/downloads/win-laptop-drivers ]] && ! grep -q '^WIFI_DRIVER=' "$VM_DIR/win/vm.conf"; then
+    echo "WIFI_DRIVER=yes" >>"$VM_DIR/win/vm.conf"
+  fi
   # The built ISO holds the answer file with the Windows password, on the unencrypted staging part (review L1): gone as
   # soon as Windows is in, not at cleanup. fstrim discards the freed blocks on the SSD, the answer file's included.
   rm -f "$STAGING/downloads/Win11_donkeybox_autounattend.iso"; fstrim "$STAGING" >>"$LOG_FILE" 2>&1 || true

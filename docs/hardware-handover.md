@@ -24,7 +24,8 @@ IOMMU). **Not yet run on the ThinkPad.** The Radeon and the built-in screen can 
 | Bluetooth (MediaTek, USB) | Handed over | No driver | Ubuntu keeps it |
 | USB devices plugged in outside | Every one, while plugged in (hot-plug). Never one Linux is using (mounted, or held by an open LUKS/LVM volume: the rehearsal drive) | Same (a Time Machine drive for Migration Assistant). **During the macOS install and first-run setup too**: every USB drive, also one plugged in first, never the stick the installer is read from; one Ubuntu mounted goes over once ejected in Files | **USB drives** plugged in while the VM runs go to it; mice etc. stay with Ubuntu |
 | Shared volume (encrypted, exFAT) | Handed over as a drive (VirtIO disk), opened by the launcher with nothing typed | Same (SATA disk) | Stays with Ubuntu at /srv/shared |
-| Wi-Fi | Stays with the launcher (it carries the VM's network) | Same | Ubuntu |
+| Wi-Fi card (MediaTek MT7925) | **Handed over** (VFIO) once Windows has its driver (this laptop's own drivers, exported from the factory Windows by the stick builder and installed in Windows' setup step: `WIFI_DRIVER=yes` in vm.conf). Windows sees the real networks and joins new ones itself; the launcher's Wi-Fi stops, no virtual network. `WIFI_PASSTHROUGH=no` keeps the card with the launcher | Stays with the launcher (macOS has no driver for it): macOS gets a wired virtual network through it, so a new Wi-Fi network is joined from Ubuntu first | Ubuntu |
+| Microphones | With the Radeon: the audio coprocessor (ACP, the built-in mics) goes with the GPU's audio. Virtual screen / desktop: the virtual sound card records too (hda-duplex, from the host's input) | No microphone yet (QEMU's USB audio plays only) | |
 | Battery level / AC in the guest | Not shown in the guest: QEMU has no virtual battery yet (patches posted upstream, not merged) | Same | |
 | Brightness keys | Work only if Windows' AMD driver owns the panel (GPU handed over). Laptop test | Software screen: no real brightness | Ubuntu |
 
@@ -63,9 +64,10 @@ Linux has mounted is never handed over. The Ubuntu partition stays locked and un
   the power menu, Fast Startup off, password on wake. The VirtIO guest tools (the guest agent) are installed by
   DonkeyBox's own one-time task at the first start (`DonkeyBox-GuestTools.cmd`), whatever the answer file says; the
   hand-over log says "guest agent answered" at each start once it works.
-- Radeon and fingerprint drivers inside Windows: from Windows Update at the first start with internet (Windows
-  installs offline, so not during the install). If Windows Update has none, Lenovo's driver pack for the P14s Gen 6
-  AMD is the fallback, by hand. Rehearsal line: Device Manager shows both without a yellow mark.
+- Drivers inside Windows (Wi-Fi, Radeon, fingerprint, cameras, audio): the stick builder runs on the laptop's factory
+  Windows, which already has them all; it exports them (`pnputil /export-driver`, third-party drivers only) to
+  `DBXPAYLOAD\private\windows-drivers` (`-NoDrivers` skips it), and Windows installs them in its setup step. Without
+  them, Windows Update at the first start online. Rehearsal line: Device Manager shows no yellow mark.
 
 Settings (in the VM's `vm.conf`, optional): `GPU_PASSTHROUGH=auto|no`, `LID_HOST_SUSPEND=auto|yes|no` (auto: the
 laptop sleeps on lid close, except with the GPU handed over until the laptop test proves that), `USB_HOTPLUG=yes|no`,

@@ -22,9 +22,10 @@ mkdir -p "$S/bus/pci" && : >"$S/bus/pci/drivers_probe" && : >"$S/bus/pci/rescan"
 pci 0000:c4:00.0 0x1002 0x030000 10 amdgpu          # Radeon 860M
 pci 0000:c4:00.1 0x1002 0x040300 11 snd_hda_intel   # its HDMI/DP audio
 pci 0000:c4:00.6 0x1022 0x040300 12 snd_hda_intel   # HD Audio (speakers, headphone jack)
+pci 0000:c4:00.5 0x1022 0x048000 15 snd_pci_ps      # audio coprocessor (ACP): the built-in microphones
 pci 0000:c4:00.2 0x1022 0x108000 13 ccp             # PSP: never handed over
 pci 0000:00:08.1 0x1022 0x060400 10                 # a bridge in the GPU's group is fine
-pci 0000:c3:00.0 0x14c3 0x028000 14 mt7925e         # Wi-Fi: never handed over
+pci 0000:c3:00.0 0x14c3 0x028000 14 mt7925e         # Wi-Fi: only with WIFI_DRIVER=yes (run-windows.sh), never by gpu-*
 mkdir -p "$S/devices/platform/simple-framebuffer.0" "$S/bus/platform/drivers/simple-framebuffer" && : >"$S/bus/platform/drivers/simple-framebuffer/unbind"
 ln -s ../../../../devices/platform/simple-framebuffer.0 "$S/bus/platform/drivers/simple-framebuffer/simple-framebuffer.0"
 mkdir -p "$S/class/vtconsole/vtcon1"; echo "(M) frame buffer device" >"$S/class/vtconsole/vtcon1/name"; echo 1 >"$S/class/vtconsole/vtcon1/bind"
@@ -32,7 +33,7 @@ export DBX_SYS=$S DBX_DEV=$t/dev DBX_SYS_FAKE=1 DBX_RESET_WAIT=0
 hd() { bash scripts/vm/hostdev.sh "$@" 2>>"$t/hd.err"; }
 
 out=$(hd gpu-find)
-check "GPU found with its two audio functions, nothing else" '[[ $out == $'"'"'0000:c4:00.0\n0000:c4:00.1\n0000:c4:00.6'"'"' ]]'
+check "GPU found with its audio functions and the microphones' ACP, nothing else" '[[ $out == $'"'"'0000:c4:00.0\n0000:c4:00.1\n0000:c4:00.5\n0000:c4:00.6'"'"' ]]'
 # shellcheck disable=SC2086
 hd gpu-bind $out; rc=$?
 check "bound to vfio-pci (driver_override set, old driver unbound)" '(( rc == 0 )) && [[ $(readlink $S/bus/pci/devices/0000:c4:00.0/driver) == */vfio-pci && $(cat $S/bus/pci/devices/0000:c4:00.0/driver_override) == vfio-pci && $(cat $S/bus/pci/drivers/amdgpu/unbind) == 0000:c4:00.0 ]]'
@@ -49,7 +50,7 @@ check "GPU sharing its IOMMU group with another device is refused (fallback to t
 rm "$S/kernel/iommu_groups/10/devices/0000:c4:00.2"
 ln -sfn ../../../../bus/pci/devices/0000:c4:00.2 "$S/kernel/iommu_groups/12/devices/0000:c4:00.2"
 out=$(hd gpu-find)
-check "audio sharing its group with the PSP stays with the host; GPU + HDMI audio still go" '[[ $out == $'"'"'0000:c4:00.0\n0000:c4:00.1'"'"' ]]'
+check "audio sharing its group with the PSP stays with the host; GPU, HDMI audio, mics still go" '[[ $out == $'"'"'0000:c4:00.0\n0000:c4:00.1\n0000:c4:00.5'"'"' ]]'
 rm "$S/kernel/iommu_groups/12/devices/0000:c4:00.2"
 
 usb() { # usb NAME VID PID REMOVABLE DEVCLASS IFCLASS
@@ -114,6 +115,23 @@ check "  built-in keyboard and TrackPoint grabbed by QEMU (input-linux)" '[[ $q 
 check "  fingerprint, camera and Bluetooth passed by vendor:product" '[[ $q == *"usb-host,bus=dbxxhci.0,vendorid=0x27c6,productid=0x6594"* && $q == *"vendorid=0x04f2,productid=0xb7e1"* && $q == *"vendorid=0x0e8d,productid=0x0717"* ]]'
 check "  sleep/hibernate on (S3, S4) and the guest agent channel" '[[ $q == *"ICH9-LPC.disable_s3=0"* && $q == *"ICH9-LPC.disable_s4=0"* && $q == *"name=org.qemu.guest_agent.0"* ]]'
 check "  QEMU's exit code comes back (0)" '(( rc == 0 ))'
+out=$(hd wifi-find)
+check "Wi-Fi card found (alone in its IOMMU group)" '[[ $out == 0000:c3:00.0 ]]'
+win --fullscreen; q=$(cat "$t/qemu.log")
+check "Windows without its Wi-Fi driver: the card stays with the launcher, virtual network" '[[ $q != *"host=0000:c3:00.0"* && $q == *"user,model=virtio-net-pci"* ]]'
+echo "WIFI_DRIVER=yes" >>"$t/win/vm.conf"
+win --fullscreen; q=$(cat "$t/qemu.log")
+check "Windows with its Wi-Fi driver, from the launcher: the card is Windows' own, no virtual network" '[[ $q == *"vfio-pci,host=0000:c3:00.0"* && $q == *"-nic none"* && $q != *virtio-net-pci* && $(readlink $S/bus/pci/devices/0000:c3:00.0/driver) == */vfio-pci ]]'
+win; q=$(cat "$t/qemu.log")
+check "  from the Ubuntu desktop: never (Ubuntu keeps its Wi-Fi)" '[[ $q != *"host=0000:c3:00.0"* && $q == *virtio-net-pci* ]]'
+echo "WIFI_PASSTHROUGH=no" >>"$t/win/vm.conf"; rm -f "$S/bus/pci/devices/0000:c3:00.0/driver"; ln -sfn ../../drivers/mt7925e "$S/bus/pci/devices/0000:c3:00.0/driver"
+win --fullscreen; q=$(cat "$t/qemu.log")
+check "  WIFI_PASSTHROUGH=no keeps it with the launcher" '[[ $q != *"host=0000:c3:00.0"* ]]'
+sed -i '/^WIFI_/d' "$t/win/vm.conf"
+ln -sfn ../../../../bus/pci/devices/0000:c4:00.2 "$S/kernel/iommu_groups/14/devices/0000:c4:00.2"
+out=$(hd wifi-find); rc=$?
+check "Wi-Fi sharing its IOMMU group (with the PSP) is never handed over" '(( rc != 0 ))'
+rm "$S/kernel/iommu_groups/14/devices/0000:c4:00.2"
 win --fullscreen; q=$(cat "$t/qemu.log")
 check "launcher without GPU: virtual screen, input and USB still handed over" '[[ $q == *virtio-vga* && $q == *"full-screen=on"* && $q != *vfio-pci* && $q == *dbxkbd* && $q == *"vendorid=0x27c6"* ]]'
 win; q=$(cat "$t/qemu.log")
