@@ -85,6 +85,9 @@ laptop sleeps on lid close, except with the GPU handed over until the laptop tes
   the bus and rescanned, a fresh VM started and saw the device again (restart 1 of 5).
   Full run Dec 31, 21:28-22:34 UTC: all 21 checks passed in 66 minutes (`ALL PASSED in 3987 s`). Two levels deep the
   guest agent was too slow to put the guest into S3, so the lid used its fallback and paused the VM.
+  Jan 1 run with the review fixes (01:01-01:49 UTC): all 25 checks passed in 48 minutes, including the black-screen
+  step (first VM: a screen found, nothing done; after the restart: no screen, shut down, stopped, run-windows.sh
+  exit 75), and this time the guest agent's real S3 sleep and resume worked two levels deep too.
 - `tests/nested/guest-sleep.sh`: the lid chain end to end at one level, with a real Linux guest and the real guest
   agent: lid closed, guest into S3, laptop sleep command, lid opened, guest woken and carrying on.
 
