@@ -124,6 +124,7 @@ if [[ -n $FULL ]]; then usb=all; hs=yes; else usb=drives; hs=no; fi
 [[ ${USB_HOTPLUG:-yes} == no ]] && usb=none
 python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest macos --usb "$usb" --touchpad "$TOUCHPAD" \
   --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" --internal "${SKIP_USB:-}" \
+  --battery-warn "${BATTERY_WARN:-15}" --battery-wake "${BATTERY_WAKE_MIN:-30}" \
   2>>"$STATE/handover.log" & HPID=$!
 trap 'kill "$QPID" "$HPID" 2>/dev/null || true' EXIT INT TERM
 rc=0; wait "$QPID" || rc=$?

@@ -328,12 +328,89 @@ def test_usb_flags(tmp):
               not any(c["arguments"].get("hostaddr") == 2 for c in qmp.named("device_add")))
     finally: qmp.close(); p.kill()
 
+def test_lid_and_battery(tmp):
+    """Gap list item 7: lock before sleep, hibernate at lid close when the laptop may not sleep (Radeon handed over),
+    a battery warning before the save, timer wake-ups while asleep, and the hibernation marker (item 10)."""
+    def bat(d, cap, st="Discharging"):
+        os.makedirs(f"{d}/class/power_supply/BAT0", exist_ok=True)
+        for k, v in dict(type="Battery", capacity=str(cap), status=st).items():
+            open(f"{d}/class/power_supply/BAT0/{k}", "w").write(v)
+    def start(tag, args, env=None):
+        sysd = f"{tmp}/sys{tag}"; bat(sysd, 60)
+        qmp = FakeQMP(f"{tmp}/qmp{tag}.sock"); qga = FakeQGA(f"{tmp}/qga{tag}.sock", qmp)
+        state = f"{tmp}/state{tag}"; os.makedirs(state); lid = f"{tmp}/lid{tag}"; os.mkfifo(lid)
+        e = dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.1", DBX_LOCK_WAIT="0.1", DBX_WAKE_SETTLE="0.2",
+                 DBX_SUSPEND_CMD=f"echo slept >>{tmp}/susp{tag}"); e.update(env or {})
+        p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmp{tag}.sock", "--state", state,
+                              "--guest", "windows", "--qga", f"{tmp}/qga{tag}.sock", "--usb", "none", "--lid", lid] + args,
+                             env=e, stderr=open(f"{tmp}/h{tag}.log", "w"))
+        lidw = os.open(lid, os.O_WRONLY); wait(lambda: qmp.named("qmp_capabilities"))
+        return qmp, qga, state, sysd, lidw, p
+    keys = lambda qmp: [[k["data"] for k in c["arguments"]["keys"]] for c in qmp.named("send-key")]
+
+    # 1. The Radeon handed over, laptop sleep off: lid closed -> locked, then Windows hibernates (no S3, no pause).
+    qmp, qga, state, sysd, lidw, p = start("L1", ["--host-suspend", "no", "--lid-off", "hibernate", "--mode", "gpu"])
+    try:
+        os.write(lidw, ev(5, 0, 1) + ev(0, 0, 0))
+        check("Radeon mode, lid closed: Windows locked first (Win+L)", wait(lambda: ["meta_l", "l"] in keys(qmp)))
+        check("Radeon mode, lid closed: Windows hibernates (the laptop then powers off)",
+              wait(lambda: "guest-suspend-disk" in qga.cmds) and "guest-suspend-ram" not in qga.cmds and not qmp.named("stop"))
+        check("  the hibernation is noted with its mode (STATE/hibernated = gpu)",
+              wait(lambda: os.path.exists(f"{state}/hibernated")) and open(f"{state}/hibernated").read().strip() == "gpu")
+        check("  the laptop is not put to sleep", not os.path.exists(f"{tmp}/suspL1"))
+    finally:
+        qmp.close(); p.kill(); os.close(lidw)
+
+    # 2. Laptop sleep allowed: lock, S3, laptop sleeps; timer wake-ups while the lid stays shut; battery drains while
+    #    asleep -> Windows is woken and hibernated.
+    qmp, qga, state, sysd, lidw, p = start("L2", ["--host-suspend", "yes", "--mode", "virtual", "--battery-warn", "15"],
+                                          env=dict(DBX_SUSPEND_LOOP="1", DBX_SUSPEND_CMD=f"sleep 0.3; echo slept >>{tmp}/suspL2"))
+    try:
+        os.write(lidw, ev(5, 0, 1) + ev(0, 0, 0))
+        check("lid closed: Windows locked before it sleeps", wait(lambda: "guest-suspend-ram" in qga.cmds) and ["meta_l", "l"] in keys(qmp))
+        n = lambda: len(open(f"{tmp}/suspL2").read().split()) if os.path.exists(f"{tmp}/suspL2") else 0
+        check("lid still closed after a timer wake-up: the laptop goes back to sleep", wait(lambda: n() >= 2))
+        check("  the guest stays asleep meanwhile", not qmp.named("system_wakeup"))
+        bat(sysd, 4)
+        check("battery low while asleep: the guest is woken and hibernated",
+              wait(lambda: qmp.named("system_wakeup")) and wait(lambda: "guest-suspend-disk" in qga.cmds, 20))
+        k = n(); time.sleep(1.5)
+        check("  and the laptop stops going back to sleep", n() == k)
+    finally:
+        qmp.close(); p.kill(); os.close(lidw)
+
+    # 3. Awake, battery falls to the warning level: one message inside Windows, then the save at 5%.
+    qmp, qga, state, sysd, lidw, p = start("L3", ["--host-suspend", "yes", "--battery-warn", "15"])
+    try:
+        bat(sysd, 14)
+        check("battery 14%: a warning inside Windows (msg.exe through the guest agent)",
+              wait(lambda: getattr(qga, "exec_args", {}).get("path") == "msg.exe", 15))
+        time.sleep(4)
+        check("  shown once", qga.cmds.count("guest-exec") == 1, qga.cmds.count("guest-exec"))
+        check("  nothing saved yet", "guest-suspend-disk" not in qga.cmds)
+    finally:
+        qmp.close(); p.kill(); os.close(lidw)
+
+    # 4. The marker goes once Windows answers again after a start (resumed or restarted).
+    tag = "L4"; sysd = f"{tmp}/sys{tag}"; bat(sysd, 60, "Charging")
+    qmp = FakeQMP(f"{tmp}/qmp{tag}.sock"); qga = FakeQGA(f"{tmp}/qga{tag}.sock", qmp)
+    state = f"{tmp}/state{tag}"; os.makedirs(state); open(f"{state}/hibernated", "w").write("gpu\n")
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmp{tag}.sock", "--state", state,
+                          "--guest", "windows", "--qga", f"{tmp}/qga{tag}.sock", "--usb", "none"],
+                         env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.1", DBX_SCREEN_POLL="0.2"), stderr=open(f"{tmp}/h{tag}.log", "w"))
+    try:
+        check("Windows answers after the start: hibernation marker cleared", wait(lambda: not os.path.exists(f"{state}/hibernated")))
+        check("  the log says the guest agent answered", wait(lambda: "guest agent answered" in open(f"{tmp}/h{tag}.log").read()))
+    finally:
+        qmp.close(); p.kill()
+    for t in ("L1", "L2", "L3"): print(open(f"{tmp}/h{t}.log").read())
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="dbx-handover-")
     try:
         test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_windows_sleep(tmp)
-        test_screen_check(tmp); test_usb_flags(tmp); test_real_qemu(tmp)
+        test_screen_check(tmp); test_usb_flags(tmp); test_lid_and_battery(tmp); test_real_qemu(tmp)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        os.environ.get("KEEP") or shutil.rmtree(tmp, ignore_errors=True)
     print("\n" + (f"{len(FAILS)} FAILED: {FAILS}" if FAILS else "all hand-over checks passed"))
     sys.exit(1 if FAILS else 0)

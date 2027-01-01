@@ -4,6 +4,19 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Lid, sleep and battery made safe** (Jan 1, gap analysis item 7): the guest is locked before it sleeps or pauses
+  (Win+L, Ctrl+Cmd+Q through QEMU's keyboard), so opening the lid always shows a password. With the Radeon handed to
+  Windows the laptop may not sleep yet, so closing the lid hibernates Windows and the laptop powers off instead of
+  staying awake in a bag. While asleep the laptop wakes every 30 minutes (rtcwake) to check the battery and goes back
+  to sleep; at 5% it wakes the guest and saves it. A warning inside Windows at 15%. `tests/test_handover.py`
+  (stand-in QEMU and guest agent). Not yet run on the laptop: the rehearsal proves the one-minute lid checks.
+- **Windows guest ready for the hand-over** (Jan 1, gap analysis item 10): the VirtIO guest tools come from
+  DonkeyBox's own setup step (a one-time SYSTEM task at the first start), whatever the answer file says. Hibernation
+  guard: every hibernation DonkeyBox starts notes the mode (Radeon, virtual screen, Ubuntu desktop); run-windows.sh
+  wakes that Windows only in the same mode and otherwise says where to start it; the launcher picks the matching
+  screen by itself. Hibernate left out of the Start menu (it would skip the note). Radeon and fingerprint drivers:
+  Windows Update at the first start online, Lenovo's pack as the fallback. `tests/test-windows-watchdog.sh`,
+  `tests/test-guest-tools.sh`.
 - **Updating the launcher** (Jan 1, gap analysis item 5): `sudo donkeybox --update-launcher` builds a fresh
   Windows/macOS launcher (today's code, kernel and QEMU from Ubuntu's archive) into the spare slot, checks it (kernel,
   initrd, launcher script, VM scripts, QEMU runs), then swaps labels: the new one is `DBXLAUNCH`, the old one

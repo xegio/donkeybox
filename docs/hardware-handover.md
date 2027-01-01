@@ -14,11 +14,11 @@ IOMMU). **Not yet run on the ThinkPad.** The Radeon and the built-in screen can 
 | GPU's HDMI audio + the HD Audio chip (speakers, headphone jack) | Handed over with the GPU (only functions alone in their IOMMU group) | Virtual sound card (USB audio, through ALSA) | Virtual sound through PipeWire |
 | Built-in keyboard, TrackPoint | Grabbed by QEMU (input-linux): real keys, nothing reaches Linux | Same | Ubuntu keeps them |
 | Touchpad (I2C, can't be handed over as a device) | Forwarded as a mouse: move, tap = click, two-finger tap = right click, two-finger scroll. No Windows gestures | Same. No Mac gestures | Ubuntu keeps it |
-| Lid | Close: Windows sleeps (S3, through its guest agent), then the laptop sleeps. Open: both wake | Close: VM paused, laptop sleeps. Open: carries on | Ubuntu's own |
+| Lid | Close: Windows is locked (Win+L), then sleeps (S3, through its guest agent) and the laptop sleeps, waking every 30 min to check the battery. **With the Radeon handed over** (laptop sleep not proven with it yet): Windows hibernates and the laptop powers off. Open: both wake, at the password prompt | Close: macOS is locked (Ctrl+Cmd+Q), VM paused, laptop sleeps (same timer). Open: carries on at the lock screen | Ubuntu's own |
 | Power button | Short press: clean Windows shutdown, then power off. **3 presses within 5 s with the Radeon handed over: "I see nothing"**, Windows shuts down (stopped after 60 s) and starts again on the virtual screen. Long press: off | Short press: clean shutdown. Long press: off | Ubuntu's own |
-| Sleep from the Start menu | Windows sleeps, the laptop follows, any key/lid wakes both | macOS sleep in a VM is unreliable: use the lid | n/a |
-| Hibernation | Works (Windows' own, onto its disk). The laptop powers off; the next Windows boot resumes it | No (shut down instead) | n/a |
-| Battery nearly empty (5%) | Windows hibernates | Clean shutdown | Ubuntu's own |
+| Sleep from the Start menu | Windows sleeps, the laptop follows, any key/lid wakes both; waking asks for the password | macOS sleep in a VM is unreliable: use the lid | n/a |
+| Hibernation | DonkeyBox's own (lid with the Radeon, low battery); not in the Start menu. The laptop powers off; the next start resumes it, **only in the same mode** (Radeon, virtual screen, or Ubuntu desktop): started another way, run-windows.sh refuses with a message saying where to start it (exit 76) | No (shut down instead) | n/a |
+| Battery low | 15%: a warning inside Windows (`BATTERY_WARN`). 5%: Windows hibernates (`BATTERY_HIBERNATE`), also when it happens while the laptop sleeps | 5%: clean shutdown (no warning inside macOS: it doesn't see the battery yet) | Ubuntu's own |
 | Fingerprint reader (Goodix 27c6:6594) | Handed over (USB): Windows Hello | No driver | Ubuntu keeps it |
 | Cameras (RGB, IR) | Handed over (USB): Hello face, calls | RGB camera handed over (USB) | Ubuntu keeps them |
 | Bluetooth (MediaTek, USB) | Handed over | No driver | Ubuntu keeps it |
@@ -59,12 +59,18 @@ Linux has mounted is never handed over. The Ubuntu partition stays locked and un
 - GPU reset workaround: AMD iGPUs don't reset cleanly. With the GPU handed over QEMU runs with `-no-reboot`; a
   Windows restart ends QEMU, the GPU is taken off the PCI bus and rescanned, and Windows starts with a fresh QEMU
   (at most 5 in a row). A shutdown powers the laptop off, so every cold boot starts the GPU from scratch.
-- Windows side (`DonkeyBox-Setup.cmd`): hibernation on and shown in the power menu, Fast Startup off. The guest
-  agent comes with the VirtIO guest tools (already installed).
+- Windows side (`DonkeyBox-Setup.cmd`, run by every answer file, Beast's own included): hibernation on but not in
+  the power menu, Fast Startup off, password on wake. The VirtIO guest tools (the guest agent) are installed by
+  DonkeyBox's own one-time task at the first start (`DonkeyBox-GuestTools.cmd`), whatever the answer file says; the
+  hand-over log says "guest agent answered" at each start once it works.
+- Radeon and fingerprint drivers inside Windows: from Windows Update at the first start with internet (Windows
+  installs offline, so not during the install). If Windows Update has none, Lenovo's driver pack for the P14s Gen 6
+  AMD is the fallback, by hand. Rehearsal line: Device Manager shows both without a yellow mark.
 
 Settings (in the VM's `vm.conf`, optional): `GPU_PASSTHROUGH=auto|no`, `LID_HOST_SUSPEND=auto|yes|no` (auto: the
 laptop sleeps on lid close, except with the GPU handed over until the laptop test proves that), `USB_HOTPLUG=yes|no`,
-`USB_INTERNAL=vid:pid,...` (replaces the automatic list), `BATTERY_HIBERNATE=5`. The GOP ROM goes in
+`USB_INTERNAL=vid:pid,...` (replaces the automatic list), `BATTERY_HIBERNATE=5`, `BATTERY_WARN=15`,
+`BATTERY_WAKE_MIN=30` (0: no timer wake-ups while asleep), `LID_NO_SLEEP=hibernate|none` (Radeon mode, lid closed). The GOP ROM goes in
 `STATE/gpu/gop.rom` (see below).
 
 ## Proven in the cloud (Dec 31)

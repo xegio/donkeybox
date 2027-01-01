@@ -19,7 +19,8 @@
 
 Usage: handover.py --qmp SOCK --state DIR --guest windows|macos [--qga SOCK] [--usb all|drives|none]
                    [--touchpad /dev/input/eventN] [--lid /dev/input/eventN] [--host-suspend yes|no]
-                   [--battery-hibernate PERCENT] [--internal VID:PID,...]
+                   [--battery-hibernate PERCENT] [--battery-warn PERCENT] [--battery-wake MINUTES]
+                   [--lid-off hibernate|none] [--mode gpu|virtual|desktop] [--internal VID:PID,...]
                    [--screen-check yes|no]
 Test hooks (env): DBX_SYS (fake sysfs), DBX_SUSPEND_CMD (instead of systemctl suspend), DBX_POLL (seconds),
   DBX_SCREEN_BOOT_WAIT / DBX_SCREEN_GRACE / DBX_SCREEN_POLL / DBX_SCREEN_QUIT_WAIT (seconds),
@@ -273,20 +274,33 @@ def ensure_mouse(qmp):
 
 # ---------------------------------------------------------------------------------------------------------------------
 class Power:
-    """Lid, guest sleep, laptop sleep, low battery."""
-    def __init__(self, qmp, qga, guest, host_suspend, battery_pct, state):
+    """Lid, guest sleep, laptop sleep, low battery (item 7 of the Dec 31 gap list).
+
+    Lid closed: the guest is locked first (Win+L / Ctrl+Cmd+Q through QEMU's keyboard), so opening the lid always
+    shows a password prompt, then it sleeps (Windows S3 through its agent; otherwise the VM is paused). Then:
+      - laptop sleep allowed (host_suspend): the laptop sleeps, waking on a timer every wake_min minutes to check the
+        battery, and goes back to sleep while the lid stays shut;
+      - laptop sleep not allowed (lid_off == "hibernate": Windows with the Radeon, until laptop sleep is proven with
+        it): Windows hibernates and the laptop powers off, so it never cooks in a bag. No agent: a clean shut-down.
+    Battery: a warning inside Windows at warn_pct, then at battery_pct Windows hibernates (macOS shuts down).
+    Every hibernation DonkeyBox starts writes STATE/hibernated (the mode it ran in): run-windows.sh and the launcher
+    start that Windows again only in the same mode (the hibernation guard, item 10)."""
+    def __init__(self, qmp, qga, guest, host_suspend, battery_pct, state, warn_pct=15, lid_off="none", mode="",
+                 wake_min=30):
         self.qmp, self.qga, self.guest, self.host_suspend = qmp, qga, guest, host_suspend
-        self.battery_pct, self.state = battery_pct, state
-        self.how = None                                     # None | "guest" (guest is in S3) | "paused"
+        self.battery_pct, self.state, self.warn_pct, self.lid_off = battery_pct, state, warn_pct, lid_off
+        self.mode, self.wake_min = mode, wake_min
+        self.how = None                                     # None | "guest" (guest is in S3) | "paused" | "off"
         self.suspend_evt = threading.Event()
-        self.lid_closed = False; self.low_done = False
+        self.lid_closed = False; self.low_done = False; self.warned = False
+        self.sleeper = None; self.again = False
 
     def on_event(self, name, data):
         if name == "SUSPEND":
             self.suspend_evt.set()
             if self.how is None:                            # the guest went to sleep by itself (Start > Sleep)
                 self.how = "guest"; log("guest went to sleep by itself")
-                threading.Thread(target=self._host_sleep_then_wake, daemon=True).start()
+                self._start_sleeper()
         elif name == "WAKEUP":
             if self.how == "guest": self.how = None
 
@@ -296,9 +310,29 @@ class Power:
         if closed: self.sleep()
         else: self.wake("lid opened")
 
+    def lock(self):
+        keys = ["meta_l", "l"] if self.guest == "windows" else ["ctrl", "meta_l", "q"]
+        r = self.qmp.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in keys])
+        log(f"guest locked ({'+'.join(keys)})" + ("" if "return" in r else f" (QMP: {r['error'].get('desc')})"))
+        time.sleep(float(os.environ.get("DBX_LOCK_WAIT", "2")))   # let the lock screen come up before sleeping
+
+    def hibernate(self, why):
+        """Windows saves itself to its disk and powers off (QEMU quits, the launcher powers the laptop off)."""
+        if self.guest == "windows" and self.qga.alive():
+            log(f"{why}: Windows hibernates (saved to its disk, then the laptop powers off)")
+            with open(os.path.join(self.state, "hibernated"), "w") as f: f.write((self.mode or "unknown") + "\n")
+            self.qga.call("guest-suspend-disk", expect_reply=False)
+            self.how = "off"
+        else:
+            log(f"{why}: shutting the guest down cleanly")
+            self.qmp.cmd("system_powerdown")
+
     def sleep(self):
         if self.how: return
-        log("lid closed: putting the guest to sleep")
+        log("lid closed: locking the guest, then putting it to sleep")
+        self.lock()
+        if not self.host_suspend and self.lid_off == "hibernate":
+            self.hibernate("lid closed, laptop sleep not allowed in this mode"); return
         ok = False
         if self.guest == "windows" and self.qga.alive():
             self.suspend_evt.clear(); self.how = "guest"
@@ -309,42 +343,88 @@ class Power:
         if not ok:
             r = self.qmp.cmd("stop"); self.how = "paused"
             log("VM paused" + ("" if "return" in r else f" (QMP: {r['error'].get('desc')})"))
-        self._host_sleep_then_wake()
+        self._start_sleeper()
+
+    def _start_sleeper(self):
+        # In its own thread: the main loop must keep reading the lid while the laptop sleeps and wakes.
+        if self.sleeper and self.sleeper.is_alive(): self.again = True; return   # it sleeps once more
+        self.again = False
+        self.sleeper = threading.Thread(target=self._host_sleep_then_wake, daemon=True); self.sleeper.start()
+
+    def _suspend_cmd(self):
+        cmd = os.environ.get("DBX_SUSPEND_CMD")
+        if cmd: return cmd
+        if self.wake_min > 0 and subprocess.call("command -v rtcwake >/dev/null", shell=True) == 0:
+            return f"rtcwake -m mem -s {self.wake_min * 60}"   # blocks until the laptop is awake again
+        return "systemctl suspend"
 
     def _host_sleep_then_wake(self):
         if not self.host_suspend:
             log("laptop stays awake (host sleep is off for this mode: see LID_HOST_SUSPEND)"); return
-        cmd = os.environ.get("DBX_SUSPEND_CMD", "systemctl suspend")
-        log(f"laptop going to sleep ({cmd})")
-        t0 = time.time()
-        rc = subprocess.call(cmd, shell=True)
-        while time.time() - t0 < 2: time.sleep(0.2)        # systemctl suspend returns at once; resume shows as time
-        log(f"laptop sleep command ended (rc {rc})")
-        if not self.lid_closed: self.wake("laptop woke up")
+        while True:
+            cmd = self._suspend_cmd()
+            log(f"laptop going to sleep ({cmd})")
+            t0 = time.time()
+            rc = subprocess.call(cmd, shell=True)
+            while time.time() - t0 < 2: time.sleep(0.2)    # systemctl suspend returns at once; resume shows as time
+            log(f"laptop sleep command ended (rc {rc})")
+            time.sleep(float(os.environ.get("DBX_WAKE_SETTLE", "1")))   # the lid event, if any, lands first
+            if self.again and self.how == "guest":         # the guest went to sleep again meanwhile
+                self.again = False; continue
+            if not self.lid_closed or self.how is None:
+                if self.how not in (None, "off"): self.wake("laptop woke up")
+                return
+            if not (cmd.startswith("rtcwake") or os.environ.get("DBX_SUSPEND_LOOP")):
+                return                                     # no timer: only the lid or the power button wakes it
+            if self.battery(asleep=True): return           # low: the guest was woken and saved
+            log("lid still closed: back to sleep")
 
     def wake(self, why):
         if self.how == "guest":
             r = self.qmp.cmd("system_wakeup"); log(f"{why}: waking the guest ({'ok' if 'return' in r else r['error'].get('desc')})")
         elif self.how == "paused":
             r = self.qmp.cmd("cont"); log(f"{why}: VM running again ({'ok' if 'return' in r else r['error'].get('desc')})")
-        self.how = None
+        if self.how != "off": self.how = None
 
-    def battery(self):
-        if self.low_done or self.battery_pct <= 0: return
-        for b in sorted(os.listdir(os.path.join(SYS, "class/power_supply"))) if os.path.isdir(os.path.join(SYS, "class/power_supply")) else []:
-            p = os.path.join(SYS, "class/power_supply", b)
+    def reading(self):
+        base = os.path.join(SYS, "class/power_supply")
+        for b in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            p = os.path.join(base, b)
             if rd(p + "/type") != "Battery": continue
             cap, st = rd(p + "/capacity"), rd(p + "/status")
-            if cap.isdigit() and int(cap) <= self.battery_pct and st == "Discharging":
-                self.low_done = True
-                if self.how: self.wake("battery low")
-                if self.guest == "windows" and self.qga.alive():
-                    log(f"battery {cap}%: Windows hibernates (saved to its disk, the laptop then powers off)")
-                    self.qga.call("guest-suspend-disk", expect_reply=False)
-                else:
-                    log(f"battery {cap}%: shutting the guest down cleanly")
-                    self.qmp.cmd("system_powerdown")
-                return
+            if cap.isdigit(): return int(cap), st
+        return None, ""
+
+    def warn(self, cap):
+        self.warned = True
+        msg = f"Battery {cap}%. Plug the charger in: at {self.battery_pct}% DonkeyBox saves Windows and powers the laptop off."
+        if self.guest == "windows" and self.qga.alive():
+            self.qga.call("guest-exec", path="msg.exe", arg=["*", "/TIME:120", msg])
+            log(f"battery {cap}%: warning shown in Windows")
+        else:
+            log(f"battery {cap}%: low (macOS shows its own battery warning only once it sees the battery: item 8)")
+
+    def battery(self, asleep=False):
+        """Returns True when the low-battery action ran."""
+        if self.low_done or self.battery_pct <= 0 or self.how == "off": return False
+        cap, st = self.reading()
+        if cap is None: return False
+        if st != "Discharging":
+            if cap > self.warn_pct: self.warned = False
+            return False
+        if cap <= self.battery_pct:
+            self.low_done = True
+            if self.how: self.wake("battery low")
+            if self.how == "guest" and self.guest == "windows":
+                self.suspend_evt.clear()
+                for _ in range(30):                        # Windows takes a moment to answer after S3
+                    if self.qga.alive(): break
+                    time.sleep(1)
+            self.hibernate(f"battery {cap}%")
+            return True
+        if cap <= self.warn_pct and not self.warned and not asleep and not self.how:
+            self.warn(cap)
+        return False
 
 class ScreenCheck(threading.Thread):
     """Is Windows driving a screen? With the Radeon handed over nothing else can tell: QEMU runs on happily while the
@@ -384,13 +464,18 @@ class ScreenCheck(threading.Thread):
         had_agent = os.path.exists(self.seen_file)
         if self.enabled:
             log("black-screen check on" + ("" if had_agent else " (no guest agent seen in this Windows before)"))
-        t0 = time.time(); alive_at = None; zero_since = None
+        t0 = time.time(); alive_at = None; zero_since = None; agent_logged = False
         while not self.qmp.closed:
             if self.power.how:                              # asleep: nothing to ask
                 time.sleep(self.poll); continue
             alive = self.qga.alive()
+            if alive and not agent_logged:
+                agent_logged = True; log("guest agent answered")
             if alive and not os.path.exists(self.seen_file):
                 open(self.seen_file, "w").write(time.strftime("%F %T") + "\n")
+            hib = os.path.join(self.state, "hibernated")
+            if alive and os.path.exists(hib) and not self.power.how:   # Windows is up again: resumed or rebooted
+                os.unlink(hib); log("Windows answers again: hibernation marker cleared")
             if not self.enabled:
                 if alive: return
                 time.sleep(self.poll); continue
@@ -431,6 +516,10 @@ def main():
     ap.add_argument("--touchpad", default=""); ap.add_argument("--lid", default="")
     ap.add_argument("--host-suspend", default="yes", choices=["yes", "no"])
     ap.add_argument("--battery-hibernate", type=int, default=5)
+    ap.add_argument("--battery-warn", type=int, default=15)
+    ap.add_argument("--lid-off", default="none", choices=["hibernate", "none"])
+    ap.add_argument("--mode", default="", help="gpu | virtual | desktop: written into STATE/hibernated")
+    ap.add_argument("--battery-wake", type=int, default=30, help="minutes between battery checks while asleep")
     ap.add_argument("--internal", default="")
     ap.add_argument("--screen-check", default="no", choices=["yes", "no"])
     a = ap.parse_args()
@@ -446,12 +535,13 @@ def main():
     qmp = QMP(a.qmp, on_event); qmp.connect()
     try: os.unlink(os.path.join(a.state, "last-shutdown"))
     except OSError: pass
-    power = Power(qmp, QGA(a.qga), a.guest, a.host_suspend == "yes", a.battery_hibernate, a.state)
+    power = Power(qmp, QGA(a.qga), a.guest, a.host_suspend == "yes", a.battery_hibernate, a.state,
+                  warn_pct=a.battery_warn, lid_off=a.lid_off, mode=a.mode, wake_min=a.battery_wake)
     usb = USBHotplug(qmp, a.usb, [x for x in a.internal.split(",") if x])
     if a.guest == "windows" and a.qga:
         ScreenCheck(qmp, power.qga, power, a.state, a.screen_check == "yes").start()
     log(f"hand-over helper for {a.guest}: USB {a.usb}, touchpad {a.touchpad or 'none'}, lid {a.lid or 'none'}, "
-        f"laptop sleep {a.host_suspend}, low battery {a.battery_hibernate}%")
+        f"laptop sleep {a.host_suspend}, lid without sleep {a.lid_off}, battery warn {a.battery_warn}% / save {a.battery_hibernate}%")
 
     fds = {}
     tp = None

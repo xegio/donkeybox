@@ -17,6 +17,7 @@ step "battery charge limit" bash tests/test-battery.sh
 step "first-login setup and its undo" bash tests/test-late-install.sh
 step "Copy from old drive (launcher + real rsync)" bash tests/test-ssd-copy.sh
 step "Windows VM watchdog" bash tests/test-windows-watchdog.sh
+step "Windows guest tools, lock on wake, Hibernate left to DonkeyBox" bash tests/test-guest-tools.sh
 step "guest can't reach its own control port (item 6)" bash tests/test-qmp-isolation.sh
 step "rehearsal: USB drive only, boot list put back (item 1)" bash tests/test-rehearsal.sh
 step "launcher update: A/B slots, the way back (item 5)" bash tests/test-launcher-update.sh

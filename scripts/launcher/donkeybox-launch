@@ -152,8 +152,11 @@ gpu_try() {
   [[ $vm == windows && $GPU_PASSTHROUGH != no && ${#fake[@]} -eq 0 ]] || return 1
   [[ $v_hw =~ ^(none|)$ || -n $GPU_PCI ]] || return 1          # nested: only the test rig, with its stand-in device
   local tries; tries=$(cat "/var/lib/donkeybox/$v/gpu-tries" 2>/dev/null || echo 0)
-  local k=""
-  if (( tries >= 2 )); then
+  local k="" hib; hib=$(head -c 20 "/var/lib/donkeybox/$v/hibernated" 2>/dev/null | tr -cd 'a-z')
+  # A hibernated Windows wakes on the hardware it went to sleep with (run-windows.sh refuses anything else).
+  if [[ $hib == virtual ]]; then lsay "Windows was hibernated on the virtual screen: starting it there again"; return 1; fi
+  if [[ $hib == gpu ]]; then lsay "Windows was hibernated with the Radeon: handing it over again"; tries=0
+  elif (( tries >= 2 )); then
     if ! grep -q '^TEST_PIN=' /etc/donkeybox/launcher.conf 2>/dev/null &&
        read -r -s -n 1 -t 3 -p "Windows uses the virtual screen (the Radeon hand-over is off after starts that failed). Press R to try the Radeon again..." k &&
        [[ $k == [rR] ]]; then
@@ -161,7 +164,7 @@ gpu_try() {
     else
       echo; lsay "GPU hand-over off: $tries unclean runs (gpu-tries); R at the prompt or a clean Radeon run re-arms it"; return 1
     fi
-  elif ! grep -q '^TEST_PIN=' /etc/donkeybox/launcher.conf 2>/dev/null; then
+  elif ! grep -q '^TEST_PIN=' /etc/donkeybox/launcher.conf 2>/dev/null && [[ $hib != gpu ]]; then
     if read -r -s -n 1 -t 3 -p "Windows takes over the screen now. Press any key for the virtual screen instead..." _; then
       echo; lsay "GPU hand-over skipped: key pressed"; return 1
     fi; echo
@@ -201,6 +204,7 @@ if [[ -z $GPU_FNS ]]; then
   else export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1; fi
   cage -s -- "$VMDIR/run-$vm.sh" --fullscreen "${fake[@]}" || rc=$?
 fi
+(( rc == 76 )) && fail "Windows is hibernated and was saved in another mode (from the Ubuntu desktop, or with the Radeon that could not be handed over now). launcher.log says how to start it."
 (( rc == 0 )) || fail "the ${vm^} VM stopped with an error (rc $rc)."
 lsay "${vm^} VM shut down: powering off"
 [[ -e /dev/mapper/donkeybox-shared ]] && cryptsetup close donkeybox-shared

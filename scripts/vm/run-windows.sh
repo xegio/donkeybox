@@ -25,6 +25,21 @@ source "$STATE/vm.conf"
 # shellcheck source=hostdev.sh
 source "$HERE/hostdev.sh"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "Windows VM is already running." >&2; exit 1; }
+# Hibernation guard (gap list item 10): a Windows that DonkeyBox hibernated wakes only on the same virtual hardware.
+# gpu = launcher with the Radeon, virtual = launcher on the virtual screen, desktop = the Ubuntu desktop (no shared
+# drive, no built-in devices). Started another way it would find devices gone that it had open. Exit 76 = refused.
+MODE=desktop; [[ -n $FULL ]] && MODE=virtual; [[ -n $GPU ]] && MODE=gpu
+if [[ ${1:-} != --install && -f $STATE/hibernated ]]; then
+  HMODE=$(head -c 20 "$STATE/hibernated" | tr -cd 'a-z')
+  if [[ -n $HMODE && $HMODE != unknown && $HMODE != "$MODE" && ${DONKEYBOX_IGNORE_HIBERNATE:-} != yes ]]; then
+    case $HMODE in
+      desktop) where="from the Ubuntu desktop" ;; gpu) where="from the boot menu, with the laptop's screen handed over" ;;
+      *) where="from the boot menu, on the virtual screen" ;; esac
+    echo "Windows is hibernated: it was saved while running $where. Start it $where to pick up where it left off." >&2
+    echo "(DONKEYBOX_IGNORE_HIBERNATE=yes starts it anyway: Windows may then lose what it had open on the devices that are gone.)" >&2
+    exit 76
+  fi
+fi
 
 mkdir -p "$STATE/tpm"; rm -f "$STATE/swtpm.sock"   # a stale socket from an earlier try blocks swtpm
 # 9>&-: swtpm must not inherit the lock. It outlives QEMU for a moment, and the frozen-boot retry below re-runs this
@@ -163,8 +178,11 @@ if [[ ${1:-} != --install ]]; then
   if [[ -n $FULL ]]; then usb=all; hs=yes; [[ -n $GPU ]] && hs=no; else usb=drives; hs=no; fi
   [[ ${LID_HOST_SUSPEND:-auto} =~ ^(yes|no)$ ]] && hs=$LID_HOST_SUSPEND
   [[ ${USB_HOTPLUG:-yes} == no ]] && usb=none
+  # Lid closed where the laptop may not sleep (the Radeon handed over): Windows hibernates and the laptop powers off.
+  lo=none; [[ -n $GPU && $hs == no ]] && lo=${LID_NO_SLEEP:-hibernate}
   python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest windows --qga "$STATE/qga.sock" --usb "$usb" \
     --touchpad "$TOUCHPAD" --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" \
+    --battery-warn "${BATTERY_WARN:-15}" --battery-wake "${BATTERY_WAKE_MIN:-30}" --lid-off "$lo" --mode "$MODE" \
     --internal "${SKIP_USB:-}" --screen-check "$([[ -n $GPU ]] && echo yes || echo no)" 2>>"$STATE/handover.log" & HPID=$!
 fi
 trap 'kill "$QPID" ${HPID:+"$HPID"} 2>/dev/null || true' EXIT INT TERM
