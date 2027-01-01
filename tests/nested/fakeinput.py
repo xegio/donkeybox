@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Rig only: a "Lid Switch" and a touchpad made with uinput inside the outer VM, so the launcher-side code finds them
-by name exactly as on the ThinkPad. Commands, one per line on the FIFO given as argument: lid 1 | lid 0 | swipe | tap."""
+by name exactly as on the ThinkPad. Commands, one per line on the FIFO given as argument:
+lid 1 | lid 0 | swipe | tap | vol (the volume-up key) | bright (brightness up) | touch (a finger tap on the screen)."""
 import fcntl, os, struct, sys, time
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT, UI_SET_SWBIT, UI_DEV_CREATE = 0x40045564, 0x40045565, 0x40045567, 0x4004556d, 0x5501
 EV_SYN, EV_KEY, EV_ABS, EV_SW = 0, 1, 3, 5
@@ -23,7 +24,9 @@ def emit(fd, *evs):
 
 lid = make("Lid Switch", [EV_SW], sws=[0])
 tp = make("Rig Touchpad", [EV_KEY, EV_ABS], keys=[0x110, 0x14a, 0x145, 0x14d], abs_axes=[0, 1])
-print("fakeinput: Lid Switch and Rig Touchpad created", flush=True)
+keys = make("ThinkPad Extra Buttons", [EV_KEY], keys=[113, 114, 115, 224, 225, 248])
+ts = make("Rig TouchScreen", [EV_KEY, EV_ABS], keys=[0x14a], abs_axes=[0, 1])
+print("fakeinput: Lid Switch, Rig Touchpad, ThinkPad Extra Buttons and Rig TouchScreen created", flush=True)
 while True:
     with open(sys.argv[1]) as f:
         for line in f:
@@ -36,4 +39,10 @@ while True:
                 emit(tp, (EV_KEY, 0x14a, 0), (EV_KEY, 0x145, 0))
             elif cmd[0] == "tap":
                 emit(tp, (EV_KEY, 0x14a, 1), (EV_KEY, 0x145, 1)); emit(tp, (EV_KEY, 0x14a, 0), (EV_KEY, 0x145, 0))
+            elif cmd[0] in ("vol", "bright"):
+                k = 115 if cmd[0] == "vol" else 225
+                emit(keys, (EV_KEY, k, 1)); emit(keys, (EV_KEY, k, 0))
+            elif cmd[0] == "touch":
+                emit(ts, (EV_ABS, 0, 1500), (EV_ABS, 1, 1500), (EV_KEY, 0x14a, 1)); time.sleep(0.05)
+                emit(ts, (EV_KEY, 0x14a, 0))
             print("fakeinput:", line.strip(), flush=True)
