@@ -33,7 +33,7 @@
 # STATUS: 0.4.0-alpha, UNTESTED on the real laptop. Build with tools/bundle.sh; dist/donkeybox.ps1 is the one to use.
 param(
     [switch]$LiveOnly, [switch]$Refresh, [switch]$NoFetch, [string[]]$From = @(),
-    [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8, [int]$MacInstSizeGB = 24,
+    [switch]$NoDrivers, [int]$TargetDisk = -1, [string]$TargetImage = '', [int]$ImageSizeGB = 240, [int]$LiveSizeGB = 8, [int]$MacInstSizeGB = 24,
     [switch]$Yes, [switch]$NoReboot, [switch]$NoGame, [switch]$AI, [switch]$NoLocal, [switch]$NoMenu,
     [string]$KitDir = '', [string]$Rom = '', [string]$Log = '', [switch]$NoVerify
 )
@@ -42,6 +42,7 @@ trap {   # say exactly where it broke, so a photo of the error is enough to fix 
     Write-Host ("DonkeyBox stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red
     Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
     if ($script:Attached) { try { Dismount-DiskImage -ImagePath $script:Attached | Out-Null } catch { } }
+    try { Stop-DbxGame } catch { }
     if ($Log) { try { Stop-Transcript | Out-Null } catch { } }
     break
 }
@@ -210,6 +211,22 @@ function Get-WebView2 {   # Microsoft's WebView2 SDK (NuGet): the browser engine
     Say "Web view parts ready (WebView2 SDK $v)" Green
     return $dir
 }
+# The game and the DonkeyBox window close themselves when the build ends, passed or failed (Beast, Jan 1: three leftover
+# Donkey Kong windows on Gamma after practice builds). Nice first (MAME saves its settings), then for sure.
+function Stop-DbxGame {
+    $ids = @()
+    if ($script:MameProc) { $ids += $script:MameProc.Id }
+    $act = Join-Path $Ui 'active'
+    if (Test-Path $act) { $w = "$(Get-Content $act -ErrorAction SilentlyContinue)".Trim(); if ($w -match '^\d+$') { $ids += [int]$w } }
+    foreach ($id in $ids) {
+        $p = Get-Process -Id $id -ErrorAction SilentlyContinue
+        if (-not $p) { continue }
+        try { [void]$p.CloseMainWindow() } catch { }
+        if (-not $p.WaitForExit(5000)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+    }
+    Remove-Item $act -Force -ErrorAction SilentlyContinue
+    $script:MameProc = $null
+}
 function Start-DbxWindow([int]$MamePid) {
     try { $wv = Get-WebView2 } catch { $wv = $null; Say "No web view ($($_.Exception.Message)): pages open in your browser instead." Yellow }
     if (-not $wv) { return }
@@ -281,7 +298,7 @@ if (-not $NoGame) {
     $mameArgs = @('dkong', '-rompath', "`"$Work`"", '-artpath', "`"$KitDir\scripts\mame\artwork`"",
                   '-pluginspath', "`"$MameDir\plugins;$KitDir\scripts\mame\plugins`"", '-plugin', 'donkeybox',
                   '-view', '"DonkeyBox Cabinet"', '-uifont', 'Consolas', '-window', '-skip_gameinfo')
-    $mame = Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir -PassThru
+    $mame = Start-Process "$MameDir\mame.exe" -ArgumentList $mameArgs -WorkingDirectory $MameDir -PassThru; $script:MameProc = $mame
     $script:PanelStatus = "Stage 0 (Windows): $job"; Say 'Donkey Kong is up. Play while the stick gets built.' Green
     Start-DbxWindow $mame.Id
 }
@@ -425,6 +442,29 @@ function Save-Keepers {
     $k = @(Get-ChildItem $Keep -Recurse -File).Count
     if ($k) { Say "Kept $k file(s) from the stick (msdm.bin, settings) for after the rebuild" Green }
 }
+# ---- this laptop's own Windows drivers, for the Windows VM (gap list items 8 and 10) ----
+# The stick is built on the laptop's factory Windows, which has every driver for its hardware already: Wi-Fi (MediaTek
+# MT7925: maybe not in Windows' own set, and with the card handed over there is no other network to fetch it with),
+# Bluetooth, Radeon, fingerprint reader, cameras, AMD audio (speakers, microphones). pnputil exports them (third-party
+# drivers only, oemN.inf) to DBXPAYLOAD\private\windows-drivers; the Windows VM installs them in its setup step. Not
+# secret, but Lenovo's/AMD's files: on the stick only, never in the repo. -NoDrivers skips it.
+function Export-LaptopDrivers($P2) {
+    if ($NoDrivers -or -not $P2) { return }
+    $dst = "$P2\private\windows-drivers"
+    $classes = 'NET', 'BLUETOOTH', 'DISPLAY', 'BIOMETRIC', 'CAMERA', 'IMAGE', 'MEDIA', 'HIDCLASS', 'SYSTEM', 'EXTENSION', 'SOFTWARECOMPONENT'
+    $infs = @(Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue |
+        Where-Object { $_.InfName -like 'oem*.inf' -and $classes -contains "$($_.DeviceClass)".ToUpper() } |
+        Select-Object -ExpandProperty InfName -Unique)
+    if (-not $infs.Count) { Say 'No drivers of this laptop to export (not its factory Windows?): the Windows VM gets Windows Update''s' Yellow; return }
+    Remove-Item $dst -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $dst | Out-Null
+    $n = 0
+    foreach ($inf in $infs) {
+        $n++; Set-Panel 'Exporting this laptop''s drivers' ([int](100 * $n / $infs.Count)) "$inf ($n of $($infs.Count))"
+        & pnputil.exe /export-driver $inf "$dst\$($inf -replace '\.inf$','')" 2>&1 | Out-Null
+    }
+    $size = (Get-ChildItem $dst -Recurse -File | Measure-Object Length -Sum).Sum
+    Say "This laptop's drivers for the Windows VM: $($infs.Count) exported ($(Human $size)), Wi-Fi, Radeon, fingerprint, audio among them" Green
+}
 function Restore-Msdm($P1, $P2) {
     $src = if (Test-Path "$Keep\private\msdm.bin") { "$Keep\private\msdm.bin" } elseif (Test-Path $TestMsdm) { $TestMsdm } else { $null }
     if (-not $src) { Say 'No msdm.bin to put back (the live session saves the firmware''s copy on first boot).' Yellow; return }
@@ -563,7 +603,9 @@ if (-not $LiveOnly) {
     }
     if ($Refresh) {
         if ($P1 -and (Test-Path "$P1\donkeybox")) { Restore-Msdm $P1 $P2 }
+        Export-LaptopDrivers $P2
         Say "Payload refreshed. Live partition untouched." Green
+        Stop-DbxGame
         if ($script:Attached) { Dismount-DiskImage -ImagePath $script:Attached | Out-Null }
         if ($Log) { Stop-Transcript | Out-Null }; return
     }
@@ -629,6 +671,7 @@ if ($script:MenuBlock) {   # the menu's choices go last in the stick's conf, so 
 }
 Assert-DbxRealStick $dst
 Restore-Msdm $P1 $(if ($LiveOnly) { $null } else { $P2 })
+if (-not $LiveOnly) { Export-LaptopDrivers $P2 }
 # The dated keep folder stays (a copy of msdm.bin off the stick); only its settings files go.
 foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { Remove-Item "$Keep\$f" -Force -ErrorAction SilentlyContinue }
 
@@ -636,6 +679,7 @@ $script:PanelStatus = 'Stick ready'
 Say "Stick ready: DONKEYBOX ($P1) + DBXPAYLOAD ($P2)$(if ($P3) { " + DBXMACINST ($P3)" }). DonkeyBox starts by itself in the live session." Green
 if ($script:Missing.Count) { Say "Missing from the payload ($($script:Missing.Count)): the install refuses to start until they're there (-Refresh)." Yellow; $script:Missing | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow } }
 if ($script:Attached) { Dismount-DiskImage -ImagePath $script:Attached | Out-Null; $script:Attached = $null; Say "Disk image detached: $TargetImage" Green }
+Stop-DbxGame   # the build is done: game and window close (Beast, Jan 1)
 if ($Log) { Stop-Transcript | Out-Null }
 
 # ---- 4. One-time boot into the stick (only if you reboot now; answer N for a VirtualBox practice run) ----

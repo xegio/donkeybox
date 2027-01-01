@@ -7,7 +7,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 fails=0
-check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+# pipefail off inside a check: "... | grep -q" ends the pipe early, and the writer's SIGPIPE must not count as a
+# failure (it did, now and then, on a busy machine)
+check() { set +o pipefail; if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; set -o pipefail; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 info() { :; }; ok() { echo "OK: $*" >>"$T/log"; }; warn() { echo "WARN: $*" >>"$T/log"; }
 die() { echo "DIE: $*" >>"$T/log"; exit 1; }   # as in DonkeyBox: the run stops (tests call it in a subshell)
@@ -134,7 +136,7 @@ sed -i -e 's/^soft_phase ai "AI workbench" p_bad$/soft_phase ai "AI workbench" p
 : >"$T/log"; out=$(bash "$T/m9.sh" 2>&1); rc=$?
 check "N3 the next start retries it: done, off the list, a plain finished line" \
   '(( rc == 0 )) && [[ $out == *"Claude Code (already done)"* ]] && grep -qx ai "$T/m9.state" && ! grep -q "^softfail" "$T/m9.state" && [[ $(tail -n 1 "$T/log") == "OK: DonkeyBox finished." ]]'
-already=$(fn installed_main | sed -n '/donkeybox-exchange) ]]; then/,/exit 0$/p')
+already=$(fn installed_main | sed -n '/cleanup-done ]]; then/,/exit 0$/p')
 check "N3 after cleanup (already finished) Claude and AI are retried as soft steps, never hard" \
   '[[ $already == *"soft_phase claude"* && $already == *"soft_phase ai "* && $already != *" phase claude"* ]] && fn p_ai_later | grep -q "soft_phase ai_online"'
 check "N3 every way a run ends names a failed soft step" '[[ $(fn installed_main | grep -c "finished \"DonkeyBox") == 3 ]] && ! fn installed_main | grep -q "ok \"DonkeyBox"'

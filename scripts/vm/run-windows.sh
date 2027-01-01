@@ -13,6 +13,10 @@ set -euo pipefail
 ARGS0=("$@")
 # --fullscreen (boot menu): the VM fills the screen like a native OS.
 FULL=""; [[ ${1:-} == --fullscreen ]] && { FULL=",full-screen=on"; shift; }
+# The shared volume (Dec 31): open already when the launcher starts a guest (donkeybox-launch). Handed over as a plain
+# drive only while no one else has it: from the Ubuntu desktop, Ubuntu has it mounted at /srv/shared and keeps it.
+SHARED=${DONKEYBOX_SHARED_DEV:-/dev/mapper/donkeybox-shared}
+shared_free() { [[ -b $SHARED && -z $(losetup -j "$SHARED" -n 2>/dev/null) ]] && ! findmnt -rn -S "$SHARED" >/dev/null 2>&1; }
 GPU=""; [[ ${1:-} == --gpu ]] && { GPU=$2; shift 2; }
 STATE=${DONKEYBOX_WIN_STATE:-/var/lib/donkeybox/win}   # overridable for tests (tests/test-windows-watchdog.sh)
 HERE=$(dirname "$(readlink -f "$0")")
@@ -21,6 +25,21 @@ source "$STATE/vm.conf"
 # shellcheck source=hostdev.sh
 source "$HERE/hostdev.sh"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "Windows VM is already running." >&2; exit 1; }
+# Hibernation guard (gap list item 10): a Windows that DonkeyBox hibernated wakes only on the same virtual hardware.
+# gpu = launcher with the Radeon, virtual = launcher on the virtual screen, desktop = the Ubuntu desktop (no shared
+# drive, no built-in devices). Started another way it would find devices gone that it had open. Exit 76 = refused.
+MODE=desktop; [[ -n $FULL ]] && MODE=virtual; [[ -n $GPU ]] && MODE=gpu
+if [[ ${1:-} != --install && -f $STATE/hibernated ]]; then
+  HMODE=$(head -c 20 "$STATE/hibernated" | tr -cd 'a-z')
+  if [[ -n $HMODE && $HMODE != unknown && $HMODE != "$MODE" && ${DONKEYBOX_IGNORE_HIBERNATE:-} != yes ]]; then
+    case $HMODE in
+      desktop) where="from the Ubuntu desktop" ;; gpu) where="from the boot menu, with the laptop's screen handed over" ;;
+      *) where="from the boot menu, on the virtual screen" ;; esac
+    echo "Windows is hibernated: it was saved while running $where. Start it $where to pick up where it left off." >&2
+    echo "(DONKEYBOX_IGNORE_HIBERNATE=yes starts it anyway: Windows may then lose what it had open on the devices that are gone.)" >&2
+    exit 76
+  fi
+fi
 
 mkdir -p "$STATE/tpm"; rm -f "$STATE/swtpm.sock"   # a stale socket from an earlier try blocks swtpm
 # 9>&-: swtpm must not inherit the lock. It outlives QEMU for a moment, and the frozen-boot retry below re-runs this
@@ -49,7 +68,7 @@ args=(
   -chardev "socket,id=chrtpm,path=$STATE/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0
   -drive "file=$DISK,if=none,id=d0,format=raw,cache=none,aio=native,discard=unmap"
   -device virtio-blk-pci,drive=d0,bootindex=0
-  -device qemu-xhci,id=dbxxhci -device usb-tablet
+  -device qemu-xhci,id=dbxxhci -device usb-tablet,id=dbxtablet
   -device usb-mouse,id=dbxmouse   # the touchpad's movements land here (handover.py)
   # Sleep and hibernation inside Windows (S3, S4), and its guest agent: the launcher asks Windows to sleep when the
   # lid closes and to hibernate when the battery is nearly empty.
@@ -78,13 +97,13 @@ fi
 # The laptop's own keyboard, TrackPoint and touchpad, straight to Windows (launcher only: on the desktop Ubuntu keeps
 # them). Keyboard and TrackPoint: QEMU reads them itself (input-linux, grab: the host sees nothing). Touchpad:
 # handover.py. Scroll Lock (Fn+K) hands the keyboard back to the host and again, a no-op here.
-TOUCHPAD="" LID=""
+TOUCHPAD="" LID="" HOTKEYS="" TOUCHSCREEN=""
 if [[ -n $FULL ]]; then
   while IFS=$'\t' read -r kind dev; do
     case $kind in
       keyboard) args+=(-object "input-linux,id=dbxkbd,evdev=$dev,grab_all=on,repeat=on,grab-toggle=scrolllock") ;;
       trackpoint) args+=(-object "input-linux,id=dbxtp,evdev=$dev") ;;
-      touchpad) TOUCHPAD=$dev ;; lid) LID=$dev ;;
+      touchpad) TOUCHPAD=$dev ;; lid) LID=$dev ;; hotkeys) HOTKEYS+=${HOTKEYS:+,}$dev ;; touchscreen) TOUCHSCREEN=$dev ;;
     esac
   done < <(hd_evdev)
   # The laptop's own USB devices: fingerprint reader (Windows Hello), cameras (incl. the IR face camera), Bluetooth.
@@ -94,13 +113,28 @@ if [[ -n $FULL ]]; then
   SKIP_USB=${USB_INTERNAL:-$(hd_usb_internal all | cut -f1 | sort -u | tr '\n' ',')}
   for id in "${ids[@]}"; do [[ $id == *:* ]] && args+=(-device "usb-host,bus=dbxxhci.0,vendorid=0x${id%%:*},productid=0x${id##*:}"); done
 fi
+# The Wi-Fi card itself (Beast, Dec 31: everything handed over as the guest's own): Windows sees the real networks,
+# joins new ones itself, and is the only one online (the launcher's own Wi-Fi stops; it needs none). Only from the
+# launcher, only once Windows has the card's driver (WIFI_DRIVER=yes: this laptop's drivers went in at install), and
+# never for an install or a stand-in. WIFI_PASSTHROUGH=no in vm.conf keeps the card with the launcher (virtual network).
+WIFI=""
+if [[ -n $FULL && ${1:-} != --install && ${1:-} != --fake && ${WIFI_PASSTHROUGH:-auto} != no ]] &&
+   [[ ${WIFI_PASSTHROUGH:-auto} == yes || ${WIFI_DRIVER:-no} == yes ]]; then
+  if WIFI=$(hd_wifi_find); then
+    [[ -n ${DBX_SYS_FAKE:-} ]] || systemctl stop iwd 2>/dev/null || true   # the launcher's own Wi-Fi lets go
+    if hd_pci_bind "$WIFI"; then args+=(-device "vfio-pci,host=$WIFI"); echo "Wi-Fi card $WIFI handed to Windows"
+    else hd_gpu_release "$WIFI" >/dev/null 2>&1 || true; [[ -n ${DBX_SYS_FAKE:-} ]] || systemctl start iwd 2>/dev/null || true; WIFI=""
+      echo "Wi-Fi card couldn't be handed over: Windows uses the virtual network"; fi
+  else WIFI=""; fi
+fi
 # OEM key: pass the laptop's own MSDM table. Windows reads the key from it.
 [[ -f $STATE/msdm.bin ]] && args+=(-acpitable "file=$STATE/msdm.bin")
 # Sound: QEMU runs as root, so point it at the desktop user's PipeWire (Pulse) socket; Windows has a built-in HDA driver.
+# hda-duplex: speakers and a microphone (the host's default input). With --gpu the real chips (mics included) are Windows'.
 # Launcher: no PipeWire there, so straight to the sound card (ALSA). With --gpu, Windows has the sound chip itself.
 PULSE=$(ls /run/user/*/pulse/native 2>/dev/null | head -1 || true)
-if [[ -n $PULSE ]]; then args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device ich9-intel-hda -device hda-output,audiodev=snd0)
-elif [[ -n $FULL && -z $GPU && -e /dev/snd/controlC0 ]]; then args+=(-audiodev alsa,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0)
+if [[ -n $PULSE ]]; then args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device ich9-intel-hda -device hda-duplex,audiodev=snd0)
+elif [[ -n $FULL && -z $GPU && -e /dev/snd/controlC0 ]]; then args+=(-audiodev alsa,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0)
 fi
 
 # Disk boots first: empty on the first boot so the installer CD runs; once Windows is on the
@@ -117,9 +151,14 @@ elif [[ ${1:-} == --install ]]; then
          -drive "file=$2,media=cdrom,if=none,id=cd0,readonly=on" -device ide-cd,drive=cd0,bus=ide.0,bootindex=1
          -drive "file=$3,media=cdrom,if=none,id=cd1,readonly=on" -device ide-cd,drive=cd1,bus=ide.1)
 else
-  args+=(-nic user,model=virtio-net-pci)
+  if [[ -n $WIFI ]]; then args+=(-nic none)   # the card is Windows' own network; the launcher has none to share
+  else args+=(-nic user,model=virtio-net-pci); fi
   # DonkeyBox Extras disc (ROM + Donkey Kong/Claude installers), read-only.
   [[ -f $STATE/extras.iso ]] && args+=(-drive "file=$STATE/extras.iso,media=cdrom,if=none,id=cdx,readonly=on" -device ide-cd,drive=cdx,bus=ide.2)
+  if shared_free; then   # Windows has the VirtIO disk driver (installed with the guest tools)
+    args+=(-drive "file=$SHARED,if=none,id=sh0,format=raw,cache=none,aio=native,discard=unmap" -device virtio-blk-pci,drive=sh0)
+    say "Windows VM: the shared volume goes in as a drive"
+  fi
 fi
 # Crash counter: hv_crash makes Windows report each real crash (blue screen) to QEMU with its stop code;
 # planned restarts during setup report nothing, so they don't count. 3 crashes in one run = boot loop: stop.
@@ -135,7 +174,10 @@ else
 fi
 QMP=$STATE/qmp.sock; rm -f "$QMP"; args+=(-qmp "unix:$QMP,server=on,wait=off")
 HQMP=$STATE/qmp-handover.sock; rm -f "$HQMP" "$STATE/qga.sock"; args+=(-qmp "unix:$HQMP,server=on,wait=off")   # handover.py's own
-[[ -n $FULL ]] && args+=(-qmp "tcp:127.0.0.1:4444,server=on,wait=off")   # launcher: the power button (donkeybox-launch)
+# Launcher: the power button (donkeybox-launch). A file-style (unix) socket, never a network port: the guest's user-mode
+# network reaches the host's 127.0.0.1 as 10.0.2.2, so a port there would let software in Windows drive its own VM
+# (gap analysis item 6). tests/test-qmp-isolation.sh checks it.
+PQMP=$STATE/qmp-power.sock; rm -f "$PQMP"; [[ -n $FULL ]] && args+=(-qmp "unix:$PQMP,server=on,wait=off")
 # Stand-in guests only: no KVM (the cloud Secure Boot practice rig, tests/secureboot-vm) -> QEMU's own emulation.
 # Slow but fine for the tiny stand-in; the real guests never get here (they need KVM).
 if [[ ${1:-} == --fake ]] && [[ ! -w /dev/kvm ]]; then
@@ -152,8 +194,12 @@ if [[ ${1:-} != --install ]]; then
   if [[ -n $FULL ]]; then usb=all; hs=yes; [[ -n $GPU ]] && hs=no; else usb=drives; hs=no; fi
   [[ ${LID_HOST_SUSPEND:-auto} =~ ^(yes|no)$ ]] && hs=$LID_HOST_SUSPEND
   [[ ${USB_HOTPLUG:-yes} == no ]] && usb=none
+  # Lid closed where the laptop may not sleep (the Radeon handed over): Windows hibernates and the laptop powers off.
+  lo=none; [[ -n $GPU && $hs == no ]] && lo=${LID_NO_SLEEP:-hibernate}
   python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest windows --qga "$STATE/qga.sock" --usb "$usb" \
     --touchpad "$TOUCHPAD" --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" \
+    --battery-warn "${BATTERY_WARN:-15}" --battery-wake "${BATTERY_WAKE_MIN:-30}" --lid-off "$lo" --mode "$MODE" \
+    --hotkeys "$HOTKEYS" --touchscreen "$TOUCHSCREEN" --panel "$([[ -n $GPU ]] && echo guest || echo host)" \
     --internal "${SKIP_USB:-}" --screen-check "$([[ -n $GPU ]] && echo yes || echo no)" 2>>"$STATE/handover.log" & HPID=$!
 fi
 trap 'kill "$QPID" ${HPID:+"$HPID"} 2>/dev/null || true' EXIT INT TERM

@@ -237,7 +237,7 @@ def test_real_qemu(tmp):
         print("skip real QEMU check (no qemu-system-x86_64)"); return
     sock = f"{tmp}/real.sock"
     p = subprocess.Popen([q, "-machine", "q35", "-accel", "tcg", "-m", "128", "-display", "none", "-nodefaults",
-                          "-device", "qemu-xhci,id=dbxxhci", "-device", "usb-mouse,id=dbxmouse", "-device", "usb-tablet",
+                          "-device", "qemu-xhci,id=dbxxhci", "-device", "usb-mouse,id=dbxmouse", "-device", "usb-tablet,id=dbxtablet", "-device", "usb-kbd",
                           "-global", "ICH9-LPC.disable_s3=0", "-global", "ICH9-LPC.disable_s4=0", "-no-reboot",
                           "-qmp", f"unix:{sock},server=on,wait=off", "-S"], stderr=subprocess.PIPE)
     try:
@@ -260,6 +260,12 @@ def test_real_qemu(tmp):
         check("real QEMU: stop / cont (lid pause)", "return" in c.cmd("stop") and "return" in c.cmd("cont"))
         r = c.cmd("system_wakeup")
         check("real QEMU: system_wakeup exists (S3 wake)", "return" in r or "not" in json.dumps(r).lower(), r)
+        r = c.cmd("input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": 16000}},
+                  {"type": "abs", "data": {"axis": "y", "value": 9000}}, {"type": "btn", "data": {"down": True, "button": "left"}}])
+        check("real QEMU takes a touch-screen tap (absolute position + click) without a screen", "return" in r, r)
+        r = c.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in ("meta_l", "l")])
+        check("real QEMU takes the lock keys (Win+L) and the volume keys", "return" in r and
+              all("return" in c.cmd("send-key", keys=[{"type": "qcode", "data": k}]) for k in ("volumeup", "volumedown", "audiomute")), r)
         c.cmd("quit")
     finally:
         try: p.wait(10)
@@ -328,12 +334,176 @@ def test_usb_flags(tmp):
               not any(c["arguments"].get("hostaddr") == 2 for c in qmp.named("device_add")))
     finally: qmp.close(); p.kill()
 
+def test_lid_and_battery(tmp):
+    """Gap list item 7: lock before sleep, hibernate at lid close when the laptop may not sleep (Radeon handed over),
+    a battery warning before the save, timer wake-ups while asleep, and the hibernation marker (item 10)."""
+    def bat(d, cap, st="Discharging"):
+        os.makedirs(f"{d}/class/power_supply/BAT0", exist_ok=True)
+        for k, v in dict(type="Battery", capacity=str(cap), status=st).items():
+            open(f"{d}/class/power_supply/BAT0/{k}", "w").write(v)
+    def start(tag, args, env=None):
+        sysd = f"{tmp}/sys{tag}"; bat(sysd, 60)
+        qmp = FakeQMP(f"{tmp}/qmp{tag}.sock"); qga = FakeQGA(f"{tmp}/qga{tag}.sock", qmp)
+        state = f"{tmp}/state{tag}"; os.makedirs(state); lid = f"{tmp}/lid{tag}"; os.mkfifo(lid)
+        e = dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.1", DBX_LOCK_WAIT="0.1", DBX_WAKE_SETTLE="0.2",
+                 DBX_SUSPEND_CMD=f"echo slept >>{tmp}/susp{tag}"); e.update(env or {})
+        p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmp{tag}.sock", "--state", state,
+                              "--guest", "windows", "--qga", f"{tmp}/qga{tag}.sock", "--usb", "none", "--lid", lid] + args,
+                             env=e, stderr=open(f"{tmp}/h{tag}.log", "w"))
+        lidw = os.open(lid, os.O_WRONLY); wait(lambda: qmp.named("qmp_capabilities"))
+        return qmp, qga, state, sysd, lidw, p
+    keys = lambda qmp: [[k["data"] for k in c["arguments"]["keys"]] for c in qmp.named("send-key")]
+
+    # 1. The Radeon handed over, laptop sleep off: lid closed -> locked, then Windows hibernates (no S3, no pause).
+    qmp, qga, state, sysd, lidw, p = start("L1", ["--host-suspend", "no", "--lid-off", "hibernate", "--mode", "gpu"])
+    try:
+        os.write(lidw, ev(5, 0, 1) + ev(0, 0, 0))
+        check("Radeon mode, lid closed: Windows locked first (Win+L)", wait(lambda: ["meta_l", "l"] in keys(qmp)))
+        check("Radeon mode, lid closed: Windows hibernates (the laptop then powers off)",
+              wait(lambda: "guest-suspend-disk" in qga.cmds) and "guest-suspend-ram" not in qga.cmds and not qmp.named("stop"))
+        check("  the hibernation is noted with its mode (STATE/hibernated = gpu)",
+              wait(lambda: os.path.exists(f"{state}/hibernated")) and open(f"{state}/hibernated").read().strip() == "gpu")
+        check("  the laptop is not put to sleep", not os.path.exists(f"{tmp}/suspL1"))
+    finally:
+        qmp.close(); p.kill(); os.close(lidw)
+
+    # 2. Laptop sleep allowed: lock, S3, laptop sleeps; timer wake-ups while the lid stays shut; battery drains while
+    #    asleep -> Windows is woken and hibernated.
+    qmp, qga, state, sysd, lidw, p = start("L2", ["--host-suspend", "yes", "--mode", "virtual", "--battery-warn", "15"],
+                                          env=dict(DBX_SUSPEND_LOOP="1", DBX_SUSPEND_CMD=f"sleep 0.3; echo slept >>{tmp}/suspL2"))
+    try:
+        os.write(lidw, ev(5, 0, 1) + ev(0, 0, 0))
+        check("lid closed: Windows locked before it sleeps", wait(lambda: "guest-suspend-ram" in qga.cmds) and ["meta_l", "l"] in keys(qmp))
+        n = lambda: len(open(f"{tmp}/suspL2").read().split()) if os.path.exists(f"{tmp}/suspL2") else 0
+        check("lid still closed after a timer wake-up: the laptop goes back to sleep", wait(lambda: n() >= 2))
+        check("  the guest stays asleep meanwhile", not qmp.named("system_wakeup"))
+        bat(sysd, 4)
+        check("battery low while asleep: the guest is woken and hibernated",
+              wait(lambda: qmp.named("system_wakeup")) and wait(lambda: "guest-suspend-disk" in qga.cmds, 20))
+        k = n(); time.sleep(1.5)
+        check("  and the laptop stops going back to sleep", n() == k)
+    finally:
+        qmp.close(); p.kill(); os.close(lidw)
+
+    # 3. Awake, battery falls to the warning level: one message inside Windows, then the save at 5%.
+    qmp, qga, state, sysd, lidw, p = start("L3", ["--host-suspend", "yes", "--battery-warn", "15"])
+    try:
+        bat(sysd, 14)
+        check("battery 14%: a warning inside Windows (msg.exe through the guest agent)",
+              wait(lambda: getattr(qga, "exec_args", {}).get("path") == "msg.exe", 15))
+        time.sleep(4)
+        check("  shown once", qga.cmds.count("guest-exec") == 1, qga.cmds.count("guest-exec"))
+        check("  nothing saved yet", "guest-suspend-disk" not in qga.cmds)
+    finally:
+        qmp.close(); p.kill(); os.close(lidw)
+
+    # 4. The marker goes once Windows answers again after a start (resumed or restarted).
+    tag = "L4"; sysd = f"{tmp}/sys{tag}"; bat(sysd, 60, "Charging")
+    qmp = FakeQMP(f"{tmp}/qmp{tag}.sock"); qga = FakeQGA(f"{tmp}/qga{tag}.sock", qmp)
+    state = f"{tmp}/state{tag}"; os.makedirs(state); open(f"{state}/hibernated", "w").write("gpu\n")
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmp{tag}.sock", "--state", state,
+                          "--guest", "windows", "--qga", f"{tmp}/qga{tag}.sock", "--usb", "none"],
+                         env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.1", DBX_SCREEN_POLL="0.2"), stderr=open(f"{tmp}/h{tag}.log", "w"))
+    try:
+        check("Windows answers after the start: hibernation marker cleared", wait(lambda: not os.path.exists(f"{state}/hibernated")))
+        check("  the log says the guest agent answered", wait(lambda: "guest agent answered" in open(f"{tmp}/h{tag}.log").read()))
+    finally:
+        qmp.close(); p.kill()
+    for t in ("L1", "L2", "L3"): print(open(f"{tmp}/h{t}.log").read())
+
+def test_install_usb(tmp):
+    """Gap list item 9: during the macOS install, USB drives go to macOS, also one plugged in first; never the stick
+    the installer is read from, never one Ubuntu mounted (until ejected), never one held by dm-crypt/LVM."""
+    sysd = f"{tmp}/sysi"; os.makedirs(sysd); open(f"{sysd}/mounts", "w").write("/dev/sdc1 /media/beast/TM hfsplus ro 0 0\n")
+    usbdev(sysd, "2-1", "0781", "5583", "removable", "08", "2", "3", "DonkeyBox stick", block="sdb")
+    usbdev(sysd, "2-2", "1058", "2620", "removable", "08", "2", "4", "Time Machine", block="sdc")
+    usbdev(sysd, "2-3", "04e8", "4001", "removable", "08", "2", "5", "Rehearsal drive", block="sdd")
+    usbdev(sysd, "2-4", "046d", "c52b", "removable", "03", "2", "6", "Mouse receiver")
+    os.makedirs(f"{sysd}/class/block/sdd2/holders/dm-0")           # an open LUKS volume on its partition 2
+    os.makedirs(os.path.join(sysd, "bus/usb/devices/2-3/2-3:1.0/host0/target0:0:0/0:0:0:0/block/sdd/sdd2"))
+    qmp = FakeQMP(f"{tmp}/qmpi.sock"); state = f"{tmp}/statei"; os.makedirs(state)
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmpi.sock", "--state", state,
+                          "--guest", "macos", "--usb", "install", "--host-suspend", "no", "--battery-hibernate", "0",
+                          "--skip-disk", "sdb"], env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.2"), stderr=open(f"{tmp}/hi.log", "w"))
+    addrs = lambda: {c["arguments"].get("hostaddr") for c in qmp.named("device_add")}
+    try:
+        wait(lambda: qmp.named("qmp_capabilities")); time.sleep(1)
+        check("install: the stick the installer is read from is never handed over", 3 not in addrs(), addrs())
+        check("install: a drive Ubuntu mounted stays, with a line saying to eject it",
+              4 not in addrs() and wait(lambda: "eject it in Files" in open(f"{tmp}/hi.log").read()))
+        check("install: a drive held by dm-crypt/LVM (the rehearsal drive) stays", 5 not in addrs(), addrs())
+        check("install: no mice, keyboards etc. (drives only)", 6 not in addrs(), addrs())
+        open(f"{sysd}/mounts", "w").write("")
+        check("install: once ejected, the Time Machine drive goes to macOS (plugged in before the VM started)",
+              wait(lambda: 4 in addrs()))
+        usbdev(sysd, "2-5", "0bc2", "ab38", "removable", "08", "2", "7", "Late drive", block="sde")
+        check("install: a drive plugged in later goes too", wait(lambda: 7 in addrs()))
+    finally:
+        qmp.close(); p.kill()
+
+def test_hotkeys(tmp):
+    """Gap list item 8: brightness and volume keys outside the grabbed keyboard (Video Bus, ThinkPad extra buttons)."""
+    def run(tag, panel, guest):
+        sysd = f"{tmp}/sysk{tag}"; b = f"{sysd}/class/backlight/amdgpu_bl1"; os.makedirs(b)
+        open(f"{b}/max_brightness", "w").write("255"); open(f"{b}/brightness", "w").write("128")
+        qmp = FakeQMP(f"{tmp}/qmpk{tag}.sock"); qga = FakeQGA(f"{tmp}/qgak{tag}.sock", qmp)
+        state = f"{tmp}/statek{tag}"; os.makedirs(state); hk = f"{tmp}/hk{tag}"; os.mkfifo(hk)
+        args = ["--guest", guest, "--usb", "none", "--hotkeys", hk, "--panel", panel]
+        if guest == "windows": args += ["--qga", f"{tmp}/qgak{tag}.sock"]
+        p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmpk{tag}.sock", "--state", state] + args,
+                             env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.1"), stderr=open(f"{tmp}/hk{tag}.log", "w"))
+        w = os.open(hk, os.O_WRONLY); wait(lambda: qmp.named("qmp_capabilities"))
+        return qmp, qga, b, w, p
+    qmp, qga, b, w, p = run("1", "host", "macos")
+    try:
+        os.write(w, ev(1, 115, 1) + ev(0, 0, 0) + ev(1, 115, 0) + ev(0, 0, 0))
+        check("volume up from the extra buttons goes to the guest as volumeup",
+              wait(lambda: any(k["data"] == "volumeup" for c in qmp.named("send-key") for k in c["arguments"]["keys"])))
+        os.write(w, ev(1, 225, 1) + ev(0, 0, 0) + ev(1, 225, 0) + ev(0, 0, 0))
+        check("virtual screen: brightness up sets the laptop's backlight (+10%)", wait(lambda: open(f"{b}/brightness").read().strip() == "153"))
+        for _ in range(20): os.write(w, ev(1, 224, 1) + ev(0, 0, 0) + ev(1, 224, 0) + ev(0, 0, 0))
+        time.sleep(1)
+        check("  brightness down never goes fully dark", int(open(f"{b}/brightness").read()) == 12, open(f"{b}/brightness").read())
+    finally:
+        qmp.close(); p.kill(); os.close(w)
+    qmp, qga, b, w, p = run("2", "guest", "windows")
+    try:
+        os.write(w, ev(1, 225, 1) + ev(0, 0, 0) + ev(1, 225, 0) + ev(0, 0, 0))
+        check("Radeon handed over: brightness up asks Windows (WmiSetBrightness through its agent)",
+              wait(lambda: "WmiSetBrightness" in " ".join(getattr(qga, "exec_args", {}).get("arg", [])) and "+ (10)" in " ".join(qga.exec_args["arg"])))
+        check("  and leaves the launcher's backlight alone", open(f"{b}/brightness").read().strip() == "128")
+    finally:
+        qmp.close(); p.kill(); os.close(w)
+
+def test_touchscreen(tmp):
+    """Gap list item 8: the touch screen as the guest's tablet pointer: position scaled to 0-32767, touch = left button."""
+    qmp = FakeQMP(f"{tmp}/qmpts.sock"); state = f"{tmp}/statets"; os.makedirs(state); ts = f"{tmp}/ts"; os.mkfifo(ts)
+    env = dict(os.environ, DBX_SYS=f"{tmp}/systs", DBX_POLL="0.1", DBX_TS_RANGE_0="0,2880", DBX_TS_RANGE_1="0,1800",
+               DBX_TS_RANGE_53="0,2880", DBX_TS_RANGE_54="0,1800")
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmpts.sock", "--state", state,
+                          "--guest", "windows", "--usb", "none", "--touchscreen", ts], env=env, stderr=open(f"{tmp}/ts.log", "w"))
+    w = os.open(ts, os.O_WRONLY)
+    try:
+        wait(lambda: qmp.named("qmp_capabilities"))
+        os.write(w, ev(1, 0x14a, 1) + ev(3, 0x35, 1440) + ev(3, 0x36, 900) + ev(3, 0, 1440) + ev(3, 1, 900) + ev(0, 0, 0)
+                 + ev(1, 0x14a, 0) + ev(0, 0, 0))
+        evs = lambda: [e for c in qmp.named("input-send-event") for e in c["arguments"]["events"]]
+        check("touch screen: the finger's spot goes to the guest's tablet (middle of the screen = 16383)",
+              wait(lambda: any(e["type"] == "abs" and e["data"]["axis"] == "x" and e["data"]["value"] == 16383 for e in evs()))
+              )
+        check("  one x and one y per touch (the MT and single-touch axes aren't sent twice)",
+              sum(e["type"] == "abs" and e["data"]["axis"] == "x" for e in qmp.named("input-send-event")[0]["arguments"]["events"]) == 1)
+        check("  touching holds the left button, lifting lets go",
+              wait(lambda: [e["data"]["down"] for e in evs() if e["type"] == "btn"] == [True, False]))
+    finally:
+        qmp.close(); p.kill(); os.close(w)
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="dbx-handover-")
     try:
         test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_windows_sleep(tmp)
-        test_screen_check(tmp); test_usb_flags(tmp); test_real_qemu(tmp)
+        test_screen_check(tmp); test_usb_flags(tmp); test_lid_and_battery(tmp); test_install_usb(tmp); test_hotkeys(tmp); test_touchscreen(tmp); test_real_qemu(tmp)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        os.environ.get("KEEP") or shutil.rmtree(tmp, ignore_errors=True)
     print("\n" + (f"{len(FAILS)} FAILED: {FAILS}" if FAILS else "all hand-over checks passed"))
     sys.exit(1 if FAILS else 0)

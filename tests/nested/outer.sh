@@ -39,7 +39,7 @@ export DBX_QGA_TIMEOUT=120 DBX_SLEEP_WAIT=600   # two levels of emulation: the g
 # Black-screen check: the stand-in has no Windows to ask, so the rig answers "screens driven" from a file: 1 for the
 # first VM, 0 after the restart (that VM then gets shut down: run-windows.sh exits 75).
 echo 1 >/run/rig-screens; export DBX_SCREEN_FAKE=/run/rig-screens DBX_SCREEN_GRACE=60 DBX_SCREEN_QUIT_WAIT=60
-export LID_HOST_SUSPEND=yes   # the rig proves laptop sleep with the "GPU" handed over; the real default waits for the laptop test
+export LID_HOST_SUSPEND=yes WIFI_PASSTHROUGH=no   # no Wi-Fi card in the rig (hostdev unit tests cover finding one)
 
 source $R/scripts/vm/hostdev.sh
 # Stand-in GPU: the Intel NIC (8086:10d3), found the way the launcher finds the Radeon, by class + IOMMU group.
@@ -55,6 +55,8 @@ RW=$!
     echo "OUTER $(date +%T) load $(cut -d' ' -f1-3 /proc/loadavg); qemu: $(ps -eo stat,time,comm | grep -iE 'qemu|donkeybox' | tr -s ' ' | tr '\n' ';')"
   done ) &
 waitfor go-input 1800 && { echo swipe >&7; sleep 2; echo tap >&7; step "touchpad swipe + tap sent"; }
+waitfor go-keys 1800 && { echo vol >&7; sleep 1; echo bright >&7; step "volume-up + brightness-up keys pressed"; }
+waitfor go-touch 1800 && { echo touch >&7; step "touch screen tapped"; }
 waitfor go-lid 1800 && { echo "lid 1" >&7; step "lid closed"; }
 waitfor go-lidopen 1800 && { echo "lid 0" >&7; step "lid opened"; }
 waitfor go-reboot 1800 && {

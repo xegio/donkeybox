@@ -13,20 +13,31 @@ case $vm in
 esac
 # The VM volume on the disk this launcher booted from (its own donkeybox-launcher-a partition), never another
 # attached DonkeyBox disk that happens to carry the same partition names (review C1).
-vol() {
+# The pool layout (Dec 31): a donkeybox-pool partition holds an LVM group (dbx_ + 8 hex digits, unique per disk) with
+# one logical volume per guest plus "shared"; older installs have a donkeybox-win/-mac partition instead.
+part_on_disk() { # part_on_disk PARTLABEL
   local own disk
   own=$(lsblk -rnpo NAME,PARTLABEL | awk '$2 == "donkeybox-launcher-a" {print $1}')
   if [[ $(grep -c . <<<"$own") -gt 1 ]]; then   # two launchers: the one mounted as / (or under it) is ours
     own=$(findmnt -nro SOURCE / 2>/dev/null | sed 's/\[.*//'); [[ -b $own ]] || own=""
   fi
   disk=${own:+/dev/$(lsblk -no PKNAME "$own" 2>/dev/null | head -1)}
-  [[ -b ${disk:-} ]] || { lsblk -rnpo NAME,PARTLABEL | awk -v n="donkeybox-$v" '$2 == n && !f {print $1; f = 1}'; return; }
-  lsblk -rnpo NAME,PARTLABEL "$disk" | awk -v n="donkeybox-$v" '$2 == n && !f {print $1; f = 1}'
+  [[ -b ${disk:-} ]] || { lsblk -rnpo NAME,PARTLABEL | awk -v n="$1" '$2 == n && !f {print $1; f = 1}'; return; }
+  lsblk -rnpo NAME,PARTLABEL "$disk" | awk -v n="$1" '$2 == n && !f {print $1; f = 1}'
+}
+vol() { # vol win|mac|shared: that volume on this launcher's own disk
+  local pool vg; pool=$(part_on_disk donkeybox-pool)
+  if [[ -n $pool ]]; then
+    vg=$(pvs --noheadings -o vg_name "$pool" 2>/dev/null | tr -d ' '); [[ -n $vg ]] || return 0
+    lvs "$vg/$1" >/dev/null 2>&1 || return 0
+    [[ -e /dev/$vg/$1 ]] || lvchange -q -ay "$vg/$1" >/dev/null 2>&1
+    echo "/dev/$vg/$1"
+  else part_on_disk "donkeybox-$1"; fi
 }
 clear; echo "DonkeyBox: starting ${vm^}..."
 dev=""
-for _ in $(seq 20); do dev=$(vol); [[ -n $dev && -e $dev ]] && break; sleep 0.5; done
-[[ -n $dev && -e $dev ]] || fail "no donkeybox-$v partition on this disk."
+for _ in $(seq 20); do dev=$(vol "$v"); [[ -n $dev && -e $dev ]] && break; sleep 0.5; done
+[[ -n $dev && -e $dev ]] || fail "no ${vm^} volume (donkeybox-$v) on this disk."
 # TPM unlock. With a boot PIN (VM_PIN=yes, review M4) the TPM also wants that PIN: asked here, 3 tries, handed over
 # in $PIN (headless: systemd-cryptsetup asks nothing itself). A practice VM's launcher.conf has TEST_PIN, typed for you.
 tpm_attach() { PIN=${1:-} /usr/lib/systemd/systemd-cryptsetup attach "donkeybox-$v" "$dev" - tpm2-device=auto,headless=true 2>/dev/null; }
@@ -57,6 +68,14 @@ else
 fi
 vgchange -q -ay "vg_$v" >/dev/null || fail "no vg_$v inside the volume."
 mountpoint -q "/var/lib/donkeybox/$v" || mount "/dev/vg_$v/state" "/var/lib/donkeybox/$v" || fail "couldn't mount the VM's state."
+# The shared volume (Beast, Dec 31: already open when a guest starts, nothing typed). Its key is on this VM's own
+# encrypted volume, so it opens only now; run-*.sh hands /dev/mapper/donkeybox-shared to the guest as a drive.
+if [[ -f /var/lib/donkeybox/$v/shared.key && ! -e /dev/mapper/donkeybox-shared ]]; then
+  sdev=$(vol shared)
+  if [[ -n $sdev ]] && cryptsetup open --key-file "/var/lib/donkeybox/$v/shared.key" "$sdev" donkeybox-shared 2>/dev/null; then
+    lsay "shared volume open ($sdev)"
+  else lsay "shared volume: not opened (${sdev:-no shared volume on this disk})"; fi
+fi
 # Wi-Fi: the networks Ubuntu knows, kept on this (now unlocked) VM volume. Wired works without them.
 if compgen -G "/var/lib/donkeybox/$v/wifi/*" >/dev/null; then
   cp /var/lib/donkeybox/$v/wifi/* /var/lib/iwd/ 2>/dev/null && chmod 600 /var/lib/iwd/* && systemctl start iwd
@@ -64,15 +83,26 @@ fi
 fake=(); [[ -f /etc/donkeybox/launcher.conf ]] && grep -q '^FAKE=1' /etc/donkeybox/launcher.conf && fake=(--fake)
 # Power button: a clean Windows/macOS shutdown, not a pulled plug. logind ignores a short press here (p_launcher's
 # logind.conf.d; a long press still powers off). Each press goes to the VM as its own ACPI power button, through the
-# QMP port run-*.sh opens on 127.0.0.1 in --fullscreen mode. The VM then shuts down, and this script powers off.
-qmp_port=4444; [[ $vm == macos ]] && qmp_port=4445
+# unix socket run-*.sh opens in --fullscreen mode (never a network port: a guest could reach that). The VM then shuts
+# down, and this script powers off.
+qmp_sock=/var/lib/donkeybox/$v/qmp-power.sock
 LLOG=/var/lib/donkeybox/$v/launcher.log   # on the VM's own encrypted volume (the launcher's disk is read-only)
 lsay() { echo "$(date '+%F %T') $*" >>"$LLOG" 2>/dev/null || true; }
 lsay "${vm^} volume unlocked by: $how"
 qmp_send() {   # one QMP command to the VM; prints its answer
-  local r=""
-  { exec 5<>"/dev/tcp/127.0.0.1/$qmp_port" && read -r -t 5 _ <&5 && echo '{"execute":"qmp_capabilities"}' >&5 &&
-    read -r -t 5 _ <&5 && echo "{\"execute\":\"$1\"}" >&5 && read -r -t 5 r <&5; exec 5>&-; } 2>/dev/null
+  local r
+  r=$(python3 -I - "$qmp_sock" "$1" <<'PY' 2>/dev/null
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1]); f = s.makefile("rw")
+f.readline(); r = ""
+for c in ("qmp_capabilities", sys.argv[2]):
+    f.write(json.dumps({"execute": c}) + "\n"); f.flush()
+    while True:   # skip events (SHUTDOWN, POWERDOWN...) until the command's own answer
+        r = f.readline()
+        if not r or '"return"' in r or '"error"' in r: break
+print(r.strip())
+PY
+)
   echo "${r:-no answer}"
 }
 qmp_powerdown() { lsay "power button -> ${vm^} asked to shut down (QMP: $(qmp_send system_powerdown))"; }
@@ -122,8 +152,11 @@ gpu_try() {
   [[ $vm == windows && $GPU_PASSTHROUGH != no && ${#fake[@]} -eq 0 ]] || return 1
   [[ $v_hw =~ ^(none|)$ || -n $GPU_PCI ]] || return 1          # nested: only the test rig, with its stand-in device
   local tries; tries=$(cat "/var/lib/donkeybox/$v/gpu-tries" 2>/dev/null || echo 0)
-  local k=""
-  if (( tries >= 2 )); then
+  local k="" hib; hib=$(head -c 20 "/var/lib/donkeybox/$v/hibernated" 2>/dev/null | tr -cd 'a-z')
+  # A hibernated Windows wakes on the hardware it went to sleep with (run-windows.sh refuses anything else).
+  if [[ $hib == virtual ]]; then lsay "Windows was hibernated on the virtual screen: starting it there again"; return 1; fi
+  if [[ $hib == gpu ]]; then lsay "Windows was hibernated with the Radeon: handing it over again"; tries=0
+  elif (( tries >= 2 )); then
     if ! grep -q '^TEST_PIN=' /etc/donkeybox/launcher.conf 2>/dev/null &&
        read -r -s -n 1 -t 3 -p "Windows uses the virtual screen (the Radeon hand-over is off after starts that failed). Press R to try the Radeon again..." k &&
        [[ $k == [rR] ]]; then
@@ -131,7 +164,7 @@ gpu_try() {
     else
       echo; lsay "GPU hand-over off: $tries unclean runs (gpu-tries); R at the prompt or a clean Radeon run re-arms it"; return 1
     fi
-  elif ! grep -q '^TEST_PIN=' /etc/donkeybox/launcher.conf 2>/dev/null; then
+  elif ! grep -q '^TEST_PIN=' /etc/donkeybox/launcher.conf 2>/dev/null && [[ $hib != gpu ]]; then
     if read -r -s -n 1 -t 3 -p "Windows takes over the screen now. Press any key for the virtual screen instead..." _; then
       echo; lsay "GPU hand-over skipped: key pressed"; return 1
     fi; echo
@@ -171,7 +204,9 @@ if [[ -z $GPU_FNS ]]; then
   else export WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1; fi
   cage -s -- "$VMDIR/run-$vm.sh" --fullscreen "${fake[@]}" || rc=$?
 fi
+(( rc == 76 )) && fail "Windows is hibernated and was saved in another mode (from the Ubuntu desktop, or with the Radeon that could not be handed over now). launcher.log says how to start it."
 (( rc == 0 )) || fail "the ${vm^} VM stopped with an error (rc $rc)."
 lsay "${vm^} VM shut down: powering off"
+[[ -e /dev/mapper/donkeybox-shared ]] && cryptsetup close donkeybox-shared
 umount "/var/lib/donkeybox/$v"; vgchange -q -an "vg_$v" >/dev/null; cryptsetup close "donkeybox-$v"
 off

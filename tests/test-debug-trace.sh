@@ -6,7 +6,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 fails=0
-check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+# pipefail off inside a check: "... | grep -q" ends the pipe early, and the writer's SIGPIPE must not count as a
+# failure (it did, now and then, on a busy machine)
+check() { set +o pipefail; if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; set -o pipefail; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fn() { sed -n "/^$1() {/,/^}/p" "${2:-scripts/donkeybox.sh}"; }
 export LOG_FILE=$T/log
@@ -28,7 +30,7 @@ check "  ...and tracing is back on afterwards" '[[ $traced_after == x ]]'
 # vm_recovery_ask + make_volume (a new LUKS volume), stubs for the disk tools
 eval "$(fn vm_recovery_ask; fn make_volume)"
 declare -A VM_RECOVERY=()
-tm() { return 1; }; bylabel() { echo /dev/null; }; cryptsetup() { cat >/dev/null; return 0; }
+tm() { return 1; }; bylabel() { echo /dev/null; }; vmvol() { echo /dev/null; }; shared_key_to() { :; }; cryptsetup() { cat >/dev/null; return 0; }
 dd() { :; }; pvcreate() { :; }; vgcreate() { :; }; lvcreate() { :; }; mkfs.ext4() { :; }; mount() { :; }; blkid() { echo U; }
 grep() { command grep "$@" 2>/dev/null; }
 KEYS=$T/keys VM_DIR=$T/vms

@@ -163,16 +163,18 @@ flowchart TB
   BM --> LM["Launcher OS<br/>read-only, no login"] --> M["macOS VM"]
   U -. "same VMs, in a window" .-> W
   U -.-> M
-  X[("exFAT exchange partition<br/>shared by all three")]
+  X[("Shared volume<br/>encrypted, exFAT, all three")]
 ```
 
 <p align="center"><img alt="Boot picker icons: penguin, Windows, apple" src="docs/media/boot-picker-icons.png" width="600"></p>
 <p align="center"><sub>Power-on: three icons, 5 seconds, Ubuntu by default (rEFInd with DonkeyBox's own icons).
 <code>BOOT_PICKER=grub</code> keeps a plain GRUB menu instead.</sub></p>
 
-**Disk layout** (one SSD): EFI · /boot · launcher A · launcher B (spare) · Ubuntu (LUKS2) · Windows VM volume
-(LUKS2) · macOS VM volume (LUKS2) · exchange (exFAT). During the install a staging partition holds the downloads;
-at the end it's wiped and becomes the exchange partition. Sizes follow the disk (`SIZES=auto`) or are set by hand.
+**Disk layout** (one SSD): EFI · /boot · launcher A · launcher B (spare) · Ubuntu (LUKS2, takes the rest) · one pool
+(LVM) holding the Windows volume, the macOS volume and the shared volume, each LUKS2 on its own. The shared volume
+(exFAT inside) is open whenever a guest starts from the boot picker, with nothing typed, and at /srv/shared in Ubuntu.
+During the install a staging partition holds the downloads; at the end its space joins the pool as room to grow.
+Defaults: Windows 250 GiB, macOS 250 GiB, shared 500 GiB; a small sizing screen at install time changes them.
 
 ## What you get
 - **Ubuntu** on LUKS2 as the main desktop.

@@ -4,11 +4,12 @@
 #
 #   sudo bash tests/secureboot-vm/build-rig.sh WORKDIR
 #
-# What it makes (WORKDIR/disk.raw, 36 GiB sparse):
+# What it makes (WORKDIR/disk.raw, 40 GiB sparse):
 #   - Ubuntu 24.04 (the official cloud image: shim, signed GRUB, signed kernel, /boot on its own partition, like
 #     DonkeyBox's donkeybox-boot) standing in for the installed Ubuntu, with the packages DonkeyBox's later steps use.
-#   - Empty donkeybox-launcher-a, donkeybox-win and donkeybox-mac partitions: the real DonkeyBox code fills them in the VM
-#     (run-rig.sh), with the tiny stand-in guests (TEST_GUESTS=fake).
+#   - Empty donkeybox-launcher-a/-b and donkeybox-pool partitions (the Dec 31 layout: Windows, macOS and the shared
+#     volume in one LVM pool): the real DonkeyBox code fills them in the VM (guest-stage.sh), with the tiny stand-in
+#     guests (TEST_GUESTS=fake). RIG_LAYOUT=slices makes the older donkeybox-win/-mac partitions instead.
 #   - This repo copied to /opt/donkeybox, root SSH by key on host port 2222, serial console on ttyS0.
 # Nothing here is used by a real install: it only builds a VM disk in WORKDIR.
 set -Eeuo pipefail
@@ -18,12 +19,17 @@ IMG_URL=https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd6
 say() { printf '\n[%s] %s\n' "$(date +%T)" "$*"; }
 
 [[ -f $W/cloud.img ]] || { say "Downloading the Ubuntu 24.04 cloud image"; curl -fL --progress-bar -o "$W/cloud.img.part" "$IMG_URL"; mv "$W/cloud.img.part" "$W/cloud.img"; }
-say "Disk image: 36 GiB, root grown to 14 GiB, DonkeyBox partitions added"
-rm -f "$W/disk.raw"; qemu-img convert -p -O raw "$W/cloud.img" "$W/disk.raw"; truncate -s 36G "$W/disk.raw"
+say "Disk image: 40 GiB, root grown to 14 GiB, DonkeyBox partitions added"
+rm -f "$W/disk.raw"; qemu-img convert -p -O raw "$W/cloud.img" "$W/disk.raw"; truncate -s 40G "$W/disk.raw"
 sgdisk -e "$W/disk.raw" >/dev/null
 start=$(sgdisk -i 1 "$W/disk.raw" | awk '/First sector/{print $3}')
-sgdisk -d 1 -n "1:$start:+14G" -t 1:8300 -c 1:cloudimg-rootfs \
-       -n 2:0:+4G -c 2:donkeybox-launcher-a -n 3:0:+3G -c 3:donkeybox-win -n 4:0:+10G -c 4:donkeybox-mac "$W/disk.raw" >/dev/null
+if [[ ${RIG_LAYOUT:-pool} == slices ]]; then
+  sgdisk -d 1 -n "1:$start:+14G" -t 1:8300 -c 1:cloudimg-rootfs \
+         -n 2:0:+4G -c 2:donkeybox-launcher-a -n 3:0:+3G -c 3:donkeybox-win -n 4:0:+10G -c 4:donkeybox-mac "$W/disk.raw" >/dev/null
+else   # pool: Windows 3 + macOS 9 + shared 1 GiB + slack (guest-stage.sh's sizes)
+  sgdisk -d 1 -n "1:$start:+14G" -t 1:8300 -c 1:cloudimg-rootfs \
+         -n 2:0:+4G -c 2:donkeybox-launcher-a -n 3:0:+4G -c 3:donkeybox-launcher-b -n 4:0:+15G -c 4:donkeybox-pool "$W/disk.raw" >/dev/null
+fi
 sgdisk -p "$W/disk.raw"
 
 LOOP=$(losetup -fP --show "$W/disk.raw"); R=$W/root; LOOPS=("$LOOP")

@@ -4,6 +4,78 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Secure Boot: the real first-start cause, and tools on the stick** (Jan 1, from Gamma's runs): on the first start
+  with Secure Boot on, Ubuntu's secureboot-db.service applies a dbx update (76 -> 17,864 bytes) after PCR 7 measured
+  the old dbx, so a seal made then never matched again. Now a small early service notes the PCR 7 variables before that
+  update; the re-seal service runs after it and, when they changed during this start, seals nothing and restarts once
+  (through the picker) to seal there. The signing tools (sbsigntool, mokutil, binutils) are on the offline stick;
+  if they still won't install, Secure Boot just stays off and the install goes on. `tests/test-secureboot.sh`.
+- **Brightness and volume keys, the touch screen** (Jan 1, gap analysis item 8): brightness keys change the panel
+  (Windows with the Radeon: through WMI; otherwise the launcher's own backlight); volume keys from the extra-buttons
+  device reach the guest; the touch screen is the guest's tablet pointer (one finger). `tests/test_handover.py`
+  (real QEMU takes the events without a screen), `tests/test-hostdev.sh`. Still not built: battery level inside the
+  guest (QEMU has no virtual battery), an external monitor beyond a mirror, mic mute.
+- **Wi-Fi card and microphones to Windows; the laptop's own drivers** (Jan 1, gap analysis item 8, Beast's "everything
+  handed to the guest as if it's the guest's own"): from the launcher, Windows gets the MediaTek Wi-Fi card itself
+  (VFIO, only when alone in its IOMMU group) once it has the card's driver; the launcher's Wi-Fi stops and there is no
+  virtual network then. The drivers: the stick builder exports this laptop's own (Wi-Fi, Radeon, fingerprint,
+  cameras, audio) from its factory Windows, and Windows installs them during setup. With the Radeon, the AMD audio
+  coprocessor (built-in microphones) goes along; the virtual sound card now records too. macOS keeps the virtual
+  network (no driver for the card). `tests/test-hostdev.sh`. Not yet run on the laptop.
+- **USB drives reach macOS during its install** (Jan 1, gap analysis item 9): the hand-over helper now runs during
+  the macOS install and first-run setup too, where Migration Assistant offers the Time Machine restore. Every USB
+  drive goes over, also one plugged in before; never the stick the installer is read from; one Ubuntu mounted goes
+  once it is ejected (the log says so). Fixed on the way: a USB disk held by an open LUKS/LVM volume (the rehearsal
+  drive the launcher runs from) counted as free and would have been handed to the guest. `tests/test_handover.py`.
+  The Ubuntu-desktop cases wait on Beast's answer about keeping desktop VMs. A real restore needs his drive.
+- **Lid, sleep and battery made safe** (Jan 1, gap analysis item 7): the guest is locked before it sleeps or pauses
+  (Win+L, Ctrl+Cmd+Q through QEMU's keyboard), so opening the lid always shows a password. With the Radeon handed to
+  Windows the laptop may not sleep yet, so closing the lid hibernates Windows and the laptop powers off instead of
+  staying awake in a bag. While asleep the laptop wakes every 30 minutes (rtcwake) to check the battery and goes back
+  to sleep; at 5% it wakes the guest and saves it. A warning inside Windows at 15%. `tests/test_handover.py`
+  (stand-in QEMU and guest agent). Not yet run on the laptop: the rehearsal proves the one-minute lid checks.
+- **Windows guest ready for the hand-over** (Jan 1, gap analysis item 10): the VirtIO guest tools come from
+  DonkeyBox's own setup step (a one-time SYSTEM task at the first start), whatever the answer file says. Hibernation
+  guard: every hibernation DonkeyBox starts notes the mode (Radeon, virtual screen, Ubuntu desktop); run-windows.sh
+  wakes that Windows only in the same mode and otherwise says where to start it; the launcher picks the matching
+  screen by itself. Hibernate left out of the Start menu (it would skip the note). Radeon and fingerprint drivers:
+  Windows Update at the first start online, Lenovo's pack as the fallback. `tests/test-windows-watchdog.sh`,
+  `tests/test-guest-tools.sh`.
+- **Updating the launcher** (Jan 1, gap analysis item 5): `sudo donkeybox --update-launcher` builds a fresh
+  Windows/macOS launcher (today's code, kernel and QEMU from Ubuntu's archive) into the spare slot, checks it (kernel,
+  initrd, launcher script, VM scripts, QEMU runs), then swaps labels: the new one is `DBXLAUNCH`, the old one
+  `DBXLAUNCH-OLD`, the way back (`sudo donkeybox --launcher-rollback`). The old label goes first, and the boot
+  entries take `DBXLAUNCH-OLD` when `DBXLAUNCH` has no kernel, so a stop halfway still starts. A failed check changes
+  nothing. `tests/test-launcher-update.sh` (label swaps with stand-ins, the GRUB lines through grub-script-check).
+  Not yet run on a real install: a broken new slot booting the old one is next for the fake-stick run.
+- **Rehearsal onto a USB drive** (Jan 1, gap analysis item 1): `donkeybox --rehearsal` (or `REHEARSAL=yes`) runs
+  the real install on the real laptop onto a USB drive only; every internal disk is refused, whatever is typed. The
+  firmware boot list is saved before partitioning and the boot order put back as found at the end (factory Windows
+  starts again; F12 picks the USB drive); `donkeybox-bootlist restore FILE --drop-new` also removes the new entries.
+  The Secure Boot service never reorders during a rehearsal; the battery charge limit is skipped.
+  `tests/test-rehearsal.sh` (stand-in efibootmgr and disks). Not yet run on the laptop.
+- **Disk layout: one pool, a sizing screen, an encrypted shared volume** (Jan 1, gap analysis item 4, Beast's Dec 31
+  handoff). Ubuntu keeps its own LUKS2 partition (the most-tested install path) and takes the rest of the disk.
+  Windows, macOS and a shared volume are logical volumes in one LVM pool partition (group `dbx_` + 8 hex digits,
+  unique per disk), each LUKS2 on its own, so space can move between them later without a wipe; the staging space
+  joins the pool at the end. Defaults 250 / 250 / 500 GiB (`SZ_WIN`, `SZ_MAC`, `SZ_SHARED`), shrunk to fit smaller
+  disks (shared first). A sizing screen at install time: Up/Down 10 GiB, Left/Right another row, type a number,
+  Enter; minimums checked with a one-line reason (Windows and macOS 64, shared 0 or 8, Ubuntu 100). The shared
+  volume: LUKS2 with a key file, GPT + exFAT inside, at `/srv/shared` in Ubuntu (`donkeybox-shared.service`); its
+  key is also on each guest's own encrypted volume, so the launcher opens it right after the guest's volume, with
+  nothing typed, and hands it to the guest as a drive (Windows: VirtIO disk, macOS: SATA). From the Ubuntu desktop it
+  stays with Ubuntu. Older installs (a partition per VM, an exchange partition) still start. Default time zone is
+  Phoenix now. Tests: `tests/test-plan-sizes.sh` (every disk size, the screen driven by keys) and
+  `tests/pool-vm/run.sh` (one standalone VM, 28 checks: real partitioning, LUKS2, LVM, exFAT, the launcher's and the
+  Secure Boot re-seal's lookups, the hand-over rule, the pool growing). Not run: the Ubuntu installer keeping the
+  pool partition (next fake-stick run), Windows and macOS mounting the shared drive (the laptop rehearsal).
+- **Guests can't reach their own control port** (Jan 1, gap analysis item 6): the launcher's power-button QMP was a
+  network port on 127.0.0.1 (4444 Windows, 4445 macOS), and a guest's user-mode network reaches the host's
+  127.0.0.1 as 10.0.2.2. A real-QEMU test showed a guest getting QMP's greeting on the old code. It is a unix socket
+  in the VM's state folder now (`qmp-power.sock`); the launcher talks to it with python3. The hardware check's
+  Windows test VM has no network. `tests/test-qmp-isolation.sh`: a real guest reaches a test port on the host (so
+  the route is real), can't reach 4444/4445, and the launcher's power-button code still shuts it down. Still open:
+  from the Ubuntu desktop a guest can reach Ubuntu's own local-only services (Ollama, Open WebUI) the same way.
 - **Hardware hand-over** (Dec 31, `docs/hardware-handover.md`): the Windows and macOS boot entries now hand the
   laptop's own hardware to the guest. Windows: the Radeon 860M and its audio (VFIO, vBIOS read from the firmware's
   VFCT table at each boot, optional AMD GOP ROM from Lenovo's BIOS via `scripts/vm/gop-rom.py`, a Windows restart

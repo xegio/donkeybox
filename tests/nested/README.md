@@ -18,13 +18,14 @@ VM's root is a 9p share, which doesn't survive suspend, so the rig records the l
 Run (about 25 minutes; two levels of software emulation):
 
     sudo apt-get install -y qemu-system-x86 qemu-utils busybox-static zstd qemu-guest-agent swtpm kmod cpio
-    mkdir -p ~/rig/pkgs && cd ~/rig/pkgs && apt-get download linux-image-6.8.0-163-generic linux-modules-6.8.0-163-generic
-    mkdir -p ~/rig/k && for d in *.deb; do dpkg-deb -x "$d" ~/rig/k; done
-    sudo depmod -b ~/rig/k 6.8.0-163-generic
-    sudo ln -sfn ~/rig/k/lib/modules /lib/modules; sudo mkdir -p /var/lib/donkeybox /mnt/out
-    bash tests/nested/run.sh
+    mkdir -p /home/user/rig/pkgs && cd /home/user/rig/pkgs && apt-get download linux-image-6.8.0-163-generic linux-modules-6.8.0-163-generic
+    mkdir -p /home/user/rig/k && for d in *.deb; do dpkg-deb -x "$d" /home/user/rig/k; done
+    sudo depmod -b /home/user/rig/k 6.8.0-163-generic
+    sudo ln -sfn /home/user/rig/k/lib/modules /lib/modules; sudo mkdir -p /var/lib/donkeybox /mnt/out
+    RIG=/home/user/rig bash tests/nested/run.sh
 
 `bash tests/nested/guest-sleep.sh` (2 minutes, after the build above) proves the lid -> guest agent -> S3 -> wake
 chain at one level, where it's fast enough.
 
-The repo must be at `/home/user/donkeybox` (the outer VM runs `outer.sh` from the shared root at that path).
+The repo must be at `/home/user/donkeybox` and the rig files under `/home/user/rig` (not /root: the outer VM mounts a tmpfs
+over /root, which hides them and its kernel modules) (the outer VM runs `outer.sh` from the shared root at that path).

@@ -26,6 +26,8 @@ STATE=${DBX_SB_STATE:-/var/lib/donkeybox/secureboot}
 LOG=${DBX_SB_LOG:-/var/log/donkeybox-secureboot.log}
 SBVAR=${DBX_SB_VAR:-/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c}
 PCRDIR=${DBX_PCR_DIR:-/sys/class/tpm/tpm0/pcr-sha256}
+EFIVARS=${DBX_EFIVARS:-/sys/firmware/efi/efivars}
+SNAP=${DBX_PCR7_SNAP:-/run/donkeybox/pcr7-vars}   # written early in each start (donkeybox-pcr7-snapshot.service)
 conf() { # conf NAME DEFAULT: a setting from the installed DonkeyBox's donkeybox.conf (read, never run)
   local v; v=$(sed -n "s/^$1=\\([^ #]*\\).*/\\1/p" /opt/donkeybox/donkeybox.conf /etc/donkeybox/donkeybox.conf 2>/dev/null | tail -1)   # yours wins
   v=${v//\"/}; echo "${v:-$2}"
@@ -167,6 +169,8 @@ nvram_entry() {
   for old in $(grep -i '\\EFI\\refind\\refind_x64.efi' <<<"$list" | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p'); do
     efibootmgr -q -b "$old" -B >>"$LOG" 2>&1 && say "Removed the old direct rEFInd entry Boot$old"
   done
+  # A rehearsal (USB drive, docs/install-day.md) never puts itself first: the laptop keeps starting its own drive.
+  if [[ -f ${DBX_REHEARSAL_FLAG:-/etc/donkeybox/rehearsal} ]]; then say "Rehearsal: boot entry Boot$num kept, boot order left as it is"; return 0; fi
   # Ours first; Ubuntu's own entry stays right behind it, so the laptop still starts if ours is ever refused.
   local order; order=$(efibootmgr | sed -n 's/^BootOrder: //p' | tr ',' '\n' | grep -vix "$num" | paste -sd,)
   efibootmgr -q -o "$num${order:+,$order}" >>"$LOG" 2>&1 || true
@@ -230,9 +234,16 @@ sys.exit(0 if policy.hex() == t.get("tpm2-policy-hash", "").lower() else 1)
 PY
 }
 
-vol_dev() { # vol_dev win|mac: the volume's partition on this system's disk (where /boot is), like donkeybox does
-  local b disk; b=$(findmnt -no SOURCE /boot 2>/dev/null)
+vol_dev() { # vol_dev win|mac: the volume on this system's disk (where /boot is), like donkeybox does: a logical volume
+  # in the pool partition's LVM group (Dec 31 layout), or, on an older install, its own partition
+  local b disk pool vg; b=$(findmnt -no SOURCE /boot 2>/dev/null)
   [[ -b $b ]] && disk=/dev/$(lsblk -no PKNAME "$b" | head -1)
+  pool=$(lsblk -rnpo NAME,PARTLABEL ${disk:-} 2>/dev/null | awk '$2 == "donkeybox-pool" {print $1; exit}')
+  if [[ -n $pool ]]; then
+    vg=$(pvs --noheadings -o vg_name "$pool" 2>/dev/null | tr -d ' ')
+    [[ -n $vg ]] && lvs "$vg/$1" >/dev/null 2>&1 && echo "/dev/$vg/$1"
+    return 0
+  fi
   lsblk -rnpo NAME,PARTLABEL ${disk:-} 2>/dev/null | awk -v n="donkeybox-$1" '$2 == n {print $1; exit}'
 }
 
@@ -294,6 +305,45 @@ restart_via_picker() {
   return 1
 }
 
+# The firmware variables PCR 7 measures (and shim's run-time copies), as SHA256 lines. Taken early in each start and
+# again before sealing: a difference means something (Ubuntu's dbx update) changed them after PCR 7 measured them.
+pcr7_vars() {
+  local f
+  for f in SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c PK-8be4df61-93ca-11d2-aa0d-00e098032b8c \
+           KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c db-d719b2cb-3d3a-4596-a3bc-dad00e67656f \
+           dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f SbatLevelRT-605dab50-e046-4300-abb6-3dd810dd8b23 \
+           MokListRT-605dab50-e046-4300-abb6-3dd810dd8b23; do
+    if [[ -r $EFIVARS/$f ]]; then echo "${f%%-*} $(sha256sum <"$EFIVARS/$f" | cut -d' ' -f1)"; else echo "${f%%-*} none"; fi
+  done
+}
+cmd_snapshot() { mkdir -p "$(dirname "$SNAP")"; pcr7_vars >"$SNAP"; }
+vars_changed() { # prints the variables that changed since this start's snapshot; 0 = some did
+  [[ -s $SNAP ]] || return 1
+  local c; c=$(diff <(cat "$SNAP") <(pcr7_vars) | sed -n 's/^> \([^ ]*\) .*/\1/p' | tr '\n' ' ')
+  [[ -n $c ]] && { echo "$c"; return 0; }
+  return 1
+}
+# Changed after PCR 7 measured them: no seal made in this start can match the next one. Restart once (through the
+# picker when there is one, so the launcher's path is measured) and seal there. Only from the start-up service, once.
+restart_after_vars() {
+  if [[ ${at_boot:-no} != yes ]]; then
+    say "Secure Boot variables changed during this start ($1): a seal now wouldn't match the next start. Restart, then: sudo donkeybox-secureboot reseal"
+    return 1
+  fi
+  if [[ -f $STATE/vars-restart ]]; then
+    news "The Secure Boot variables changed again during this start ($1), after a restart for the same reason: DonkeyBox sealed nothing. Windows and macOS may ask for their recovery passphrase; restart once more and it re-seals."
+    rm -f "$STATE/vars-restart"; return 1
+  fi
+  mkdir -p "$STATE"; date '+%F %T' >"$STATE/vars-restart"
+  local num; num=$(picker_entry 2>/dev/null)
+  [[ -n $num ]] && { efibootmgr -q -n "$num" >>"$LOG" 2>&1 || true; }
+  news "Ubuntu updated the Secure Boot database during this start ($1), so DonkeyBox restarted once to re-seal the Windows/macOS unlock to it."
+  say "PCR 7 variables changed during this start ($1): not sealing; restarting once${num:+ through the picker (Boot$num)}"
+  echo "DonkeyBox: Secure Boot database updated, restarting once..." >/dev/console 2>/dev/null || true
+  ${DBX_REBOOT:-systemctl reboot --no-block} >>"$LOG" 2>&1 || true
+  return 0
+}
+
 cmd_reseal() { # [--check]: --check only says whether a re-seal is needed (exit 0 = all good)
   local check=no; [[ ${1:-} == --check ]] && check=yes
   [[ $RESEAL_PIN == ask && -e $KEYS/boot-pin ]] && { shred -u "$KEYS/boot-pin" 2>/dev/null || rm -f "$KEYS/boot-pin"; say "SB_RESEAL_PIN=ask: the kept boot PIN was removed"; }
@@ -308,6 +358,11 @@ cmd_reseal() { # [--check]: --check only says whether a re-seal is needed (exit 
       *) say "$v volume: TPM seal can't be checked here (left as it is)" ;;
     esac
   done
+  # A dbx (or other PCR 7 variable) update during this start: every seal, old or new, fails at the next start.
+  local changed; if [[ $check != yes ]] && changed=$(vars_changed) && [[ -n $(for v in win mac; do dev=$(vol_dev "$v"); [[ -n $dev ]] && tpm_token "$dev"; done) ]]; then
+    restart_after_vars "${changed% }"; return 1
+  fi
+  [[ $check != yes ]] && rm -f "$STATE/vars-restart"
   if ((${#need[@]} == 0)); then
     came_via_picker && rm -f "$STATE/picker-restart"
     return 0
@@ -388,6 +443,7 @@ case ${1:-} in
   enroll) cmd_enroll ;;
   reseal) shift; cmd_reseal "$@" ;;
   boot)   cmd_boot ;;
+  snapshot) cmd_snapshot ;;
   status) cmd_status ;;
   note)   cmd_note ;;
   *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;

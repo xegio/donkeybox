@@ -74,7 +74,10 @@ PKG_LIVE = ("wimtools xorriso curl git python3 mame qemu-utils parted openssh-se
             "gir1.2-vte-2.91 gir1.2-webkit2-4.1 gir1.2-keybinder-3.0 xdotool 7zip exfatprogs gnupg dmg2img").split()
 PKG_HOST = ("mame qemu-system-x86 qemu-system-gui qemu-utils ovmf swtpm swtpm-tools cryptsetup lvm2 exfatprogs dmidecode "
             "git curl python3 openssh-server busybox-static mmdebstrap refind grub-efi-amd64-bin tpm2-tools jq 7zip "
-            "dmg2img wimtools xorriso rsync").split()
+            "dmg2img wimtools xorriso rsync "
+            # Secure Boot signing (Gamma, Dec 31: the install is offline, binutils is on neither the ISO nor the stick,
+            # apt stopped the whole run): sbsign, mokutil, objcopy (rEFInd's SBAT section)
+            "sbsigntool mokutil binutils").split()
 PKG_CLAUDE = "claude-code claude-desktop virtiofsd".split()
 PKG_AI = "mesa-vulkan-drivers vulkan-tools docker.io zstd".split()
 PKG_LAUNCHER = ("linux-image-generic-hwe-24.04 linux-firmware initramfs-tools systemd-sysv systemd-resolved udev kmod "

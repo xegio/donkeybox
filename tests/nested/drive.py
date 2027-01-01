@@ -60,6 +60,12 @@ for k in ["d", "o", "n", "k", "e", "y"]:
 check("built-in keyboard reaches the inner VM (input-linux grab)", waitfor("inner.log", "EVENT from AT Translated Set 2 keyboard", 600))
 touch("go-input")
 check("touchpad movement reaches the inner VM as its USB mouse", waitfor("inner.log", "EVENT from QEMU QEMU USB Mouse", 600))
+touch("go-keys")
+check("volume key on the laptop's extra-buttons device goes to the guest as a key", waitfor("outer.log", "key volumeup -> guest", 300))
+check("brightness key: with the GPU handed over the guest owns the panel (goes to its agent, not the host backlight)",
+      waitfor("outer.log", "volume-up + brightness-up", 60) and "brightness 1" not in text("outer.log"))
+touch("go-touch")
+check("touch screen tap reaches the inner VM (its USB tablet)", waitfor("inner.log", "EVENT from QEMU QEMU USB Tablet", 600))
 touch("go-lid")
 check("lid closed: sent to the 'laptop'", waitfor("outer.log", "lid closed", 120))
 # Two levels deep the guest agent's sleep takes longer than the helper waits (it then pauses the VM, its fallback).

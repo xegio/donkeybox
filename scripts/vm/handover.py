@@ -19,7 +19,8 @@
 
 Usage: handover.py --qmp SOCK --state DIR --guest windows|macos [--qga SOCK] [--usb all|drives|none]
                    [--touchpad /dev/input/eventN] [--lid /dev/input/eventN] [--host-suspend yes|no]
-                   [--battery-hibernate PERCENT] [--internal VID:PID,...]
+                   [--battery-hibernate PERCENT] [--battery-warn PERCENT] [--battery-wake MINUTES]
+                   [--lid-off hibernate|none] [--mode gpu|virtual|desktop] [--internal VID:PID,...]
                    [--screen-check yes|no]
 Test hooks (env): DBX_SYS (fake sysfs), DBX_SUSPEND_CMD (instead of systemctl suspend), DBX_POLL (seconds),
   DBX_SCREEN_BOOT_WAIT / DBX_SCREEN_GRACE / DBX_SCREEN_POLL / DBX_SCREEN_QUIT_WAIT (seconds),
@@ -129,27 +130,48 @@ def usb_devices():
                       addr=rd(d + "/devnum"), name=rd(d + "/product", "USB device"), path=d)
     return out
 
+SKIP_DISKS = set()                                       # --skip-disk: disks QEMU itself reads (the stick's installer)
+
 def mounted_on_host(dev):
-    """True when a disk of this USB device has a mounted partition (Ubuntu is using it: never hand it over)."""
-    blocks = []
+    """True when Ubuntu (or the launcher) is using a disk of this USB device: a partition mounted, or held by
+    dm-crypt / LVM / RAID (the rehearsal drive the launcher runs from, an open LUKS volume), or a disk QEMU reads
+    itself (--skip-disk). Such a device is never handed over."""
+    disks, parts = [], []
     for root, dirs, _ in os.walk(dev["path"]):
-        if os.path.basename(root) == "block": blocks += dirs
-    if not blocks: return False
+        if os.path.basename(root) == "block":
+            disks += dirs
+            for d in dirs: parts += [x for x in os.listdir(os.path.join(root, d)) if x.startswith(d)]
+    if not disks: return False
+    if SKIP_DISKS & set(disks): return True
+    names = disks + parts
     mounts = rd("/proc/mounts") if SYS == "/sys" else rd(os.path.join(SYS, "mounts"))
-    return any(("/dev/" + b) in line.split(" ")[0] for b in blocks for line in mounts.splitlines())
+    import re
+    pat = re.compile(r"^/dev/(%s)(p?[0-9]+)?$" % "|".join(re.escape(b) for b in names))
+    if any(pat.match(line.split(" ")[0]) for line in mounts.splitlines() if line): return True
+    for b in names:
+        h = os.path.join(SYS, "class/block", b, "holders")
+        if os.path.isdir(h) and os.listdir(h): return True
+    return False
 
 class USBHotplug:
     def __init__(self, qmp, mode, internal):
         self.qmp, self.mode, self.internal = qmp, mode, set(internal)
         self.passed = {}                              # sysfs name -> QEMU device id
         self.start = set(usb_devices())               # what was plugged in before the VM started
-        self.skipped = set()
+        self.skipped = set(); self.noted = set()
 
     def wanted(self, n, d):
         if d["cls"] == "09": return False             # hubs stay; what's behind them is handled one by one
         if f"{d['vid']}:{d['pid']}" in self.internal: return False   # already given at start (run-*.sh)
         if self.mode == "drives":                     # Ubuntu desktop: only USB drives plugged in while the VM runs
             return "08" in d["ifc"] and n not in self.start and not mounted_on_host(d)
+        if self.mode == "install":                    # the macOS install: every USB drive Ubuntu isn't using, also
+            if "08" not in d["ifc"]: return False     # one plugged in first (Migration Assistant's backup)
+            if mounted_on_host(d):
+                if n not in self.noted:
+                    self.noted.add(n); log(f"USB {d['name']} is in use by Ubuntu (mounted): eject it in Files and it goes to the guest")
+                return False
+            return True
         # The laptop's own fingerprint reader, cameras, Bluetooth: in --internal (hostdev.sh picks them by kind, not by
         # the port flags, which nobody has read on this laptop). Anything else goes, even on a port flagged "fixed".
         if d["removable"] == "unknown" and n in self.start and "08" not in d["ifc"]: return False
@@ -271,22 +293,130 @@ def ensure_mouse(qmp):
             return True
     return False
 
+class Touchscreen:
+    """The OLED's touch screen (I2C HID, like the touchpad: not passable as a device). A finger's position becomes the
+    guest's tablet pointer (absolute, 0-32767 like QEMU's usb-tablet), touching = left button held. One finger only:
+    no pinch or swipe gestures in the guest. Grabbed, so the launcher itself never sees it."""
+    def __init__(self, path, qmp, grab=True):
+        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK); self.qmp = qmp
+        if grab:
+            try: fcntl.ioctl(self.fd, EVIOCGRAB, 1)
+            except OSError: pass
+        self.rng = {ax: self._range(ax) for ax in (ABS_X, ABS_Y, ABS_MT_POSITION_X, ABS_MT_POSITION_Y)}
+        self.x = self.y = None; self.down = False; self.pend = []; self.warned = False
+
+    def _range(self, ax):
+        env = os.environ.get(f"DBX_TS_RANGE_{ax}")                    # tests: "min,max"
+        if env: lo, hi = env.split(","); return int(lo), int(hi)
+        try:
+            buf = bytearray(24); fcntl.ioctl(self.fd, 0x80184540 + ax, buf)
+            _, lo, hi, _, _, _ = struct.unpack("iiiiii", buf); return (lo, hi) if hi > lo else (0, 4095)
+        except OSError: return 0, 4095
+
+    def scale(self, ax, v):
+        lo, hi = self.rng[ax]; return max(0, min(32767, (v - lo) * 32767 // max(1, hi - lo)))
+
+    def feed(self, raw):
+        for i in range(0, len(raw) - EV_SIZE + 1, EV_SIZE):
+            _, _, t, c, v = struct.unpack_from(EV_FMT, raw, i)
+            if t == EV_ABS and c in (ABS_X, ABS_MT_POSITION_X):
+                self.pend.append({"type": "abs", "data": {"axis": "x", "value": self.scale(c, v)}})
+            elif t == EV_ABS and c in (ABS_Y, ABS_MT_POSITION_Y):
+                self.pend.append({"type": "abs", "data": {"axis": "y", "value": self.scale(c, v)}})
+            elif t == EV_KEY and c == BTN_TOUCH:
+                self.down = bool(v); self.pend.append({"type": "btn", "data": {"down": self.down, "button": "left"}})
+            elif t == EV_SYN and self.pend:
+                # de-duplicate per axis: the MT and single-touch axes both report the same finger
+                seen, evs = set(), []
+                for e in reversed(self.pend):
+                    k = (e["type"], e["data"].get("axis") or e["data"].get("button"))
+                    if e["type"] == "abs" and k in seen: continue
+                    seen.add(k); evs.append(e)
+                evs.reverse(); self.pend = []
+                abs_first = [e for e in evs if e["type"] == "abs"] + [e for e in evs if e["type"] == "btn"]
+                # No device= here: QEMU refuses it without a display (the Radeon mode has none). The tablet is the
+                # only absolute pointer, so positions land there; the click goes to the active mouse, same spot.
+                r = self.qmp.cmd("input-send-event", events=abs_first)
+                if "error" in r and not self.warned: self.warned = True; log(f"touch screen: QEMU said {r['error'].get('desc')}")
+
+class Hotkeys:
+    """The laptop's special keys that don't come through the keyboard QEMU grabs (gap list item 8): brightness (ACPI
+    "Video Bus") and the ThinkPad extra buttons. Brightness: with the Radeon handed over the guest owns the panel, so
+    Windows is asked to change it (WMI, through its guest agent); on the virtual screen the launcher owns the panel and
+    sets its backlight itself. Volume and mute keys arriving here go to the guest as the same keys."""
+    KEYS = {113: "audiomute", 114: "volumedown", 115: "volumeup"}
+    BR_DOWN, BR_UP, MICMUTE = 224, 225, 248
+    PS = ("$m = Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | "
+          "Select-Object -First 1; $b = (Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBrightness | "
+          "Select-Object -First 1).CurrentBrightness; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness "
+          "-Arguments @{{Timeout=1; Brightness=[Math]::Max(0,[Math]::Min(100,$b + ({step})))}} | Out-Null }}")
+
+    def __init__(self, qmp, qga, guest, panel):
+        self.qmp, self.qga, self.guest, self.panel = qmp, qga, guest, panel
+
+    def feed(self, raw):
+        for i in range(0, len(raw) - EV_SIZE + 1, EV_SIZE):
+            _, _, t, c, v = struct.unpack_from(EV_FMT, raw, i)
+            if t == EV_KEY and v in (1, 2): self.key(c)
+
+    def key(self, code):
+        if code in self.KEYS:
+            self.qmp.cmd("send-key", keys=[{"type": "qcode", "data": self.KEYS[code]}])
+            log(f"key {self.KEYS[code]} -> guest")
+        elif code in (self.BR_DOWN, self.BR_UP):
+            step = 10 if code == self.BR_UP else -10
+            if self.panel == "guest":
+                if self.guest == "windows" and self.qga.alive():
+                    self.qga.call("guest-exec", path="powershell.exe",
+                                  arg=["-NoProfile", "-NonInteractive", "-Command", self.PS.format(step=step)])
+                    log(f"brightness {step:+d}% -> Windows")
+            else:
+                self.host_backlight(step)
+        elif code == self.MICMUTE:
+            log("mic mute key: nothing to send it to yet (QEMU has no mic-mute key)")
+
+    def host_backlight(self, step):
+        base = os.path.join(SYS, "class/backlight")
+        for b in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            mx = rd(os.path.join(base, b, "max_brightness")); cur = rd(os.path.join(base, b, "brightness"))
+            if not (mx.isdigit() and cur.isdigit()): continue
+            mx, cur = int(mx), int(cur)
+            new = max(max(1, mx // 20), min(mx, cur + mx * step // 100))   # never fully dark
+            try:
+                with open(os.path.join(base, b, "brightness"), "w") as f: f.write(str(new))
+                log(f"brightness {b}: {cur} -> {new} of {mx}")
+            except OSError as e: log(f"brightness {b}: {e}")
+            return
+
 # ---------------------------------------------------------------------------------------------------------------------
 class Power:
-    """Lid, guest sleep, laptop sleep, low battery."""
-    def __init__(self, qmp, qga, guest, host_suspend, battery_pct, state):
+    """Lid, guest sleep, laptop sleep, low battery (item 7 of the Dec 31 gap list).
+
+    Lid closed: the guest is locked first (Win+L / Ctrl+Cmd+Q through QEMU's keyboard), so opening the lid always
+    shows a password prompt, then it sleeps (Windows S3 through its agent; otherwise the VM is paused). Then:
+      - laptop sleep allowed (host_suspend): the laptop sleeps, waking on a timer every wake_min minutes to check the
+        battery, and goes back to sleep while the lid stays shut;
+      - laptop sleep not allowed (lid_off == "hibernate": Windows with the Radeon, until laptop sleep is proven with
+        it): Windows hibernates and the laptop powers off, so it never cooks in a bag. No agent: a clean shut-down.
+    Battery: a warning inside Windows at warn_pct, then at battery_pct Windows hibernates (macOS shuts down).
+    Every hibernation DonkeyBox starts writes STATE/hibernated (the mode it ran in): run-windows.sh and the launcher
+    start that Windows again only in the same mode (the hibernation guard, item 10)."""
+    def __init__(self, qmp, qga, guest, host_suspend, battery_pct, state, warn_pct=15, lid_off="none", mode="",
+                 wake_min=30):
         self.qmp, self.qga, self.guest, self.host_suspend = qmp, qga, guest, host_suspend
-        self.battery_pct, self.state = battery_pct, state
-        self.how = None                                     # None | "guest" (guest is in S3) | "paused"
+        self.battery_pct, self.state, self.warn_pct, self.lid_off = battery_pct, state, warn_pct, lid_off
+        self.mode, self.wake_min = mode, wake_min
+        self.how = None                                     # None | "guest" (guest is in S3) | "paused" | "off"
         self.suspend_evt = threading.Event()
-        self.lid_closed = False; self.low_done = False
+        self.lid_closed = False; self.low_done = False; self.warned = False
+        self.sleeper = None; self.again = False
 
     def on_event(self, name, data):
         if name == "SUSPEND":
             self.suspend_evt.set()
             if self.how is None:                            # the guest went to sleep by itself (Start > Sleep)
                 self.how = "guest"; log("guest went to sleep by itself")
-                threading.Thread(target=self._host_sleep_then_wake, daemon=True).start()
+                self._start_sleeper()
         elif name == "WAKEUP":
             if self.how == "guest": self.how = None
 
@@ -296,9 +426,29 @@ class Power:
         if closed: self.sleep()
         else: self.wake("lid opened")
 
+    def lock(self):
+        keys = ["meta_l", "l"] if self.guest == "windows" else ["ctrl", "meta_l", "q"]
+        r = self.qmp.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in keys])
+        log(f"guest locked ({'+'.join(keys)})" + ("" if "return" in r else f" (QMP: {r['error'].get('desc')})"))
+        time.sleep(float(os.environ.get("DBX_LOCK_WAIT", "2")))   # let the lock screen come up before sleeping
+
+    def hibernate(self, why):
+        """Windows saves itself to its disk and powers off (QEMU quits, the launcher powers the laptop off)."""
+        if self.guest == "windows" and self.qga.alive():
+            log(f"{why}: Windows hibernates (saved to its disk, then the laptop powers off)")
+            with open(os.path.join(self.state, "hibernated"), "w") as f: f.write((self.mode or "unknown") + "\n")
+            self.qga.call("guest-suspend-disk", expect_reply=False)
+            self.how = "off"
+        else:
+            log(f"{why}: shutting the guest down cleanly")
+            self.qmp.cmd("system_powerdown")
+
     def sleep(self):
         if self.how: return
-        log("lid closed: putting the guest to sleep")
+        log("lid closed: locking the guest, then putting it to sleep")
+        self.lock()
+        if not self.host_suspend and self.lid_off == "hibernate":
+            self.hibernate("lid closed, laptop sleep not allowed in this mode"); return
         ok = False
         if self.guest == "windows" and self.qga.alive():
             self.suspend_evt.clear(); self.how = "guest"
@@ -309,42 +459,88 @@ class Power:
         if not ok:
             r = self.qmp.cmd("stop"); self.how = "paused"
             log("VM paused" + ("" if "return" in r else f" (QMP: {r['error'].get('desc')})"))
-        self._host_sleep_then_wake()
+        self._start_sleeper()
+
+    def _start_sleeper(self):
+        # In its own thread: the main loop must keep reading the lid while the laptop sleeps and wakes.
+        if self.sleeper and self.sleeper.is_alive(): self.again = True; return   # it sleeps once more
+        self.again = False
+        self.sleeper = threading.Thread(target=self._host_sleep_then_wake, daemon=True); self.sleeper.start()
+
+    def _suspend_cmd(self):
+        cmd = os.environ.get("DBX_SUSPEND_CMD")
+        if cmd: return cmd
+        if self.wake_min > 0 and subprocess.call("command -v rtcwake >/dev/null", shell=True) == 0:
+            return f"rtcwake -m mem -s {self.wake_min * 60}"   # blocks until the laptop is awake again
+        return "systemctl suspend"
 
     def _host_sleep_then_wake(self):
         if not self.host_suspend:
             log("laptop stays awake (host sleep is off for this mode: see LID_HOST_SUSPEND)"); return
-        cmd = os.environ.get("DBX_SUSPEND_CMD", "systemctl suspend")
-        log(f"laptop going to sleep ({cmd})")
-        t0 = time.time()
-        rc = subprocess.call(cmd, shell=True)
-        while time.time() - t0 < 2: time.sleep(0.2)        # systemctl suspend returns at once; resume shows as time
-        log(f"laptop sleep command ended (rc {rc})")
-        if not self.lid_closed: self.wake("laptop woke up")
+        while True:
+            cmd = self._suspend_cmd()
+            log(f"laptop going to sleep ({cmd})")
+            t0 = time.time()
+            rc = subprocess.call(cmd, shell=True)
+            while time.time() - t0 < 2: time.sleep(0.2)    # systemctl suspend returns at once; resume shows as time
+            log(f"laptop sleep command ended (rc {rc})")
+            time.sleep(float(os.environ.get("DBX_WAKE_SETTLE", "1")))   # the lid event, if any, lands first
+            if self.again and self.how == "guest":         # the guest went to sleep again meanwhile
+                self.again = False; continue
+            if not self.lid_closed or self.how is None:
+                if self.how not in (None, "off"): self.wake("laptop woke up")
+                return
+            if not (cmd.startswith("rtcwake") or os.environ.get("DBX_SUSPEND_LOOP")):
+                return                                     # no timer: only the lid or the power button wakes it
+            if self.battery(asleep=True): return           # low: the guest was woken and saved
+            log("lid still closed: back to sleep")
 
     def wake(self, why):
         if self.how == "guest":
             r = self.qmp.cmd("system_wakeup"); log(f"{why}: waking the guest ({'ok' if 'return' in r else r['error'].get('desc')})")
         elif self.how == "paused":
             r = self.qmp.cmd("cont"); log(f"{why}: VM running again ({'ok' if 'return' in r else r['error'].get('desc')})")
-        self.how = None
+        if self.how != "off": self.how = None
 
-    def battery(self):
-        if self.low_done or self.battery_pct <= 0: return
-        for b in sorted(os.listdir(os.path.join(SYS, "class/power_supply"))) if os.path.isdir(os.path.join(SYS, "class/power_supply")) else []:
-            p = os.path.join(SYS, "class/power_supply", b)
+    def reading(self):
+        base = os.path.join(SYS, "class/power_supply")
+        for b in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            p = os.path.join(base, b)
             if rd(p + "/type") != "Battery": continue
             cap, st = rd(p + "/capacity"), rd(p + "/status")
-            if cap.isdigit() and int(cap) <= self.battery_pct and st == "Discharging":
-                self.low_done = True
-                if self.how: self.wake("battery low")
-                if self.guest == "windows" and self.qga.alive():
-                    log(f"battery {cap}%: Windows hibernates (saved to its disk, the laptop then powers off)")
-                    self.qga.call("guest-suspend-disk", expect_reply=False)
-                else:
-                    log(f"battery {cap}%: shutting the guest down cleanly")
-                    self.qmp.cmd("system_powerdown")
-                return
+            if cap.isdigit(): return int(cap), st
+        return None, ""
+
+    def warn(self, cap):
+        self.warned = True
+        msg = f"Battery {cap}%. Plug the charger in: at {self.battery_pct}% DonkeyBox saves Windows and powers the laptop off."
+        if self.guest == "windows" and self.qga.alive():
+            self.qga.call("guest-exec", path="msg.exe", arg=["*", "/TIME:120", msg])
+            log(f"battery {cap}%: warning shown in Windows")
+        else:
+            log(f"battery {cap}%: low (macOS shows its own battery warning only once it sees the battery: item 8)")
+
+    def battery(self, asleep=False):
+        """Returns True when the low-battery action ran."""
+        if self.low_done or self.battery_pct <= 0 or self.how == "off": return False
+        cap, st = self.reading()
+        if cap is None: return False
+        if st != "Discharging":
+            if cap > self.warn_pct: self.warned = False
+            return False
+        if cap <= self.battery_pct:
+            self.low_done = True
+            if self.how: self.wake("battery low")
+            if self.how == "guest" and self.guest == "windows":
+                self.suspend_evt.clear()
+                for _ in range(30):                        # Windows takes a moment to answer after S3
+                    if self.qga.alive(): break
+                    time.sleep(1)
+            self.hibernate(f"battery {cap}%")
+            return True
+        if cap <= self.warn_pct and not self.warned and not asleep and not self.how:
+            self.warn(cap)
+        return False
 
 class ScreenCheck(threading.Thread):
     """Is Windows driving a screen? With the Radeon handed over nothing else can tell: QEMU runs on happily while the
@@ -384,13 +580,18 @@ class ScreenCheck(threading.Thread):
         had_agent = os.path.exists(self.seen_file)
         if self.enabled:
             log("black-screen check on" + ("" if had_agent else " (no guest agent seen in this Windows before)"))
-        t0 = time.time(); alive_at = None; zero_since = None
+        t0 = time.time(); alive_at = None; zero_since = None; agent_logged = False
         while not self.qmp.closed:
             if self.power.how:                              # asleep: nothing to ask
                 time.sleep(self.poll); continue
             alive = self.qga.alive()
+            if alive and not agent_logged:
+                agent_logged = True; log("guest agent answered")
             if alive and not os.path.exists(self.seen_file):
                 open(self.seen_file, "w").write(time.strftime("%F %T") + "\n")
+            hib = os.path.join(self.state, "hibernated")
+            if alive and os.path.exists(hib) and not self.power.how:   # Windows is up again: resumed or rebooted
+                os.unlink(hib); log("Windows answers again: hibernation marker cleared")
             if not self.enabled:
                 if alive: return
                 time.sleep(self.poll); continue
@@ -427,13 +628,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qmp", required=True); ap.add_argument("--state", required=True)
     ap.add_argument("--guest", choices=["windows", "macos"], required=True)
-    ap.add_argument("--qga", default=""); ap.add_argument("--usb", default="all", choices=["all", "drives", "none"])
+    ap.add_argument("--qga", default=""); ap.add_argument("--usb", default="all", choices=["all", "drives", "install", "none"])
     ap.add_argument("--touchpad", default=""); ap.add_argument("--lid", default="")
     ap.add_argument("--host-suspend", default="yes", choices=["yes", "no"])
     ap.add_argument("--battery-hibernate", type=int, default=5)
+    ap.add_argument("--battery-warn", type=int, default=15)
+    ap.add_argument("--lid-off", default="none", choices=["hibernate", "none"])
+    ap.add_argument("--mode", default="", help="gpu | virtual | desktop: written into STATE/hibernated")
+    ap.add_argument("--battery-wake", type=int, default=30, help="minutes between battery checks while asleep")
     ap.add_argument("--internal", default="")
+    ap.add_argument("--touchscreen", default="", help="/dev/input/eventN: the built-in touch screen")
+    ap.add_argument("--hotkeys", default="", help="/dev/input/eventN,...: brightness and extra buttons")
+    ap.add_argument("--panel", default="host", choices=["host", "guest"], help="who owns the built-in screen's backlight")
+    ap.add_argument("--skip-disk", default="", help="sdX,...: disks QEMU reads itself, never handed over")
     ap.add_argument("--screen-check", default="no", choices=["yes", "no"])
     a = ap.parse_args()
+    SKIP_DISKS.update(x for x in a.skip_disk.split(",") if x)
 
     evlog = open(os.path.join(a.state, "qmp-events.log"), "a")
     power = None
@@ -446,12 +656,13 @@ def main():
     qmp = QMP(a.qmp, on_event); qmp.connect()
     try: os.unlink(os.path.join(a.state, "last-shutdown"))
     except OSError: pass
-    power = Power(qmp, QGA(a.qga), a.guest, a.host_suspend == "yes", a.battery_hibernate, a.state)
+    power = Power(qmp, QGA(a.qga), a.guest, a.host_suspend == "yes", a.battery_hibernate, a.state,
+                  warn_pct=a.battery_warn, lid_off=a.lid_off, mode=a.mode, wake_min=a.battery_wake)
     usb = USBHotplug(qmp, a.usb, [x for x in a.internal.split(",") if x])
     if a.guest == "windows" and a.qga:
         ScreenCheck(qmp, power.qga, power, a.state, a.screen_check == "yes").start()
     log(f"hand-over helper for {a.guest}: USB {a.usb}, touchpad {a.touchpad or 'none'}, lid {a.lid or 'none'}, "
-        f"laptop sleep {a.host_suspend}, low battery {a.battery_hibernate}%")
+        f"laptop sleep {a.host_suspend}, lid without sleep {a.lid_off}, battery warn {a.battery_warn}% / save {a.battery_hibernate}%")
 
     fds = {}
     tp = None
@@ -462,6 +673,14 @@ def main():
         try:
             lid_fd = os.open(a.lid, os.O_RDONLY | os.O_NONBLOCK); fds[lid_fd] = "lid"
         except OSError as e: log(f"lid switch {a.lid} not usable: {e}")
+    ts = None
+    if a.touchscreen:
+        try: ts = Touchscreen(a.touchscreen, qmp); fds[ts.fd] = "touchscreen"
+        except OSError as e: log(f"touch screen {a.touchscreen} not usable: {e}")
+    hk = Hotkeys(qmp, power.qga, a.guest, a.panel)
+    for path in [x for x in a.hotkeys.split(",") if x]:
+        try: fds[os.open(path, os.O_RDONLY | os.O_NONBLOCK)] = "hotkeys"
+        except OSError as e: log(f"special keys {path} not usable: {e}")
     if tp: ensure_mouse(qmp)
     next_usb = next_bat = 0.0
     while not qmp.closed:
@@ -472,6 +691,8 @@ def main():
             if not raw:                                   # a FIFO in the tests: writer gone
                 del fds[fd]; continue
             if fds[fd] == "touchpad": tp.feed(raw)
+            elif fds[fd] == "hotkeys": hk.feed(raw)
+            elif fds[fd] == "touchscreen": ts.feed(raw)
             else:
                 for i in range(0, len(raw) - EV_SIZE + 1, EV_SIZE):
                     _, _, t, c, v = struct.unpack_from(EV_FMT, raw, i)

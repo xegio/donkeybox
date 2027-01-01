@@ -7,7 +7,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 fails=0
-check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+# pipefail off inside a check: "... | grep -q" ends the pipe early, and the writer's SIGPIPE must not count as a
+# failure (it did, now and then, on a busy machine)
+check() { set +o pipefail; if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; set -o pipefail; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/win"; : >"$t/win/OVMF_VARS.fd"
 cat >"$t/win/vm.conf" <<CONF
@@ -39,5 +41,17 @@ check "clean shutdown: exit 0, no bootloop file" '(( rc == 0 )) && [[ ! -e $t/wi
 win ok --install "$t/win.iso" "$t/virtio.iso"
 check "install gets the e1000e network and both DVDs" '[[ $(cat "$t/qemu.log") == *"user,model=e1000e"* && $(cat "$t/qemu.log") == *"file=$t/virtio.iso"* ]]'
 win ok --fullscreen
-check "full screen (launcher) opens the power-button port" '[[ $(cat "$t/qemu.log") == *"full-screen=on"* && $(cat "$t/qemu.log") == *"tcp:127.0.0.1:4444"* ]]'
+check "full screen (launcher) opens the power-button socket, not a network port" '[[ $(cat "$t/qemu.log") == *"full-screen=on"* && $(cat "$t/qemu.log") == *"unix:$t/win/qmp-power.sock"* && $(cat "$t/qemu.log") != *"tcp:"* ]]'
+# Hibernation guard (gap list item 10): a Windows hibernated in one mode starts only in that mode.
+echo gpu >"$t/win/hibernated"; win ok; rc=$?
+check "hibernated with the Radeon, started from the desktop: refused (exit 76), QEMU not started" '(( rc == 76 )) && [[ ! -s $t/qemu.log ]] && grep -q "Start it from the boot menu, with the laptop.s screen handed over" "$t/out"'
+win ok --fullscreen; rc=$?
+check "  from the launcher on the virtual screen: refused too" '(( rc == 76 ))'
+DONKEYBOX_IGNORE_HIBERNATE=yes win ok; rc=$?
+check "  DONKEYBOX_IGNORE_HIBERNATE=yes starts it anyway" '(( rc == 0 )) && [[ -s $t/qemu.log ]]'
+echo desktop >"$t/win/hibernated"; win ok; rc=$?
+check "hibernated from the desktop, started from the desktop: runs" '(( rc == 0 )) && [[ -s $t/qemu.log ]]'
+win ok --install "$t/win.iso" "$t/virtio.iso"; rc=$?
+check "  the install is never held back by it" '(( rc == 0 ))'
+rm -f "$t/win/hibernated"
 if (( fails == 0 )); then echo "All passed"; else echo "$fails failed"; exit 1; fi
