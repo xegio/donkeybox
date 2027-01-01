@@ -5,10 +5,9 @@ been done yet: it is the plan. The rehearsal (item 1) follows the same page, wit
 
 ## Before the day (at the laptop, about 30 minutes)
 
-1. **BitLocker recovery key off the laptop.** Factory Windows very likely has BitLocker (device encryption) on, and
-   changing Secure Boot or other firmware settings can make it ask for the recovery key. In Windows:
-   `manage-bde -protectors -get C:` (admin), or account.microsoft.com/devices/recoverykey. Write the 48 digits down
-   or save them on the Mac. Without it, a firmware change can lock the old Windows out.
+1. **BitLocker: off** on factory Windows (found when the old drive was mapped, Dec 31), so no recovery key is needed.
+   Re-check in Windows (admin): `manage-bde -status C:` says "Protection Off". If it is on by then, save the key
+   (`manage-bde -protectors -get C:`) off the laptop before any firmware change.
 2. **Laptop odometer report** saved (already done Dec 20, serial PF5V43NH).
 3. **Bare-metal CPU stress test** (Beast's hard rule: the very last step before the swap). Where it runs, which
    tool, how long and what counts as a pass are still to be written down: do that before the day.
@@ -17,7 +16,7 @@ been done yet: it is the plan. The rehearsal (item 1) follows the same page, wit
 5. **Stick rebuilt from main**, after copying the stick's key table (`msdm.bin`) off it. Stick settings
    (`donkeybox.conf` in the stick's root): `TIMEZONE=America/Phoenix`, `TARGET_SERIAL=<the 4 TB drive's serial>`.
    Read-back against the checksums passes.
-6. **Old drive fully shut down** before it is pulled: Windows Start > Power > Shut down while holding Shift (a full
+6. **Old drive fully shut down** (Fast Startup is on, found Dec 31) before it is pulled: Windows Start > Power > Shut down while holding Shift (a full
    shutdown, not Fast Startup's hibernation), so the "Copy from old drive" step can open it cleanly.
 
 ## Firmware settings (F1 at the Lenovo logo)
@@ -48,8 +47,7 @@ Write down every setting changed, with its old value, so it can be put back.
 
 If anything goes wrong at any point: power off, take the 4 TB drive out, put the old drive back in. The laptop
 starts exactly as it does today, because nothing was written to the old drive (it was unplugged, and the copy only
-reads it). If BitLocker asks for its key after a firmware change, type the recovery key from step 1 and put the
-changed firmware settings back to their written-down old values.
+reads it). If a firmware change upsets anything, put the changed settings back to their written-down old values.
 
 ## The rehearsal (item 1): the same day, onto a USB drive first
 
