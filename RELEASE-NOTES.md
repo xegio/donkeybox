@@ -4,6 +4,11 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Brightness and volume keys, the touch screen** (Jan 1, gap analysis item 8): brightness keys change the panel
+  (Windows with the Radeon: through WMI; otherwise the launcher's own backlight); volume keys from the extra-buttons
+  device reach the guest; the touch screen is the guest's tablet pointer (one finger). `tests/test_handover.py`
+  (real QEMU takes the events without a screen), `tests/test-hostdev.sh`. Still not built: battery level inside the
+  guest (QEMU has no virtual battery), an external monitor beyond a mirror, mic mute.
 - **Wi-Fi card and microphones to Windows; the laptop's own drivers** (Jan 1, gap analysis item 8, Beast's "everything
   handed to the guest as if it's the guest's own"): from the launcher, Windows gets the MediaTek Wi-Fi card itself
   (VFIO, only when alone in its IOMMU group) once it has the card's driver; the launcher's Wi-Fi stops and there is no

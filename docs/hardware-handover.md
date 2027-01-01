@@ -27,7 +27,9 @@ IOMMU). **Not yet run on the ThinkPad.** The Radeon and the built-in screen can 
 | Wi-Fi card (MediaTek MT7925) | **Handed over** (VFIO) once Windows has its driver (this laptop's own drivers, exported from the factory Windows by the stick builder and installed in Windows' setup step: `WIFI_DRIVER=yes` in vm.conf). Windows sees the real networks and joins new ones itself; the launcher's Wi-Fi stops, no virtual network. `WIFI_PASSTHROUGH=no` keeps the card with the launcher | Stays with the launcher (macOS has no driver for it): macOS gets a wired virtual network through it, so a new Wi-Fi network is joined from Ubuntu first | Ubuntu |
 | Microphones | With the Radeon: the audio coprocessor (ACP, the built-in mics) goes with the GPU's audio. Virtual screen / desktop: the virtual sound card records too (hda-duplex, from the host's input) | No microphone yet (QEMU's USB audio plays only) | |
 | Battery level / AC in the guest | Not shown in the guest: QEMU has no virtual battery yet (patches posted upstream, not merged) | Same | |
-| Brightness keys | Work only if Windows' AMD driver owns the panel (GPU handed over). Laptop test | Software screen: no real brightness | Ubuntu |
+| Brightness keys (ACPI Video Bus) | With the Radeon: Windows is asked to change the panel's brightness (WMI, through its guest agent). Virtual screen: the launcher sets the laptop's backlight itself (never fully dark) | The launcher sets the backlight | Ubuntu |
+| Volume / mute keys, ThinkPad extra buttons | Volume and mute from the keyboard go straight in (grabbed); from the extra-buttons device they are sent as the same keys. Mic mute: nothing to send it to yet | Same | Ubuntu |
+| Touch screen | Forwarded as the guest's tablet pointer: touch = click and drag, one finger (no pinch or swipe) | Same | Ubuntu |
 
 Security (launcher-vm-design.md): only what the guest needs. Never the NVMe, the Wi-Fi card or the PSP. A USB drive
 Linux has mounted is never handed over. The Ubuntu partition stays locked and unseen.

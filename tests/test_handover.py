@@ -237,7 +237,7 @@ def test_real_qemu(tmp):
         print("skip real QEMU check (no qemu-system-x86_64)"); return
     sock = f"{tmp}/real.sock"
     p = subprocess.Popen([q, "-machine", "q35", "-accel", "tcg", "-m", "128", "-display", "none", "-nodefaults",
-                          "-device", "qemu-xhci,id=dbxxhci", "-device", "usb-mouse,id=dbxmouse", "-device", "usb-tablet",
+                          "-device", "qemu-xhci,id=dbxxhci", "-device", "usb-mouse,id=dbxmouse", "-device", "usb-tablet,id=dbxtablet", "-device", "usb-kbd",
                           "-global", "ICH9-LPC.disable_s3=0", "-global", "ICH9-LPC.disable_s4=0", "-no-reboot",
                           "-qmp", f"unix:{sock},server=on,wait=off", "-S"], stderr=subprocess.PIPE)
     try:
@@ -260,6 +260,12 @@ def test_real_qemu(tmp):
         check("real QEMU: stop / cont (lid pause)", "return" in c.cmd("stop") and "return" in c.cmd("cont"))
         r = c.cmd("system_wakeup")
         check("real QEMU: system_wakeup exists (S3 wake)", "return" in r or "not" in json.dumps(r).lower(), r)
+        r = c.cmd("input-send-event", events=[{"type": "abs", "data": {"axis": "x", "value": 16000}},
+                  {"type": "abs", "data": {"axis": "y", "value": 9000}}, {"type": "btn", "data": {"down": True, "button": "left"}}])
+        check("real QEMU takes a touch-screen tap (absolute position + click) without a screen", "return" in r, r)
+        r = c.cmd("send-key", keys=[{"type": "qcode", "data": k} for k in ("meta_l", "l")])
+        check("real QEMU takes the lock keys (Win+L) and the volume keys", "return" in r and
+              all("return" in c.cmd("send-key", keys=[{"type": "qcode", "data": k}]) for k in ("volumeup", "volumedown", "audiomute")), r)
         c.cmd("quit")
     finally:
         try: p.wait(10)
@@ -435,11 +441,68 @@ def test_install_usb(tmp):
     finally:
         qmp.close(); p.kill()
 
+def test_hotkeys(tmp):
+    """Gap list item 8: brightness and volume keys outside the grabbed keyboard (Video Bus, ThinkPad extra buttons)."""
+    def run(tag, panel, guest):
+        sysd = f"{tmp}/sysk{tag}"; b = f"{sysd}/class/backlight/amdgpu_bl1"; os.makedirs(b)
+        open(f"{b}/max_brightness", "w").write("255"); open(f"{b}/brightness", "w").write("128")
+        qmp = FakeQMP(f"{tmp}/qmpk{tag}.sock"); qga = FakeQGA(f"{tmp}/qgak{tag}.sock", qmp)
+        state = f"{tmp}/statek{tag}"; os.makedirs(state); hk = f"{tmp}/hk{tag}"; os.mkfifo(hk)
+        args = ["--guest", guest, "--usb", "none", "--hotkeys", hk, "--panel", panel]
+        if guest == "windows": args += ["--qga", f"{tmp}/qgak{tag}.sock"]
+        p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmpk{tag}.sock", "--state", state] + args,
+                             env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.1"), stderr=open(f"{tmp}/hk{tag}.log", "w"))
+        w = os.open(hk, os.O_WRONLY); wait(lambda: qmp.named("qmp_capabilities"))
+        return qmp, qga, b, w, p
+    qmp, qga, b, w, p = run("1", "host", "macos")
+    try:
+        os.write(w, ev(1, 115, 1) + ev(0, 0, 0) + ev(1, 115, 0) + ev(0, 0, 0))
+        check("volume up from the extra buttons goes to the guest as volumeup",
+              wait(lambda: any(k["data"] == "volumeup" for c in qmp.named("send-key") for k in c["arguments"]["keys"])))
+        os.write(w, ev(1, 225, 1) + ev(0, 0, 0) + ev(1, 225, 0) + ev(0, 0, 0))
+        check("virtual screen: brightness up sets the laptop's backlight (+10%)", wait(lambda: open(f"{b}/brightness").read().strip() == "153"))
+        for _ in range(20): os.write(w, ev(1, 224, 1) + ev(0, 0, 0) + ev(1, 224, 0) + ev(0, 0, 0))
+        time.sleep(1)
+        check("  brightness down never goes fully dark", int(open(f"{b}/brightness").read()) == 12, open(f"{b}/brightness").read())
+    finally:
+        qmp.close(); p.kill(); os.close(w)
+    qmp, qga, b, w, p = run("2", "guest", "windows")
+    try:
+        os.write(w, ev(1, 225, 1) + ev(0, 0, 0) + ev(1, 225, 0) + ev(0, 0, 0))
+        check("Radeon handed over: brightness up asks Windows (WmiSetBrightness through its agent)",
+              wait(lambda: "WmiSetBrightness" in " ".join(getattr(qga, "exec_args", {}).get("arg", [])) and "+ (10)" in " ".join(qga.exec_args["arg"])))
+        check("  and leaves the launcher's backlight alone", open(f"{b}/brightness").read().strip() == "128")
+    finally:
+        qmp.close(); p.kill(); os.close(w)
+
+def test_touchscreen(tmp):
+    """Gap list item 8: the touch screen as the guest's tablet pointer: position scaled to 0-32767, touch = left button."""
+    qmp = FakeQMP(f"{tmp}/qmpts.sock"); state = f"{tmp}/statets"; os.makedirs(state); ts = f"{tmp}/ts"; os.mkfifo(ts)
+    env = dict(os.environ, DBX_SYS=f"{tmp}/systs", DBX_POLL="0.1", DBX_TS_RANGE_0="0,2880", DBX_TS_RANGE_1="0,1800",
+               DBX_TS_RANGE_53="0,2880", DBX_TS_RANGE_54="0,1800")
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmpts.sock", "--state", state,
+                          "--guest", "windows", "--usb", "none", "--touchscreen", ts], env=env, stderr=open(f"{tmp}/ts.log", "w"))
+    w = os.open(ts, os.O_WRONLY)
+    try:
+        wait(lambda: qmp.named("qmp_capabilities"))
+        os.write(w, ev(1, 0x14a, 1) + ev(3, 0x35, 1440) + ev(3, 0x36, 900) + ev(3, 0, 1440) + ev(3, 1, 900) + ev(0, 0, 0)
+                 + ev(1, 0x14a, 0) + ev(0, 0, 0))
+        evs = lambda: [e for c in qmp.named("input-send-event") for e in c["arguments"]["events"]]
+        check("touch screen: the finger's spot goes to the guest's tablet (middle of the screen = 16383)",
+              wait(lambda: any(e["type"] == "abs" and e["data"]["axis"] == "x" and e["data"]["value"] == 16383 for e in evs()))
+              )
+        check("  one x and one y per touch (the MT and single-touch axes aren't sent twice)",
+              sum(e["type"] == "abs" and e["data"]["axis"] == "x" for e in qmp.named("input-send-event")[0]["arguments"]["events"]) == 1)
+        check("  touching holds the left button, lifting lets go",
+              wait(lambda: [e["data"]["down"] for e in evs() if e["type"] == "btn"] == [True, False]))
+    finally:
+        qmp.close(); p.kill(); os.close(w)
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="dbx-handover-")
     try:
         test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_windows_sleep(tmp)
-        test_screen_check(tmp); test_usb_flags(tmp); test_lid_and_battery(tmp); test_install_usb(tmp); test_real_qemu(tmp)
+        test_screen_check(tmp); test_usb_flags(tmp); test_lid_and_battery(tmp); test_install_usb(tmp); test_hotkeys(tmp); test_touchscreen(tmp); test_real_qemu(tmp)
     finally:
         os.environ.get("KEEP") or shutil.rmtree(tmp, ignore_errors=True)
     print("\n" + (f"{len(FAILS)} FAILED: {FAILS}" if FAILS else "all hand-over checks passed"))

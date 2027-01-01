@@ -184,9 +184,10 @@ hd_evdev() {
     case $n in
       "AT Translated Set 2 keyboard") printf 'keyboard\t%s\n' "$DBX_DEV/input/${e##*/}" ;;
       *[Tt]ouchpad*)                  printf 'touchpad\t%s\n' "$DBX_DEV/input/${e##*/}" ;;
+      *[Tt]ouch[Ss]creen*|*Wacom*Finger*|*ELAN9*) printf 'touchscreen\t%s\n' "$DBX_DEV/input/${e##*/}" ;;
       *TrackPoint*|*[Pp]ointing\ [Ss]tick*) printf 'trackpoint\t%s\n' "$DBX_DEV/input/${e##*/}" ;;
       "Lid Switch")                   printf 'lid\t%s\n' "$DBX_DEV/input/${e##*/}" ;;
-      "ThinkPad Extra Buttons")       printf 'hotkeys\t%s\n' "$DBX_DEV/input/${e##*/}" ;;
+      "ThinkPad Extra Buttons"|"Video Bus") printf 'hotkeys\t%s\n' "$DBX_DEV/input/${e##*/}" ;;
     esac
   done
 }

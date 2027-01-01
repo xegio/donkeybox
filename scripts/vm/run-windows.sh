@@ -68,7 +68,7 @@ args=(
   -chardev "socket,id=chrtpm,path=$STATE/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0
   -drive "file=$DISK,if=none,id=d0,format=raw,cache=none,aio=native,discard=unmap"
   -device virtio-blk-pci,drive=d0,bootindex=0
-  -device qemu-xhci,id=dbxxhci -device usb-tablet
+  -device qemu-xhci,id=dbxxhci -device usb-tablet,id=dbxtablet
   -device usb-mouse,id=dbxmouse   # the touchpad's movements land here (handover.py)
   # Sleep and hibernation inside Windows (S3, S4), and its guest agent: the launcher asks Windows to sleep when the
   # lid closes and to hibernate when the battery is nearly empty.
@@ -97,13 +97,13 @@ fi
 # The laptop's own keyboard, TrackPoint and touchpad, straight to Windows (launcher only: on the desktop Ubuntu keeps
 # them). Keyboard and TrackPoint: QEMU reads them itself (input-linux, grab: the host sees nothing). Touchpad:
 # handover.py. Scroll Lock (Fn+K) hands the keyboard back to the host and again, a no-op here.
-TOUCHPAD="" LID=""
+TOUCHPAD="" LID="" HOTKEYS="" TOUCHSCREEN=""
 if [[ -n $FULL ]]; then
   while IFS=$'\t' read -r kind dev; do
     case $kind in
       keyboard) args+=(-object "input-linux,id=dbxkbd,evdev=$dev,grab_all=on,repeat=on,grab-toggle=scrolllock") ;;
       trackpoint) args+=(-object "input-linux,id=dbxtp,evdev=$dev") ;;
-      touchpad) TOUCHPAD=$dev ;; lid) LID=$dev ;;
+      touchpad) TOUCHPAD=$dev ;; lid) LID=$dev ;; hotkeys) HOTKEYS+=${HOTKEYS:+,}$dev ;; touchscreen) TOUCHSCREEN=$dev ;;
     esac
   done < <(hd_evdev)
   # The laptop's own USB devices: fingerprint reader (Windows Hello), cameras (incl. the IR face camera), Bluetooth.
@@ -199,6 +199,7 @@ if [[ ${1:-} != --install ]]; then
   python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest windows --qga "$STATE/qga.sock" --usb "$usb" \
     --touchpad "$TOUCHPAD" --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" \
     --battery-warn "${BATTERY_WARN:-15}" --battery-wake "${BATTERY_WAKE_MIN:-30}" --lid-off "$lo" --mode "$MODE" \
+    --hotkeys "$HOTKEYS" --touchscreen "$TOUCHSCREEN" --panel "$([[ -n $GPU ]] && echo guest || echo host)" \
     --internal "${SKIP_USB:-}" --screen-check "$([[ -n $GPU ]] && echo yes || echo no)" 2>>"$STATE/handover.log" & HPID=$!
 fi
 trap 'kill "$QPID" ${HPID:+"$HPID"} 2>/dev/null || true' EXIT INT TERM

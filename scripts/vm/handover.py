@@ -293,6 +293,101 @@ def ensure_mouse(qmp):
             return True
     return False
 
+class Touchscreen:
+    """The OLED's touch screen (I2C HID, like the touchpad: not passable as a device). A finger's position becomes the
+    guest's tablet pointer (absolute, 0-32767 like QEMU's usb-tablet), touching = left button held. One finger only:
+    no pinch or swipe gestures in the guest. Grabbed, so the launcher itself never sees it."""
+    def __init__(self, path, qmp, grab=True):
+        self.fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK); self.qmp = qmp
+        if grab:
+            try: fcntl.ioctl(self.fd, EVIOCGRAB, 1)
+            except OSError: pass
+        self.rng = {ax: self._range(ax) for ax in (ABS_X, ABS_Y, ABS_MT_POSITION_X, ABS_MT_POSITION_Y)}
+        self.x = self.y = None; self.down = False; self.pend = []; self.warned = False
+
+    def _range(self, ax):
+        env = os.environ.get(f"DBX_TS_RANGE_{ax}")                    # tests: "min,max"
+        if env: lo, hi = env.split(","); return int(lo), int(hi)
+        try:
+            buf = bytearray(24); fcntl.ioctl(self.fd, 0x80184540 + ax, buf)
+            _, lo, hi, _, _, _ = struct.unpack("iiiiii", buf); return (lo, hi) if hi > lo else (0, 4095)
+        except OSError: return 0, 4095
+
+    def scale(self, ax, v):
+        lo, hi = self.rng[ax]; return max(0, min(32767, (v - lo) * 32767 // max(1, hi - lo)))
+
+    def feed(self, raw):
+        for i in range(0, len(raw) - EV_SIZE + 1, EV_SIZE):
+            _, _, t, c, v = struct.unpack_from(EV_FMT, raw, i)
+            if t == EV_ABS and c in (ABS_X, ABS_MT_POSITION_X):
+                self.pend.append({"type": "abs", "data": {"axis": "x", "value": self.scale(c, v)}})
+            elif t == EV_ABS and c in (ABS_Y, ABS_MT_POSITION_Y):
+                self.pend.append({"type": "abs", "data": {"axis": "y", "value": self.scale(c, v)}})
+            elif t == EV_KEY and c == BTN_TOUCH:
+                self.down = bool(v); self.pend.append({"type": "btn", "data": {"down": self.down, "button": "left"}})
+            elif t == EV_SYN and self.pend:
+                # de-duplicate per axis: the MT and single-touch axes both report the same finger
+                seen, evs = set(), []
+                for e in reversed(self.pend):
+                    k = (e["type"], e["data"].get("axis") or e["data"].get("button"))
+                    if e["type"] == "abs" and k in seen: continue
+                    seen.add(k); evs.append(e)
+                evs.reverse(); self.pend = []
+                abs_first = [e for e in evs if e["type"] == "abs"] + [e for e in evs if e["type"] == "btn"]
+                # No device= here: QEMU refuses it without a display (the Radeon mode has none). The tablet is the
+                # only absolute pointer, so positions land there; the click goes to the active mouse, same spot.
+                r = self.qmp.cmd("input-send-event", events=abs_first)
+                if "error" in r and not self.warned: self.warned = True; log(f"touch screen: QEMU said {r['error'].get('desc')}")
+
+class Hotkeys:
+    """The laptop's special keys that don't come through the keyboard QEMU grabs (gap list item 8): brightness (ACPI
+    "Video Bus") and the ThinkPad extra buttons. Brightness: with the Radeon handed over the guest owns the panel, so
+    Windows is asked to change it (WMI, through its guest agent); on the virtual screen the launcher owns the panel and
+    sets its backlight itself. Volume and mute keys arriving here go to the guest as the same keys."""
+    KEYS = {113: "audiomute", 114: "volumedown", 115: "volumeup"}
+    BR_DOWN, BR_UP, MICMUTE = 224, 225, 248
+    PS = ("$m = Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | "
+          "Select-Object -First 1; $b = (Get-CimInstance -Namespace root\\wmi -ClassName WmiMonitorBrightness | "
+          "Select-Object -First 1).CurrentBrightness; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness "
+          "-Arguments @{{Timeout=1; Brightness=[Math]::Max(0,[Math]::Min(100,$b + ({step})))}} | Out-Null }}")
+
+    def __init__(self, qmp, qga, guest, panel):
+        self.qmp, self.qga, self.guest, self.panel = qmp, qga, guest, panel
+
+    def feed(self, raw):
+        for i in range(0, len(raw) - EV_SIZE + 1, EV_SIZE):
+            _, _, t, c, v = struct.unpack_from(EV_FMT, raw, i)
+            if t == EV_KEY and v in (1, 2): self.key(c)
+
+    def key(self, code):
+        if code in self.KEYS:
+            self.qmp.cmd("send-key", keys=[{"type": "qcode", "data": self.KEYS[code]}])
+            log(f"key {self.KEYS[code]} -> guest")
+        elif code in (self.BR_DOWN, self.BR_UP):
+            step = 10 if code == self.BR_UP else -10
+            if self.panel == "guest":
+                if self.guest == "windows" and self.qga.alive():
+                    self.qga.call("guest-exec", path="powershell.exe",
+                                  arg=["-NoProfile", "-NonInteractive", "-Command", self.PS.format(step=step)])
+                    log(f"brightness {step:+d}% -> Windows")
+            else:
+                self.host_backlight(step)
+        elif code == self.MICMUTE:
+            log("mic mute key: nothing to send it to yet (QEMU has no mic-mute key)")
+
+    def host_backlight(self, step):
+        base = os.path.join(SYS, "class/backlight")
+        for b in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            mx = rd(os.path.join(base, b, "max_brightness")); cur = rd(os.path.join(base, b, "brightness"))
+            if not (mx.isdigit() and cur.isdigit()): continue
+            mx, cur = int(mx), int(cur)
+            new = max(max(1, mx // 20), min(mx, cur + mx * step // 100))   # never fully dark
+            try:
+                with open(os.path.join(base, b, "brightness"), "w") as f: f.write(str(new))
+                log(f"brightness {b}: {cur} -> {new} of {mx}")
+            except OSError as e: log(f"brightness {b}: {e}")
+            return
+
 # ---------------------------------------------------------------------------------------------------------------------
 class Power:
     """Lid, guest sleep, laptop sleep, low battery (item 7 of the Dec 31 gap list).
@@ -542,6 +637,9 @@ def main():
     ap.add_argument("--mode", default="", help="gpu | virtual | desktop: written into STATE/hibernated")
     ap.add_argument("--battery-wake", type=int, default=30, help="minutes between battery checks while asleep")
     ap.add_argument("--internal", default="")
+    ap.add_argument("--touchscreen", default="", help="/dev/input/eventN: the built-in touch screen")
+    ap.add_argument("--hotkeys", default="", help="/dev/input/eventN,...: brightness and extra buttons")
+    ap.add_argument("--panel", default="host", choices=["host", "guest"], help="who owns the built-in screen's backlight")
     ap.add_argument("--skip-disk", default="", help="sdX,...: disks QEMU reads itself, never handed over")
     ap.add_argument("--screen-check", default="no", choices=["yes", "no"])
     a = ap.parse_args()
@@ -575,6 +673,14 @@ def main():
         try:
             lid_fd = os.open(a.lid, os.O_RDONLY | os.O_NONBLOCK); fds[lid_fd] = "lid"
         except OSError as e: log(f"lid switch {a.lid} not usable: {e}")
+    ts = None
+    if a.touchscreen:
+        try: ts = Touchscreen(a.touchscreen, qmp); fds[ts.fd] = "touchscreen"
+        except OSError as e: log(f"touch screen {a.touchscreen} not usable: {e}")
+    hk = Hotkeys(qmp, power.qga, a.guest, a.panel)
+    for path in [x for x in a.hotkeys.split(",") if x]:
+        try: fds[os.open(path, os.O_RDONLY | os.O_NONBLOCK)] = "hotkeys"
+        except OSError as e: log(f"special keys {path} not usable: {e}")
     if tp: ensure_mouse(qmp)
     next_usb = next_bat = 0.0
     while not qmp.closed:
@@ -585,6 +691,8 @@ def main():
             if not raw:                                   # a FIFO in the tests: writer gone
                 del fds[fd]; continue
             if fds[fd] == "touchpad": tp.feed(raw)
+            elif fds[fd] == "hotkeys": hk.feed(raw)
+            elif fds[fd] == "touchscreen": ts.feed(raw)
             else:
                 for i in range(0, len(raw) - EV_SIZE + 1, EV_SIZE):
                     _, _, t, c, v = struct.unpack_from(EV_FMT, raw, i)

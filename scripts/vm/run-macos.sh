@@ -42,7 +42,7 @@ args=(
   -drive "id=MacHDD,if=none,file=$DISK,format=raw,cache=none,aio=native,discard=unmap"
   -device ide-hd,bus=sata.4,drive=MacHDD
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:c9:18:27
-  -device qemu-xhci,id=dbxxhci -device usb-kbd -device usb-tablet
+  -device qemu-xhci,id=dbxxhci -device usb-kbd -device usb-tablet,id=dbxtablet
   -device usb-mouse,id=dbxmouse   # backup pointer (the tablet alone left macOS mouseless two VMs deep); the touchpad's too
   -device vmware-svga -display "gtk,zoom-to-fit=on$FULL"
 )
@@ -51,13 +51,13 @@ args=(
 PULSE=$(ls /run/user/*/pulse/native 2>/dev/null | head -1 || true)
 [[ -n $PULSE ]] && args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device usb-audio,audiodev=snd0)
 # Launcher: the laptop's own keyboard, TrackPoint, touchpad, lid and camera (see run-windows.sh for how).
-TOUCHPAD="" LID="" INTERNAL=""
+TOUCHPAD="" LID="" HOTKEYS="" TOUCHSCREEN="" INTERNAL=""
 if [[ -n $FULL ]]; then
   while IFS=$'\t' read -r kind dev; do
     case $kind in
       keyboard) args+=(-object "input-linux,id=dbxkbd,evdev=$dev,grab_all=on,repeat=on,grab-toggle=scrolllock") ;;
       trackpoint) args+=(-object "input-linux,id=dbxtp,evdev=$dev") ;;
-      touchpad) TOUCHPAD=$dev ;; lid) LID=$dev ;;
+      touchpad) TOUCHPAD=$dev ;; lid) LID=$dev ;; hotkeys) HOTKEYS+=${HOTKEYS:+,}$dev ;; touchscreen) TOUCHSCREEN=$dev ;;
     esac
   done < <(hd_evdev)
   INTERNAL=${USB_INTERNAL:-$(hd_usb_internal macos | cut -f1 | sort -u | tr '\n' ',')}
@@ -140,6 +140,7 @@ if [[ -n $FULL ]]; then usb=all; hs=yes; else usb=drives; hs=no; fi
 python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest macos --usb "$usb" --touchpad "$TOUCHPAD" \
   --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" --internal "${SKIP_USB:-}" \
   --battery-warn "${BATTERY_WARN:-15}" --battery-wake "${BATTERY_WAKE_MIN:-30}" \
+  --hotkeys "$HOTKEYS" --touchscreen "$TOUCHSCREEN" --panel host \
   2>>"$STATE/handover.log" & HPID=$!
 trap 'kill "$QPID" "$HPID" 2>/dev/null || true' EXIT INT TERM
 rc=0; wait "$QPID" || rc=$?
