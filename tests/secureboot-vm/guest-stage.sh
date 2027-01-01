@@ -4,6 +4,7 @@
 #
 #   guest-stage.sh install    the installed-Ubuntu steps: Windows + macOS volumes and stand-in installs, launcher,
 #                             boot menu, boot picker, Secure Boot signing (+ key queued), desktop icons
+#   guest-stage.sh update-launcher   donkeybox --update-launcher (a fresh launcher into the spare slot)
 #   guest-stage.sh status     donkeybox-secureboot status + the launcher logs on both VM volumes
 #   guest-stage.sh olddrive [DEV]  a small fake old Windows drive (NTFS) on the blank 1 GiB disk, with a test copy plan
 set -uo pipefail
@@ -20,7 +21,9 @@ stage_install() {
   mkdir -p /var/lib/donkeybox /etc/donkeybox; touch "$STATE"
   mountpoint -q /boot/efi || mount /boot/efi
   local step fn rc all=0
-  for step in "win_prep:p_win_prep" "win_install:p_win_install" "mac_prep:p_mac_prep" "mac_install:p_mac_install" \
+  SZ_WIN=3 SZ_MAC=9 SZ_SHARED=1   # the rig's pool partition (build-rig.sh)
+  local pre=(); [[ -e $(bylabel donkeybox-pool) ]] && pre=("pool:p_pool" "shared:p_shared")
+  for step in "${pre[@]}" "win_prep:p_win_prep" "win_install:p_win_install" "mac_prep:p_mac_prep" "mac_install:p_mac_install" \
               "launcher:p_launcher" "bootmenu:p_bootmenu" "bootpicker:p_bootpicker" "secureboot:p_secureboot" \
               "icons:ssd_copy_shortcut"; do
     fn=${step#*:}; step=${step%%:*}
@@ -66,6 +69,7 @@ stage_olddrive() {
 
 case ${1:-} in
   install) stage_install ;;
+  update-launcher) DONKEYBOX_LIB= bash /opt/donkeybox/scripts/donkeybox.sh --update-launcher ;;
   status) stage_status ;;
   olddrive) stage_olddrive "${2:-}" ;;
   *) echo "usage: $0 install|status|olddrive"; exit 2 ;;
