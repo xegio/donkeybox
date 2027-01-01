@@ -405,11 +405,41 @@ def test_lid_and_battery(tmp):
         qmp.close(); p.kill()
     for t in ("L1", "L2", "L3"): print(open(f"{tmp}/h{t}.log").read())
 
+def test_install_usb(tmp):
+    """Gap list item 9: during the macOS install, USB drives go to macOS, also one plugged in first; never the stick
+    the installer is read from, never one Ubuntu mounted (until ejected), never one held by dm-crypt/LVM."""
+    sysd = f"{tmp}/sysi"; os.makedirs(sysd); open(f"{sysd}/mounts", "w").write("/dev/sdc1 /media/beast/TM hfsplus ro 0 0\n")
+    usbdev(sysd, "2-1", "0781", "5583", "removable", "08", "2", "3", "DonkeyBox stick", block="sdb")
+    usbdev(sysd, "2-2", "1058", "2620", "removable", "08", "2", "4", "Time Machine", block="sdc")
+    usbdev(sysd, "2-3", "04e8", "4001", "removable", "08", "2", "5", "Rehearsal drive", block="sdd")
+    usbdev(sysd, "2-4", "046d", "c52b", "removable", "03", "2", "6", "Mouse receiver")
+    os.makedirs(f"{sysd}/class/block/sdd2/holders/dm-0")           # an open LUKS volume on its partition 2
+    os.makedirs(os.path.join(sysd, "bus/usb/devices/2-3/2-3:1.0/host0/target0:0:0/0:0:0:0/block/sdd/sdd2"))
+    qmp = FakeQMP(f"{tmp}/qmpi.sock"); state = f"{tmp}/statei"; os.makedirs(state)
+    p = subprocess.Popen([sys.executable, "-I", f"{VM}/handover.py", "--qmp", f"{tmp}/qmpi.sock", "--state", state,
+                          "--guest", "macos", "--usb", "install", "--host-suspend", "no", "--battery-hibernate", "0",
+                          "--skip-disk", "sdb"], env=dict(os.environ, DBX_SYS=sysd, DBX_POLL="0.2"), stderr=open(f"{tmp}/hi.log", "w"))
+    addrs = lambda: {c["arguments"].get("hostaddr") for c in qmp.named("device_add")}
+    try:
+        wait(lambda: qmp.named("qmp_capabilities")); time.sleep(1)
+        check("install: the stick the installer is read from is never handed over", 3 not in addrs(), addrs())
+        check("install: a drive Ubuntu mounted stays, with a line saying to eject it",
+              4 not in addrs() and wait(lambda: "eject it in Files" in open(f"{tmp}/hi.log").read()))
+        check("install: a drive held by dm-crypt/LVM (the rehearsal drive) stays", 5 not in addrs(), addrs())
+        check("install: no mice, keyboards etc. (drives only)", 6 not in addrs(), addrs())
+        open(f"{sysd}/mounts", "w").write("")
+        check("install: once ejected, the Time Machine drive goes to macOS (plugged in before the VM started)",
+              wait(lambda: 4 in addrs()))
+        usbdev(sysd, "2-5", "0bc2", "ab38", "removable", "08", "2", "7", "Late drive", block="sde")
+        check("install: a drive plugged in later goes too", wait(lambda: 7 in addrs()))
+    finally:
+        qmp.close(); p.kill()
+
 if __name__ == "__main__":
     tmp = tempfile.mkdtemp(prefix="dbx-handover-")
     try:
         test_vfct_and_gop(tmp); test_helper(tmp); test_desktop_mode(tmp); test_windows_sleep(tmp)
-        test_screen_check(tmp); test_usb_flags(tmp); test_lid_and_battery(tmp); test_real_qemu(tmp)
+        test_screen_check(tmp); test_usb_flags(tmp); test_lid_and_battery(tmp); test_install_usb(tmp); test_real_qemu(tmp)
     finally:
         os.environ.get("KEEP") or shutil.rmtree(tmp, ignore_errors=True)
     print("\n" + (f"{len(FAILS)} FAILED: {FAILS}" if FAILS else "all hand-over checks passed"))

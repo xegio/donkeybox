@@ -4,6 +4,12 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **USB drives reach macOS during its install** (Jan 1, gap analysis item 9): the hand-over helper now runs during
+  the macOS install and first-run setup too, where Migration Assistant offers the Time Machine restore. Every USB
+  drive goes over, also one plugged in before; never the stick the installer is read from; one Ubuntu mounted goes
+  once it is ejected (the log says so). Fixed on the way: a USB disk held by an open LUKS/LVM volume (the rehearsal
+  drive the launcher runs from) counted as free and would have been handed to the guest. `tests/test_handover.py`.
+  The Ubuntu-desktop cases wait on Beast's answer about keeping desktop VMs. A real restore needs his drive.
 - **Lid, sleep and battery made safe** (Jan 1, gap analysis item 7): the guest is locked before it sleeps or pauses
   (Win+L, Ctrl+Cmd+Q through QEMU's keyboard), so opening the lid always shows a password. With the Radeon handed to
   Windows the laptop may not sleep yet, so closing the lid hibernates Windows and the laptop powers off instead of

@@ -115,7 +115,22 @@ if [[ ${FAKE:-0} == 1 || ${1:-} == --fake ]] && [[ ! -w /dev/kvm ]]; then
   done
 fi
 HQMP=$STATE/qmp-handover.sock; rm -f "$HQMP"; args+=(-qmp "unix:$HQMP,server=on,wait=off")   # handover.py's own
-if [[ ${1:-} == --install ]]; then exec qemu-system-x86_64 "${args[@]}"; fi
+if [[ ${1:-} == --install ]]; then
+  # During the install and first-run setup too (gap list item 9: that is where Migration Assistant offers the Time
+  # Machine restore): every USB drive Ubuntu isn't using goes to macOS, also one plugged in before. Never the stick
+  # the installer is read from. A drive Ubuntu mounted by itself goes over once it is ejected in Files.
+  skip=""; [[ -n ${inst:-} && -b $inst ]] && skip=$(lsblk -no PKNAME "$inst" 2>/dev/null | head -1)
+  qemu-system-x86_64 "${args[@]}" & QPID=$!
+  HPID=""
+  if [[ ${USB_HOTPLUG:-yes} != no ]]; then
+    python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest macos --usb install --host-suspend no \
+      --battery-hibernate 0 --skip-disk "$skip" 2>>"$STATE/handover.log" & HPID=$!
+  fi
+  trap 'kill "$QPID" ${HPID:+"$HPID"} 2>/dev/null || true' EXIT INT TERM
+  rc=0; wait "$QPID" || rc=$?
+  [[ -n $HPID ]] && { sleep 1; kill "$HPID" 2>/dev/null || true; }
+  exit "$rc"
+fi
 qemu-system-x86_64 "${args[@]}" & QPID=$!
 # Hand-over helper: USB hot-plug, touchpad, lid (macOS has no guest agent: the lid pauses the VM, then the laptop
 # sleeps; opening it carries on), low battery (clean shutdown).

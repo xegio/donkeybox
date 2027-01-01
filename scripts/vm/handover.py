@@ -130,27 +130,48 @@ def usb_devices():
                       addr=rd(d + "/devnum"), name=rd(d + "/product", "USB device"), path=d)
     return out
 
+SKIP_DISKS = set()                                       # --skip-disk: disks QEMU itself reads (the stick's installer)
+
 def mounted_on_host(dev):
-    """True when a disk of this USB device has a mounted partition (Ubuntu is using it: never hand it over)."""
-    blocks = []
+    """True when Ubuntu (or the launcher) is using a disk of this USB device: a partition mounted, or held by
+    dm-crypt / LVM / RAID (the rehearsal drive the launcher runs from, an open LUKS volume), or a disk QEMU reads
+    itself (--skip-disk). Such a device is never handed over."""
+    disks, parts = [], []
     for root, dirs, _ in os.walk(dev["path"]):
-        if os.path.basename(root) == "block": blocks += dirs
-    if not blocks: return False
+        if os.path.basename(root) == "block":
+            disks += dirs
+            for d in dirs: parts += [x for x in os.listdir(os.path.join(root, d)) if x.startswith(d)]
+    if not disks: return False
+    if SKIP_DISKS & set(disks): return True
+    names = disks + parts
     mounts = rd("/proc/mounts") if SYS == "/sys" else rd(os.path.join(SYS, "mounts"))
-    return any(("/dev/" + b) in line.split(" ")[0] for b in blocks for line in mounts.splitlines())
+    import re
+    pat = re.compile(r"^/dev/(%s)(p?[0-9]+)?$" % "|".join(re.escape(b) for b in names))
+    if any(pat.match(line.split(" ")[0]) for line in mounts.splitlines() if line): return True
+    for b in names:
+        h = os.path.join(SYS, "class/block", b, "holders")
+        if os.path.isdir(h) and os.listdir(h): return True
+    return False
 
 class USBHotplug:
     def __init__(self, qmp, mode, internal):
         self.qmp, self.mode, self.internal = qmp, mode, set(internal)
         self.passed = {}                              # sysfs name -> QEMU device id
         self.start = set(usb_devices())               # what was plugged in before the VM started
-        self.skipped = set()
+        self.skipped = set(); self.noted = set()
 
     def wanted(self, n, d):
         if d["cls"] == "09": return False             # hubs stay; what's behind them is handled one by one
         if f"{d['vid']}:{d['pid']}" in self.internal: return False   # already given at start (run-*.sh)
         if self.mode == "drives":                     # Ubuntu desktop: only USB drives plugged in while the VM runs
             return "08" in d["ifc"] and n not in self.start and not mounted_on_host(d)
+        if self.mode == "install":                    # the macOS install: every USB drive Ubuntu isn't using, also
+            if "08" not in d["ifc"]: return False     # one plugged in first (Migration Assistant's backup)
+            if mounted_on_host(d):
+                if n not in self.noted:
+                    self.noted.add(n); log(f"USB {d['name']} is in use by Ubuntu (mounted): eject it in Files and it goes to the guest")
+                return False
+            return True
         # The laptop's own fingerprint reader, cameras, Bluetooth: in --internal (hostdev.sh picks them by kind, not by
         # the port flags, which nobody has read on this laptop). Anything else goes, even on a port flagged "fixed".
         if d["removable"] == "unknown" and n in self.start and "08" not in d["ifc"]: return False
@@ -512,7 +533,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qmp", required=True); ap.add_argument("--state", required=True)
     ap.add_argument("--guest", choices=["windows", "macos"], required=True)
-    ap.add_argument("--qga", default=""); ap.add_argument("--usb", default="all", choices=["all", "drives", "none"])
+    ap.add_argument("--qga", default=""); ap.add_argument("--usb", default="all", choices=["all", "drives", "install", "none"])
     ap.add_argument("--touchpad", default=""); ap.add_argument("--lid", default="")
     ap.add_argument("--host-suspend", default="yes", choices=["yes", "no"])
     ap.add_argument("--battery-hibernate", type=int, default=5)
@@ -521,8 +542,10 @@ def main():
     ap.add_argument("--mode", default="", help="gpu | virtual | desktop: written into STATE/hibernated")
     ap.add_argument("--battery-wake", type=int, default=30, help="minutes between battery checks while asleep")
     ap.add_argument("--internal", default="")
+    ap.add_argument("--skip-disk", default="", help="sdX,...: disks QEMU reads itself, never handed over")
     ap.add_argument("--screen-check", default="no", choices=["yes", "no"])
     a = ap.parse_args()
+    SKIP_DISKS.update(x for x in a.skip_disk.split(",") if x)
 
     evlog = open(os.path.join(a.state, "qmp-events.log"), "a")
     power = None
