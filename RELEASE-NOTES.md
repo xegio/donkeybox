@@ -17,6 +17,11 @@ Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) 
   logind leaves the lid alone. Tests: `tests/test-hostdev.sh`, `tests/test_handover.py` (also against a real QEMU),
   and `tests/nested/` (a VM with an emulated IOMMU hands a PCI device, a USB disk, keyboard, touchpad and lid to a
   VM inside it). The real-laptop check: `scripts/vm/handover-check.sh` from the stick. Not yet run on the laptop.
+  Review fixes (Jan 1): a black screen with the Radeon is noticed (Windows is asked how many screens it drives; none
+  -> shut down and started again on the virtual screen; the power button 3 times does the same by hand); after two
+  failed Radeon starts the hand-over stays off until R at the start prompt or a clean Radeon run; launcher errors
+  give the GPU and the console back first; built-in USB devices are picked by kind, the port flags only overrule
+  when they say "outside port".
 - **Secure Boot can go back on, and the signing is automatic** (Dec 31): install with Secure Boot off as before. DonkeyBox
   now makes its own signing key (`/etc/donkeybox/keys/secureboot`, on the encrypted Ubuntu partition, never on the stick
   or in git), signs rEFInd and its drivers, puts it behind Ubuntu's Microsoft-signed shim, and queues the key with
