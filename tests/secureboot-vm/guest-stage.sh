@@ -31,7 +31,7 @@ stage_install() {
     done_phase "$step" && { echo "RIG-STEP $step already done"; continue; }
     # RIG_SKIP_GUESTS=yes: no stand-in guest installs. Inside this VM they are a VM in a VM (Beast, Jan 1: nothing
     # nested; the guests' own runs are tested as standalone VMs), and under TCG twice over they take hours.
-    if [[ ${RIG_SKIP_GUESTS:-} == yes && $step == @(win_install|mac_install) ]]; then
+    if [[ ${RIG_SKIP_GUESTS:-} == yes && ( $step == win_install || $step == mac_install ) ]]; then
       mark "$step"; echo "RIG-STEP $step SKIPPED (nested stand-in guest)"; continue
     fi
     echo "RIG-STEP $step start $(date +%T)"
@@ -74,7 +74,7 @@ stage_olddrive() {
 }
 
 case ${1:-} in
-  install) shopt -s extglob; stage_install ;;
+  install) stage_install ;;
   update-launcher) DONKEYBOX_LIB="" bash /opt/donkeybox/scripts/donkeybox.sh --update-launcher ;;
   status) stage_status ;;
   olddrive) stage_olddrive "${2:-}" ;;
