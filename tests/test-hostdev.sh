@@ -85,9 +85,9 @@ usb 3-1 0781 5583 removable 00 08
 ev() { mkdir -p "$S/class/input/$1/device"; echo "$2" >"$S/class/input/$1/device/name"; }
 ev event0 "Lid Switch"; ev event1 "Power Button"; ev event3 "AT Translated Set 2 keyboard"
 ev event7 "ELAN0678:00 04F3:3195 Touchpad"; ev event8 "TPPS/2 Elan TrackPoint"
-ev event9 "ELAN901C:00 04F3:2C4E"; ev event10 "Video Bus"; ev event11 "ThinkPad Extra Buttons"
+ev event9 "ELAN901C:00 04F3:2C4E"; ev event20 "Video Bus"; ev event21 "ThinkPad Extra Buttons"
 out=$(hd evdev)
-check "touch screen, brightness keys (Video Bus) and the ThinkPad extra buttons found" '[[ $out == *"touchscreen	$t/dev/input/event9"* && $out == *"hotkeys	$t/dev/input/event10"* && $out == *"hotkeys	$t/dev/input/event11"* ]]'
+check "touch screen, brightness keys (Video Bus) and the ThinkPad extra buttons found" '[[ $out == *"touchscreen	$t/dev/input/event9"* && $out == *"hotkeys	$t/dev/input/event20"* && $out == *"hotkeys	$t/dev/input/event21"* ]]'
 
 check "keyboard, touchpad, TrackPoint and lid found (power button stays with the launcher)" '[[ $out == *"keyboard	$t/dev/input/event3"* && $out == *"touchpad	$t/dev/input/event7"* && $out == *"trackpoint	$t/dev/input/event8"* && $out == *"lid	$t/dev/input/event0"* && $out != *event1* ]]'
 
