@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Keep the Windows/macOS boot entries' copies of shim and GRUB the same as Ubuntu's own (/EFI/ubuntu).
+# Keep the Windows/macOS boot entries' copies of shim and GRUB (and rEFInd's shim) the same as Ubuntu's own (/EFI/ubuntu),
+# and rEFInd signed with this laptop's Secure Boot key (donkeybox-secureboot).
 # Runs after every apt/dpkg run (/etc/apt/apt.conf.d/99donkeybox-bootcopy) and is safe to run by hand.
 # Why: Ubuntu updates its shim and GRUB together; Secure Boot revocations (SBAT/dbx) can later block an old GRUB.
 # A copy left behind would stop Windows/macOS from booting while Ubuntu still boots fine.
@@ -16,5 +17,19 @@ for d in "$esp"/donkeybox-*/; do
     fi
   done
 done
+# rEFInd's folder: Ubuntu's shim + MokManager in front of rEFInd (its grubx64.efi IS rEFInd: never copied over).
+if [[ -f $esp/refind/shimx64.efi ]]; then
+  for f in shimx64.efi mmx64.efi; do
+    [[ -f $src/$f ]] || continue
+    if ! cmp -s "$src/$f" "$esp/refind/$f"; then
+      cp "$src/$f" "$esp/refind/$f.new" && sync && mv "$esp/refind/$f.new" "$esp/refind/$f" && [[ $quiet == no ]] && echo "Updated $esp/refind/$f"
+    fi
+  done
+fi
+# A new rEFInd from apt (or a file that lost its signature): signed again with this laptop's key.
+if [[ -x /usr/local/sbin/donkeybox-secureboot && -f $esp/refind/shimx64.efi ]]; then
+  if [[ $quiet == yes ]]; then /usr/local/sbin/donkeybox-secureboot sign --quiet --no-nvram || true
+  else /usr/local/sbin/donkeybox-secureboot sign --no-nvram || true; fi
+fi
 [[ $quiet == no ]] && echo "Boot entries match Ubuntu's shim and GRUB."
 exit 0

@@ -46,6 +46,25 @@ chk_msdm() { # the firmware's Windows key table, and the stick's copy of it (com
   else chk fail "Windows key (MSDM)" "the stick's msdm.bin is another machine's key table (the install would ask which to use)"; fi
 }
 
+chk_secureboot() { # installed DonkeyBox: what donkeybox-secureboot status says, one line per item
+  local k v sb=off
+  while read -r k v; do
+    case $k:$v in
+      secureboot:on) sb=on; chk pass "Secure Boot" "on" ;;
+      secureboot:off) chk pass "Secure Boot" "off (can go on: DonkeyBox's key and signatures are ready, see below)" ;;
+      refind:signed) chk pass "rEFInd signed" "with this laptop's own key, behind Ubuntu's shim" ;;
+      refind:unsigned) if [[ $sb == on ]]; then chk fail "rEFInd signed" "no: run sudo donkeybox-secureboot sign (Ubuntu still starts from the F12 menu)"
+                       else chk warn "rEFInd signed" "no: run sudo donkeybox-secureboot sign before turning Secure Boot on"; fi ;;
+      key:enrolled) chk pass "Secure Boot key" "enrolled (shim trusts rEFInd)" ;;
+      key:pending) chk warn "Secure Boot key" "queued: confirm it on the blue screen at the next restart (password ${SB_MOK_PASSWORD:-donkeybox})" ;;
+      key:no) if [[ $sb == on ]]; then chk fail "Secure Boot key" "not enrolled: run sudo donkeybox-secureboot enroll and restart"
+              else chk warn "Secure Boot key" "not enrolled yet: sudo donkeybox-secureboot enroll, then restart (before Secure Boot goes on)"; fi ;;
+      tpm-*:matches) chk pass "TPM unlock (${k#tpm-})" "sealed to this start (PCR 7)" ;;
+      tpm-*:reseal) chk warn "TPM unlock (${k#tpm-})" "PCR 7 changed: restart Ubuntu and type the boot PIN when asked (or sudo donkeybox-secureboot reseal)" ;;
+    esac
+  done < <("${CHECK_SB_TOOL:-/usr/local/sbin/donkeybox-secureboot}" status 2>/dev/null)
+}
+
 dbx_check() {
   local stick_built; stick_built=$(stat -c %Y "$REPO/VERSION" 2>/dev/null || date +%s)
   printf '\nDonkeyBox %s check: %s %s (nothing is changed)\n\n' "$VERSION" \
@@ -54,8 +73,9 @@ dbx_check() {
   if ! grep -qE '\b(svm|vmx)\b' "$CHECK_CPUINFO"; then chk fail "Virtualization" "the CPU shows no SVM/VT-x: the VMs can't run"
   elif [[ -e $CHECK_KVM ]]; then chk pass "Virtualization" "on ($CHECK_KVM)"
   else chk fail "Virtualization" "off in the BIOS (no $CHECK_KVM): F1 on a ThinkPad, turn on AMD-V/SVM"; fi
-  if secure_boot_on; then chk fail "Secure Boot" "ON: the boot menu's Windows and macOS entries won't start. Turn it off in the BIOS"
-  else chk pass "Secure Boot" "off"; fi
+  if [[ -x ${CHECK_SB_TOOL:-/usr/local/sbin/donkeybox-secureboot} ]]; then chk_secureboot   # an installed DonkeyBox
+  elif secure_boot_on; then chk fail "Secure Boot" "ON: install with it OFF (F1, Security, Secure Boot). DonkeyBox signs everything; turn it back on afterwards"
+  else chk pass "Secure Boot" "off (right for the install; it can go on afterwards)"; fi
   if [[ -e $CHECK_TPM ]]; then chk pass "TPM 2.0" "yes: VM drives unlock with the TPM$([[ ${VM_PIN:-yes} == yes ]] && echo ' + your boot PIN')"
   else chk warn "TPM 2.0" "none: every Windows/macOS boot asks the VM drive's recovery passphrase (and no boot PIN)"; fi
   if (( RAM_GIB >= 31 )); then chk pass "RAM" "$RAM_GIB GiB"

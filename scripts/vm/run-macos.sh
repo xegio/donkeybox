@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2054  # commas are QEMU option syntax
 # Run the macOS VM (OSX-KVM style). UNTESTED: macOS on Zen 5 with an emulated Intel CPU is unknown.
-# Usage: run-macos.sh [--install | --fake]
+# Usage: run-macos.sh [--fullscreen] [--install | --fake]
+# Hardware hand-over (hostdev.sh, handover.py): launcher (--fullscreen): the built-in keyboard, TrackPoint and
+# touchpad, the lid, the camera and every USB device plugged in outside (a Time Machine drive for Migration
+# Assistant, say). Ubuntu desktop: USB drives plugged in while macOS runs. macOS has no driver for the Radeon 860M,
+# so its screen is always QEMU's software one; no fingerprint (Touch ID is Apple-only), no Bluetooth driver.
 set -euo pipefail
 # --fullscreen (boot menu): the VM fills the screen like a native OS.
 FULL=""; [[ ${1:-} == --fullscreen ]] && { FULL=",full-screen=on"; shift; }
-STATE=/var/lib/donkeybox/mac
+STATE=${DONKEYBOX_MAC_STATE:-/var/lib/donkeybox/mac}
+HERE=$(dirname "$(readlink -f "$0")")
 # shellcheck source=/dev/null
 source "$STATE/vm.conf"
+# shellcheck source=hostdev.sh
+source "$HERE/hostdev.sh"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "macOS VM is already running." >&2; exit 1; }
 K=$STATE/OSX-KVM
 # macOS reads CPU registers (MSRs) that AMD's KVM doesn't emulate; without this it stops at the
 # "no entry" circle. Same setting as OSX-KVM's kvm_amd.conf; made permanent for later boots.
-echo 1 >/sys/module/kvm/parameters/ignore_msrs
+# No KVM at all (only the stand-in guest in the cloud practice rig): nothing to set there.
+if [[ -w /dev/kvm ]]; then echo 1 >/sys/module/kvm/parameters/ignore_msrs; fi
 [[ -f /etc/modprobe.d/donkeybox-kvm.conf ]] ||
   echo "options kvm ignore_msrs=1 report_ignored_msrs=0" >/etc/modprobe.d/donkeybox-kvm.conf
 
@@ -30,14 +38,32 @@ args=(
   -drive "id=MacHDD,if=none,file=$DISK,format=raw,cache=none,aio=native,discard=unmap"
   -device ide-hd,bus=sata.4,drive=MacHDD
   -netdev user,id=net0 -device virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:c9:18:27
-  -device qemu-xhci -device usb-kbd -device usb-tablet
-  -device usb-mouse   # backup pointer: the tablet alone left macOS without a mouse two VMs deep
+  -device qemu-xhci,id=dbxxhci -device usb-kbd -device usb-tablet
+  -device usb-mouse,id=dbxmouse   # backup pointer (the tablet alone left macOS mouseless two VMs deep); the touchpad's too
   -device vmware-svga -display "gtk,zoom-to-fit=on$FULL"
 )
 # Sound: QEMU runs as root, so point it at the desktop user's PipeWire (Pulse) socket. macOS has no driver for
 # QEMU's HDA card (Windows uses that one), but it drives a USB audio device out of the box.
 PULSE=$(ls /run/user/*/pulse/native 2>/dev/null | head -1 || true)
 [[ -n $PULSE ]] && args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device usb-audio,audiodev=snd0)
+# Launcher: the laptop's own keyboard, TrackPoint, touchpad, lid and camera (see run-windows.sh for how).
+TOUCHPAD="" LID="" INTERNAL=""
+if [[ -n $FULL ]]; then
+  while IFS=$'\t' read -r kind dev; do
+    case $kind in
+      keyboard) args+=(-object "input-linux,id=dbxkbd,evdev=$dev,grab_all=on,repeat=on,grab-toggle=scrolllock") ;;
+      trackpoint) args+=(-object "input-linux,id=dbxtp,evdev=$dev") ;;
+      touchpad) TOUCHPAD=$dev ;; lid) LID=$dev ;;
+    esac
+  done < <(hd_evdev)
+  INTERNAL=${USB_INTERNAL:-$(hd_usb_internal macos | cut -f1 | sort -u | tr '\n' ',')}
+  IFS=, read -r -a ids <<<"$INTERNAL"
+  # Hot-plug leaves every built-in one alone (given here, or kept by the host), whatever the port flags say.
+  SKIP_USB=${USB_INTERNAL:-$(hd_usb_internal all | cut -f1 | sort -u | tr '\n' ',')}
+  for id in "${ids[@]}"; do [[ $id == *:* ]] && args+=(-device "usb-host,bus=dbxxhci.0,vendorid=0x${id%%:*},productid=0x${id##*:}"); done
+  # No PipeWire in the launcher: sound straight to the sound card.
+  [[ -z $PULSE && -e /dev/snd/controlC0 ]] && args+=(-audiodev alsa,id=snd0 -device usb-audio,audiodev=snd0)
+fi
 if [[ ${FAKE:-0} == 1 || ${1:-} == --fake ]]; then   # test run: stand-in guest, no OpenCore
   F=/var/lib/donkeybox/fake
   args=("${args[@]/ide-hd,bus=sata.4,drive=MacHDD/virtio-blk-pci,drive=MacHDD}")   # the stand-in's kernel has no SATA driver built in
@@ -72,4 +98,26 @@ if [[ ${1:-} != --install && ${FAKE:-0} != 1 && ${1:-} != --fake && -f $STATE/ex
   args+=(-drive "id=Extras,if=none,file=$STATE/extras.iso,media=cdrom,readonly=on" -device ide-cd,bus=sata.5,drive=Extras)
 fi
 [[ -n $FULL ]] && args+=(-qmp "tcp:127.0.0.1:4445,server=on,wait=off")   # launcher: the power button (donkeybox-launch)
-exec qemu-system-x86_64 "${args[@]}"
+# Stand-in guests only: no KVM (the cloud Secure Boot practice rig, tests/secureboot-vm) -> QEMU's own emulation.
+# Slow but fine for the tiny stand-in; the real guests never get here (they need KVM).
+if [[ ${FAKE:-0} == 1 || ${1:-} == --fake ]] && [[ ! -w /dev/kvm ]]; then
+  for i in "${!args[@]}"; do
+    case ${args[$i]} in *accel=kvm*) args[i]=${args[$i]/accel=kvm/accel=tcg} ;; esac
+    [[ $i -gt 0 && ${args[$((i - 1))]} == -cpu ]] && args[i]=max
+  done
+fi
+HQMP=$STATE/qmp-handover.sock; rm -f "$HQMP"; args+=(-qmp "unix:$HQMP,server=on,wait=off")   # handover.py's own
+if [[ ${1:-} == --install ]]; then exec qemu-system-x86_64 "${args[@]}"; fi
+qemu-system-x86_64 "${args[@]}" & QPID=$!
+# Hand-over helper: USB hot-plug, touchpad, lid (macOS has no guest agent: the lid pauses the VM, then the laptop
+# sleeps; opening it carries on), low battery (clean shutdown).
+if [[ -n $FULL ]]; then usb=all; hs=yes; else usb=drives; hs=no; fi
+[[ ${LID_HOST_SUSPEND:-auto} =~ ^(yes|no)$ ]] && hs=$LID_HOST_SUSPEND
+[[ ${USB_HOTPLUG:-yes} == no ]] && usb=none
+python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest macos --usb "$usb" --touchpad "$TOUCHPAD" \
+  --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" --internal "${SKIP_USB:-}" \
+  2>>"$STATE/handover.log" & HPID=$!
+trap 'kill "$QPID" "$HPID" 2>/dev/null || true' EXIT INT TERM
+rc=0; wait "$QPID" || rc=$?
+sleep 1; kill "$HPID" 2>/dev/null || true
+exit "$rc"

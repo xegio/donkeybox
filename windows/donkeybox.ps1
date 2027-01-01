@@ -385,8 +385,20 @@ $Keep = Join-Path $KeepRoot (Get-Date -Format 'yyyyMMdd-HHmmss')
 # A conf written by test-vm.ps1 (TEST_MODE, a test password, small VMs) and its SSH key are for practice runs only: not
 # carried into a rebuilt stick (review H3). test-vm.ps1 writes them again for the next practice run.
 function Test-DbxTestConf([string]$Path) {
-    $t = [IO.File]::ReadAllText($Path)
-    return ($t -match 'Written by test-vm\.ps1') -or ($t -match '(?m)^TEST_MODE=yes')
+    $t = [IO.File]::ReadAllText((Convert-Path -LiteralPath $Path))   # Convert-Path: a full file path for .NET (also on Linux pwsh in tests)
+    # Any TEST_ setting counts (TEST_MODE, TEST_GUESTS=fake for the stand-in guests, TEST_PASSWORD...), not just TEST_MODE=yes.
+    return ($t -match 'Written by test-vm\.ps1') -or ($t -match '(?m)^[ \t]*(export[ \t]+)?TEST_[A-Z_]*=')
+}
+# A real stick never carries practice settings: checked on the finished stick, just before "Stick ready" (Beast, Dec 31:
+# no stand-in guests on the real install). A stray SSH test key is removed; a conf with TEST_ lines stops the build.
+# test-vm.ps1 writes its practice settings onto the stick AFTER this build, so it is never in the way of a practice run.
+function Assert-DbxRealStick([string]$Root) {
+    if (Test-Path "${Root}donkeybox-test.pub") { Remove-Item "${Root}donkeybox-test.pub" -Force; Say 'Removed donkeybox-test.pub from the stick (practice runs only)' Yellow }
+    $bad = @()
+    foreach ($rel in 'donkeybox.conf', 'donkeybox\donkeybox.conf') {
+        if ((Test-Path "$Root$rel") -and (Test-DbxTestConf "$Root$rel")) { $bad += $rel }
+    }
+    if ($bad.Count) { throw "Practice-run settings (TEST_ lines: test mode, stand-in guests, test password) are on the stick in: $($bad -join ', '). A real stick must not have them. Remove those lines and build again." }
 }
 function Save-Keepers {
     if ((Test-Path $KeepRoot) -and -not (Test-Path $KeepRoot -PathType Container)) { Remove-Item $KeepRoot -Force }
@@ -615,6 +627,7 @@ if ($script:MenuBlock) {   # the menu's choices go last in the stick's conf, so 
     [IO.File]::WriteAllText($cf, (Join-DbxConf $had $script:MenuBlock), (New-Object Text.UTF8Encoding $false))
     Say 'Your setup menu choices are on the stick (donkeybox.conf)' Green
 }
+Assert-DbxRealStick $dst
 Restore-Msdm $P1 $(if ($LiveOnly) { $null } else { $P2 })
 # The dated keep folder stays (a copy of msdm.bin off the stick); only its settings files go.
 foreach ($f in 'donkeybox.conf', 'donkeybox-test.pub') { Remove-Item "$Keep\$f" -Force -ErrorAction SilentlyContinue }

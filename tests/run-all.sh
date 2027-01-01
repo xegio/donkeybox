@@ -17,10 +17,15 @@ step "battery charge limit" bash tests/test-battery.sh
 step "first-login setup and its undo" bash tests/test-late-install.sh
 step "Copy from old drive (launcher + real rsync)" bash tests/test-ssd-copy.sh
 step "Windows VM watchdog" bash tests/test-windows-watchdog.sh
+step "hardware hand-over: devices and QEMU lines (fake ThinkPad)" bash tests/test-hostdev.sh
+step "launcher: GPU to Windows or the virtual screen, never stuck" bash tests/test-launcher-gpu.sh
+step "hardware hand-over helper: USB hot-plug, touchpad, lid, sleep, battery (+ real QEMU if installed)" python3 -I tests/test_handover.py
 step "code review fixes (wrong disk, msdm.bin, test settings, flushed markers)" bash tests/test-review-fixes.sh
 step "code review fixes, medium and low (disk pin, stick default, soft AI step, ...)" bash tests/test-review-fixes-2.sh
 step "code review fixes, round three (half-made VM volume, pinned downloads, ISO with the password)" bash tests/test-review-fixes-3.sh
 step "donkeybox --check" bash tests/test-check.sh
+step "real stick: no practice settings, no stand-in guests" bash tests/test-real-stick-guard.sh
+step "Secure Boot: signing, key, TPM re-seal" bash tests/test-secureboot.sh
 step "--debug trace keeps secrets out" bash tests/test-debug-trace.sh
 step "bigsad switch" python3 -I tests/test_bigsad.py
 step "start-up splash" python3 -I tests/test_splash.py

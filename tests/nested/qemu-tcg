@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Rig only (outer VM has no KVM): the real QEMU with run-windows.sh's arguments, made to run under TCG with SeaBIOS
+# direct kernel boot (OVMF + swtpm two emulation levels deep would take an hour). Everything the hand-over adds
+# (vfio-pci, input-linux, usb-host, guest agent, S3/S4, -no-reboot, QMP sockets) goes through untouched.
+out=(); skip=0
+for a in "$@"; do
+  if (( skip )); then skip=0; continue; fi
+  case $a in
+    -drive) skip=0; out+=("$a") ;;
+    *if=pflash*) unset 'out[${#out[@]}-1]' ;;                        # drop the -drive before it too
+    -tpmdev|-chardev) out+=("$a") ;;
+    socket,id=chrtpm*) unset 'out[${#out[@]}-1]' ;;
+    emulator,id=tpm0*) unset 'out[${#out[@]}-1]' ;;
+    tpm-tis,*) unset 'out[${#out[@]}-1]' ;;
+    q35,accel=kvm*) out+=("q35,accel=tcg") ;;
+    host,*|host) out+=("max") ;;
+    gtk,*) out+=("none") ;;
+    *console=tty0*) out+=("${a/console=tty0/console=ttyS0}") ;;
+    *) out+=("$a") ;;
+  esac
+done
+exec /usr/bin/qemu-system-x86_64 "${out[@]}" -chardev "file,id=dbxrigserial,path=${RIG_OUT:-/mnt/out}/inner.log,append=on" -serial chardev:dbxrigserial

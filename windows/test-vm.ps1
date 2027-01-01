@@ -39,12 +39,18 @@
 #   -KeepConf            a real stick as built: leave its donkeybox.conf and boot files alone (no practice settings,
 #                        no TEST_ lines, no SSH key); implies -AskMe. You answer DonkeyBox's questions in the VM window.
 #   -Kick                type the start command into the running VM (if DonkeyBox didn't start by itself)
+#   -SecureBootTest      the Secure Boot practice run (docs/secure-boot.md): the conf gets SB_MOK=yes, so the blue key
+#                        screen (MokManager) comes up at the restart after the install; a blank 1 GB "old drive" disk is
+#                        attached too (SATA port 3) for the "Copy from old drive" rehearsal
+#   -SecureBoot on|off   flip Secure Boot in the VM's firmware (VM powered off first), like F1 > Security on the laptop:
+#                        Microsoft's keys and Oracle's platform key are enrolled the first time; MOK list and boot entries stay
 param([switch]$Remove, [string]$Snap, [string]$Restore, [switch]$Snaps, [switch]$Record,
       [string]$TargetImage = '', [int]$StickDisk = -1, [switch]$Offline, [ValidateSet('real','fake')][string]$Guests = 'real',
       [switch]$NoMacOS, [string]$SerialLog = '', [switch]$Kick, [switch]$AskMe, [switch]$KeepConf,
       [switch]$NoNested,   # -NoNested: no Windows/macOS VMs possible inside; DonkeyBox stops at the Windows step (no host reset risk)
       [string]$Name = 'donkeybox-test',   # -Name: a second practice VM next to a kept one (own folder and disk)
-      [ValidateRange(8,64)][int]$MemoryGB = 32)   # -MemoryGB 16: leave the host room when other heavy work runs
+      [ValidateRange(8,64)][int]$MemoryGB = 32,   # -MemoryGB 16: leave the host room when other heavy work runs
+      [switch]$SecureBootTest, [ValidateSet('','on','off')][string]$SecureBoot = '')   # Secure Boot practice run (see above)
 trap { Write-Host ("test-vm stopped at script line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, "$($_.InvocationInfo.Line)".Trim()) -ForegroundColor Red; Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red; break }
 $ErrorActionPreference = 'Stop'
 if ($KeepConf) { $AskMe = $true }   # the stick's own settings: normal mode, someone answers the questions
@@ -134,6 +140,19 @@ if ($Kick) {   # Ubuntu live desktop: Ctrl+Alt+T opens a terminal, then the star
     VBM controlvm $Name keyboardputscancode 1c 9c | Out-Null
     Say 'Typed the DonkeyBox start command into the VM.' Green; return
 }
+if ($SecureBoot) {   # like the BIOS switch: keys enrolled once (MS KEK/db + Oracle PK), then Secure Boot on or off
+    $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name acpipowerbutton 2>$null | Out-Null
+    for ($i = 0; $i -lt 60 -and ((& $VBox showvminfo $Name --machinereadable) -match '^VMState="running"'); $i++) { Start-Sleep 2 }
+    & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'
+    $keys = Join-Path $Dir "$Name\secureboot-keys-enrolled"
+    if ($SecureBoot -eq 'on' -and -not (Test-Path $keys)) {
+        VBM modifynvram $Name enrollmssignatures | Out-Null; VBM modifynvram $Name enrollorclpk | Out-Null
+        New-Item -ItemType File -Force $keys | Out-Null; Say 'Microsoft keys and the platform key enrolled in the VM firmware.' Green
+    }
+    if ($SecureBoot -eq 'on' -or (Test-Path $keys)) { VBM modifynvram $Name secureboot $(if ($SecureBoot -eq 'on') { '--enable' } else { '--disable' }) | Out-Null }
+    VBM startvm $Name | Out-Null
+    Say "Secure Boot $($SecureBoot.ToUpper()) in the VM firmware; VM started." Green; return
+}
 if ($Snaps) { VBM snapshot $Name list; return }
 if ($Snap) { VBM snapshot $Name take $Snap --live | Out-Null; Say "Snapshot '$Snap' taken." Green; return }
 if ($Restore) {
@@ -144,10 +163,14 @@ if ($Restore) {
 
 if ($Remove) {
     $ErrorActionPreference = 'Continue'   # PS 5.1: redirected native stderr would otherwise stop the script
+    # A VM that ran from a practice disk image (-TargetImage) never touched the USB stick: leave the stick's .vmdk (another
+    # test VM may use it), its hold and the USB disks alone (Gamma, Dec 31).
+    $fromImage = Test-Path (Join-Path $Dir "$Name\from-image.txt")
     & $VBox controlvm $Name poweroff 2>$null | Out-Null
     Start-Sleep 2; Detach-Cache; $ErrorActionPreference = 'Continue'
     & $VBox unregistervm $Name --delete 2>$null | Out-Null
     Drop-Medium (Join-Path $Dir "$Name\donkeybox-ssd.vdi")
+    if ($fromImage) { Remove-Item (Join-Path $Dir $Name) -Recurse -Force -ErrorAction SilentlyContinue; Say 'Test VM removed (it ran from a disk image; the USB stick was never involved).' Green; return }
     Get-ChildItem $Dir -Filter *.vmdk -ErrorAction SilentlyContinue | Remove-Item -Force
     Stop-StickHold   # gives the stick's volumes back to Windows
     Get-Disk | Where-Object { $_.BusType -eq 'USB' -and $_.IsOffline } | Set-Disk -IsOffline $false
@@ -164,7 +187,7 @@ $oldSsd = Join-Path (Join-Path $Dir $Name) 'donkeybox-ssd.vdi'
 if (Test-Path $oldSsd) { $free += (Get-Item $oldSsd).Length }
 # Only the VM's own disk counts (the stick image already exists), but its peak, not its final size: without macOS it
 # peaks near 92 GB (run 26; the cleanup step trims it to 70). 150 GB keeps more than 50 GB free throughout.
-$need = if ($NoMacOS) { 150GB } else { 250GB }
+$need = if ($Guests -eq 'fake') { 60GB } elseif ($NoMacOS) { 150GB } else { 250GB }   # stand-in guests write almost nothing (Gamma, Dec 31)
 if ($free -lt $need) { throw ("Only {0:N0} GB free on {1}: this practice run needs about {2:N0} GB. Free some space first, or leave macOS out (-NoMacOS)." -f ($free/1GB), $Dir.Substring(0,2), ($need/1GB)) }
 
 # ---- 1. VirtualBox needs the CPU's virtualization to itself for nested VMs ----
@@ -280,6 +303,7 @@ TEST_USER=beast
 '@
 $conf = ($conf -replace "`r", '') + "`nTEST_GUESTS=$Guests   # real = the actual installers; fake = tiny stand-ins (minutes)`nMACOS_VERSION=tahoe`n"
 if ($NoMacOS) { $conf += "ENABLE_MACOS=no`n" }
+if ($SecureBootTest) { $conf += "SB_MOK=yes   # Secure Boot practice run: the blue key screen comes up after the install`n" }
 $conf += "TEST_PASSWORD=$testPw`n"
 if ($AskMe) { $conf = (($conf -split "`n") -notmatch '^TEST_|^# Hands-off' -replace 'practice run', 'practice run in normal mode') -join "`n" }
 if ($KeepConf) { Say "Kept the stick's own donkeybox.conf and boot files (-KeepConf): no practice settings." Green }
@@ -331,9 +355,8 @@ if ($TargetImage) {
 # The old VM goes first: it still holds the old stick.vmdk, which Drop-Medium could not unregister while attached.
 if (& $VBox list vms | Select-String "`"$Name`"") { $ErrorActionPreference = 'Continue'; & $VBox controlvm $Name poweroff 2>$null | Out-Null; Start-Sleep 2; $ErrorActionPreference = 'Stop'; Detach-Cache; VBM unregistervm $Name --delete | Out-Null }
 $rawVmdk = Join-Path $Dir 'stick.vmdk'
-Drop-Medium $rawVmdk
-if ($TargetImage) { $rawVmdk = $TargetImage }
-else { VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null }
+if ($TargetImage) { $rawVmdk = $TargetImage }   # the shared stick.vmdk stays: another test VM may run from the stick
+else { Drop-Medium $rawVmdk; VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk --property "RawDrive=\\.\PhysicalDrive$num" | Out-Null }
 
 # ---- 4. The fake laptop ----
 # Sound is AC97, not HDA: with the HDA sound chip and the guest desktop running, most
@@ -343,6 +366,7 @@ else { VBM createmedium disk --filename $rawVmdk --format VMDK --variant RawDisk
 $vmDir = Join-Path $Dir $Name   # a folder left by a VM that's no longer registered blocks createvm
 if (Test-Path $vmDir) { $old = "$vmDir.old-$(Get-Date -Format yyyyMMdd-HHmmss)"; Rename-Item $vmDir $old; Say "Moved the old VM folder to $old" Yellow }
 VBM createvm --name $Name --ostype Ubuntu_64 --basefolder $Dir --register | Out-Null
+if ($TargetImage) { Set-Content (Join-Path $vmDir 'from-image.txt') $TargetImage }   # -Remove: leave the USB stick's things alone
 VBM modifyvm $Name --firmware efi --memory ($MemoryGB * 1024) --cpus 8 --nested-hw-virt $(if ($NoNested) { 'off' } else { 'on' }) --ioapic on `
     --graphicscontroller vboxvga --vram 128 --nic1 nat --audio-enabled on --audio-out on --audio-controller ac97 --audio-codec ad1980 --audio-driver dsound `
     --usb-xhci on --mouse usbtablet --tpm-type 2.0 --clipboard-mode bidirectional `
@@ -382,12 +406,17 @@ $ssd = Join-Path $Dir "$Name\donkeybox-ssd.vdi"
 Drop-Medium $ssd
 VBM createmedium disk --filename $ssd --size 4194304 --format VDI --variant Standard | Out-Null   # 4 TB, sparse
 # The stick sits on SATA: VirtualBox's EFI boots from that reliably (the live session sees it as /dev/sda).
-VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 3 --hostiocache on
+VBM storagectl $Name --name SATA --add sata --controller IntelAhci --portcount 4 --hostiocache on
 # The SSD too (port 2), not VirtualBox's NVMe: with NVMe the practice VM corrupted 4 bytes of big files in memory now and then.
 VBM storageattach $Name --storagectl SATA --port 2 --device 0 --type hdd --medium $ssd --nonrotational on --discard on   # TRIM inside the VM shrinks the disk file
 VBM storageattach $Name --storagectl SATA --port 0 --device 0 --type hdd --medium $rawVmdk
 if (-not (Test-Path $Cache)) { VBM createmedium disk --filename $Cache --size 65536 --format VDI --variant Standard | Out-Null }   # exactly 64 GiB: DonkeyBox formats it as DBXCACHE
 VBM storageattach $Name --storagectl SATA --port 1 --device 0 --type hdd --medium $Cache --nonrotational on
+if ($SecureBootTest) {   # a blank "old drive" for the Copy-from-old-drive rehearsal (guest-stage.sh olddrive formats it NTFS)
+    $old = Join-Path $Dir "$Name\old-drive.vdi"; Drop-Medium $old
+    VBM createmedium disk --filename $old --size 1024 --format VDI | Out-Null
+    VBM storageattach $Name --storagectl SATA --port 3 --device 0 --type hdd --medium $old
+}
 
 # Firmware: your MSDM table + this PC's Lenovo identity.
 if ($msdmFile) { VBM setextradata $Name 'VBoxInternal/Devices/acpi/0/Config/CustomTable0' $msdmFile }

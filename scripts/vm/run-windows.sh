@@ -1,15 +1,25 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2054  # commas are QEMU option syntax
 # Run the Windows 11 VM. UNTESTED on the real ThinkPad.
-# Usage: run-windows.sh [--install WIN.iso VIRTIO.iso | --fake]
-# Config: /var/lib/donkeybox/win/vm.conf (written by donkeybox.sh). Same definition is meant
-# to be used later by the no-login launcher.
+# Usage: run-windows.sh [--fullscreen [--gpu PCI,PCI...]] [--install WIN.iso VIRTIO.iso | --fake]
+# Config: /var/lib/donkeybox/win/vm.conf (written by donkeybox.sh). The Ubuntu desktop and the no-login launcher
+# run this same definition.
+# Hardware hand-over (hostdev.sh, handover.py):
+#   launcher (--fullscreen): the built-in keyboard, TrackPoint and touchpad, the lid, the fingerprint reader, cameras
+#     and Bluetooth, and every USB device plugged in outside. With --gpu (the launcher bound the Radeon to vfio-pci
+#     first): the GPU and its audio functions too, so Windows drives the laptop's own screen and speakers.
+#   Ubuntu desktop: USB drives plugged in while Windows runs. The GPU stays with Ubuntu.
 set -euo pipefail
+ARGS0=("$@")
 # --fullscreen (boot menu): the VM fills the screen like a native OS.
 FULL=""; [[ ${1:-} == --fullscreen ]] && { FULL=",full-screen=on"; shift; }
+GPU=""; [[ ${1:-} == --gpu ]] && { GPU=$2; shift 2; }
 STATE=${DONKEYBOX_WIN_STATE:-/var/lib/donkeybox/win}   # overridable for tests (tests/test-windows-watchdog.sh)
+HERE=$(dirname "$(readlink -f "$0")")
 # shellcheck source=/dev/null
 source "$STATE/vm.conf"
+# shellcheck source=hostdev.sh
+source "$HERE/hostdev.sh"
 exec 9>"$STATE/.lock"; flock -n 9 || { echo "Windows VM is already running." >&2; exit 1; }
 
 mkdir -p "$STATE/tpm"; rm -f "$STATE/swtpm.sock"   # a stale socket from an earlier try blocks swtpm
@@ -39,16 +49,59 @@ args=(
   -chardev "socket,id=chrtpm,path=$STATE/swtpm.sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0
   -drive "file=$DISK,if=none,id=d0,format=raw,cache=none,aio=native,discard=unmap"
   -device virtio-blk-pci,drive=d0,bootindex=0
-  -device virtio-vga -display "gtk,zoom-to-fit=on$FULL"
-  -device qemu-xhci -device usb-tablet
+  -device qemu-xhci,id=dbxxhci -device usb-tablet
+  -device usb-mouse,id=dbxmouse   # the touchpad's movements land here (handover.py)
+  # Sleep and hibernation inside Windows (S3, S4), and its guest agent: the launcher asks Windows to sleep when the
+  # lid closes and to hibernate when the battery is nearly empty.
+  -global ICH9-LPC.disable_s3=0 -global ICH9-LPC.disable_s4=0
+  -device virtio-serial-pci -chardev "socket,id=qga0,path=$STATE/qga.sock,server=on,wait=off"
+  -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0
   -smbios "type=0,vendor=$BIOS_VENDOR,version=$BIOS_VERSION,date=$BIOS_DATE"
   -smbios "type=1,manufacturer=$SYS_VENDOR,product=$SYS_PRODUCT,version=$SYS_VERSION,serial=$SYS_SERIAL,uuid=$SYS_UUID,sku=$SYS_SKU,family=$SYS_FAMILY"
 )
+# Screen: the Radeon itself (launcher, --gpu), else QEMU's virtual one in a window.
+if [[ -n $GPU ]]; then
+  IFS=, read -r -a gpu_fns <<<"$GPU"
+  vbios=$(hd_vbios "${DBX_RUN:-/run/donkeybox}/vbios.rom") || vbios=""   # from the firmware, fresh each boot
+  args+=(-vga none -display none -no-reboot   # -no-reboot: a Windows restart comes back here (GPU reset, below)
+         -device pcie-root-port,id=dbxgpurp,chassis=8,slot=8)
+  for i in "${!gpu_fns[@]}"; do
+    f=${gpu_fns[$i]} rom="" mf=""
+    if (( i == 0 )); then mf=",multifunction=on"; [[ -n $vbios ]] && rom=",romfile=$vbios"
+    elif (( i == 1 )) && [[ -f $STATE/gpu/gop.rom ]]; then rom=",romfile=$STATE/gpu/gop.rom"   # AMD GOP: the boot screen
+    fi
+    args+=(-device "vfio-pci,host=$f,bus=dbxgpurp,addr=0x0.$i$mf$rom")
+  done
+else
+  args+=(-device virtio-vga -display "gtk,zoom-to-fit=on$FULL")
+fi
+# The laptop's own keyboard, TrackPoint and touchpad, straight to Windows (launcher only: on the desktop Ubuntu keeps
+# them). Keyboard and TrackPoint: QEMU reads them itself (input-linux, grab: the host sees nothing). Touchpad:
+# handover.py. Scroll Lock (Fn+K) hands the keyboard back to the host and again, a no-op here.
+TOUCHPAD="" LID=""
+if [[ -n $FULL ]]; then
+  while IFS=$'\t' read -r kind dev; do
+    case $kind in
+      keyboard) args+=(-object "input-linux,id=dbxkbd,evdev=$dev,grab_all=on,repeat=on,grab-toggle=scrolllock") ;;
+      trackpoint) args+=(-object "input-linux,id=dbxtp,evdev=$dev") ;;
+      touchpad) TOUCHPAD=$dev ;; lid) LID=$dev ;;
+    esac
+  done < <(hd_evdev)
+  # The laptop's own USB devices: fingerprint reader (Windows Hello), cameras (incl. the IR face camera), Bluetooth.
+  INTERNAL=${USB_INTERNAL:-$(hd_usb_internal windows | cut -f1 | sort -u | tr '\n' ',')}
+  IFS=, read -r -a ids <<<"$INTERNAL"
+  # Hot-plug leaves every built-in one alone (given here, or kept by the host), whatever the port flags say.
+  SKIP_USB=${USB_INTERNAL:-$(hd_usb_internal all | cut -f1 | sort -u | tr '\n' ',')}
+  for id in "${ids[@]}"; do [[ $id == *:* ]] && args+=(-device "usb-host,bus=dbxxhci.0,vendorid=0x${id%%:*},productid=0x${id##*:}"); done
+fi
 # OEM key: pass the laptop's own MSDM table. Windows reads the key from it.
 [[ -f $STATE/msdm.bin ]] && args+=(-acpitable "file=$STATE/msdm.bin")
 # Sound: QEMU runs as root, so point it at the desktop user's PipeWire (Pulse) socket; Windows has a built-in HDA driver.
+# Launcher: no PipeWire there, so straight to the sound card (ALSA). With --gpu, Windows has the sound chip itself.
 PULSE=$(ls /run/user/*/pulse/native 2>/dev/null | head -1 || true)
-[[ -n $PULSE ]] && args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device ich9-intel-hda -device hda-output,audiodev=snd0)
+if [[ -n $PULSE ]]; then args+=(-audiodev "pa,id=snd0,server=unix:$PULSE" -device ich9-intel-hda -device hda-output,audiodev=snd0)
+elif [[ -n $FULL && -z $GPU && -e /dev/snd/controlC0 ]]; then args+=(-audiodev alsa,id=snd0 -device ich9-intel-hda -device hda-output,audiodev=snd0)
+fi
 
 # Disk boots first: empty on the first boot so the installer CD runs; once Windows is on the
 # disk it wins, so the no-prompt installer can never start a second wipe-and-install loop.
@@ -81,9 +134,29 @@ else
   say "Windows VM: NO KVM (/dev/kvm missing): no hardware speed-up, Windows will not install in reasonable time."
 fi
 QMP=$STATE/qmp.sock; rm -f "$QMP"; args+=(-qmp "unix:$QMP,server=on,wait=off")
+HQMP=$STATE/qmp-handover.sock; rm -f "$HQMP" "$STATE/qga.sock"; args+=(-qmp "unix:$HQMP,server=on,wait=off")   # handover.py's own
 [[ -n $FULL ]] && args+=(-qmp "tcp:127.0.0.1:4444,server=on,wait=off")   # launcher: the power button (donkeybox-launch)
+# Stand-in guests only: no KVM (the cloud Secure Boot practice rig, tests/secureboot-vm) -> QEMU's own emulation.
+# Slow but fine for the tiny stand-in; the real guests never get here (they need KVM).
+if [[ ${1:-} == --fake ]] && [[ ! -w /dev/kvm ]]; then
+  for i in "${!args[@]}"; do
+    case ${args[$i]} in *accel=kvm*) args[i]=${args[$i]/accel=kvm/accel=tcg} ;; esac
+    [[ $i -gt 0 && ${args[$((i - 1))]} == -cpu ]] && args[i]=max
+  done
+fi
 qemu-system-x86_64 "${args[@]}" & QPID=$!
-trap 'kill "$QPID" 2>/dev/null || true' EXIT INT TERM
+# The hand-over helper (USB hot-plug, touchpad, lid/sleep, low battery). Not during the install. Laptop sleep with the
+# GPU handed over is off until the real-laptop test proves it (LID_HOST_SUSPEND=yes in vm.conf turns it on).
+HPID=""; rm -f "$STATE/no-screen"
+if [[ ${1:-} != --install ]]; then
+  if [[ -n $FULL ]]; then usb=all; hs=yes; [[ -n $GPU ]] && hs=no; else usb=drives; hs=no; fi
+  [[ ${LID_HOST_SUSPEND:-auto} =~ ^(yes|no)$ ]] && hs=$LID_HOST_SUSPEND
+  [[ ${USB_HOTPLUG:-yes} == no ]] && usb=none
+  python3 -I "$HERE/handover.py" --qmp "$HQMP" --state "$STATE" --guest windows --qga "$STATE/qga.sock" --usb "$usb" \
+    --touchpad "$TOUCHPAD" --lid "$LID" --host-suspend "$hs" --battery-hibernate "${BATTERY_HIBERNATE:-5}" \
+    --internal "${SKIP_USB:-}" --screen-check "$([[ -n $GPU ]] && echo yes || echo no)" 2>>"$STATE/handover.log" & HPID=$!
+fi
+trap 'kill "$QPID" ${HPID:+"$HPID"} 2>/dev/null || true' EXIT INT TERM
 seen=0; tick=0
 # Every minute: what the VM has read and written (DVD and disk), so a slow boot shows as progress, not a freeze.
 blockstats() {
@@ -117,7 +190,7 @@ while kill -0 "$QPID" 2>/dev/null; do
     if [[ $rd == "${last_rd:-x}" && $wr == 0 ]]; then still=$((${still:-0} + 1)); else still=0; fi; last_rd=$rd
     if [[ ${1:-} == --install ]] && (( still >= 15 && TRY < 2 )); then
       say "Windows VM: the install boot froze (DVD stuck at $rd MB read, nothing written to the disk for 15 minutes). Restarting it without the Hyper-V enlightenments."
-      kill "$QPID"; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
+      kill "$QPID" ${HPID:+"$HPID"} 2>/dev/null; wait "$QPID" 2>/dev/null || true; trap - EXIT INT TERM
       # swtpm ends when QEMU lets go of it: give it up to 10 s, or the new swtpm can't take the TPM state folder.
       for _ in $(seq 50); do pgrep -f "tpmstate dir=$STATE/tpm" >/dev/null || break; sleep 0.2; done
       DONKEYBOX_WIN_TRY=2 exec "$0" "$@"
@@ -134,4 +207,25 @@ while kill -0 "$QPID" 2>/dev/null; do
     kill "$QPID"; wait "$QPID" 2>/dev/null || true; exit 3
   fi
 done
-wait "$QPID"
+rc=0; wait "$QPID" || rc=$?
+[[ -n $HPID ]] && { sleep 1; kill "$HPID" 2>/dev/null || true; }
+# Black screen with the Radeon handed over (handover.py's check, or the power button pressed 3 times: the launcher):
+# exit 75, and the launcher gives the GPU back and starts Windows on the virtual screen.
+if [[ -n $GPU && -f $STATE/no-screen ]]; then
+  say "Windows had no screen with the Radeon ($(head -1 "$STATE/no-screen")): back to the launcher for the virtual screen"
+  exit 75
+fi
+# GPU reset workaround: with the Radeon handed over, a restart inside Windows ends QEMU (-no-reboot) instead of
+# resetting the GPU in place, which AMD iGPUs don't survive. Take the GPU off the PCI bus and back (hostdev.sh
+# gpu-reset), then start Windows again with a fresh QEMU: the vBIOS runs again like at power-on. At most 5 in a row.
+if [[ -n $GPU && $(cat "$STATE/last-shutdown" 2>/dev/null) == guest-reset ]]; then
+  n=$(( ${DONKEYBOX_GPU_RESTARTS:-0} + 1 ))
+  if (( n <= 5 )); then
+    say "Windows restarted: resetting the GPU and starting Windows again (restart $n)"
+    trap - EXIT INT TERM
+    for _ in $(seq 50); do pgrep -f "tpmstate dir=$STATE/tpm" >/dev/null || break; sleep 0.2; done
+    hd_gpu_reset "${gpu_fns[@]}" >&2 || { say "GPU reset failed: Windows can't get the screen back. Powering off."; exit 4; }
+    DONKEYBOX_GPU_RESTARTS=$n exec "$0" "${ARGS0[@]}"
+  fi
+fi
+exit "$rc"
