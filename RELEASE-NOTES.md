@@ -4,6 +4,12 @@ Versioning: `MAJOR.MINOR.PATCH-alpha` while nothing is tested on the real laptop
 Earlier work (the hand-built recovery stick and unattended ISO, Dec 6–8 2026) came before this repo and isn't tracked here.
 
 ## 0.5.0-alpha (in progress) – Icon-only boot picker
+- **Secure Boot: the real first-start cause, and tools on the stick** (Jan 1, from Gamma's runs): on the first start
+  with Secure Boot on, Ubuntu's secureboot-db.service applies a dbx update (76 -> 17,864 bytes) after PCR 7 measured
+  the old dbx, so a seal made then never matched again. Now a small early service notes the PCR 7 variables before that
+  update; the re-seal service runs after it and, when they changed during this start, seals nothing and restarts once
+  (through the picker) to seal there. The signing tools (sbsigntool, mokutil, binutils) are on the offline stick;
+  if they still won't install, Secure Boot just stays off and the install goes on. `tests/test-secureboot.sh`.
 - **Brightness and volume keys, the touch screen** (Jan 1, gap analysis item 8): brightness keys change the panel
   (Windows with the Radeon: through WMI; otherwise the launcher's own backlight); volume keys from the extra-buttons
   device reach the guest; the touch screen is the guest's tablet pointer (one finger). `tests/test_handover.py`

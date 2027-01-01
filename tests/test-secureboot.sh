@@ -50,7 +50,9 @@ check "sign: rEFInd as shim's grubx64.efi, signed with our key" 'verified "$T/es
 check "sign: rEFInd's own file signed too" 'verified "$T/esp/EFI/refind/refind_x64.efi"'
 check "sign: its drivers signed" 'verified "$T/esp/EFI/refind/drivers_x64/ext4_x64.efi"'
 # Shim refuses a program without an SBAT section when Secure Boot is on (the cloud rig's "Security Violation").
-sbat_ok() { objdump -h "$1" | awk '$2 == ".sbat" {f = 1} END {exit !f}' && objcopy -O binary --only-section=.sbat "$1" /dev/stdout | grep -q '^refind.donkeybox,1,'; }
+# (A stand-in that already has one, like GRUB where rEFInd isn't installed, keeps its own: add_sbat leaves it as is.)
+SRC_SBAT=no; objdump -h "$EFI" 2>/dev/null | awk '$2 == ".sbat" {f = 1} END {exit !f}' && SRC_SBAT=yes
+sbat_ok() { objdump -h "$1" | awk '$2 == ".sbat" {f = 1} END {exit !f}' && { [[ $SRC_SBAT == yes ]] || objcopy -O binary --only-section=.sbat "$1" /dev/stdout | grep -q '^refind.donkeybox,1,'; }; }
 check "sign: rEFInd gets an SBAT section (shim 15.3+ needs it)" 'sbat_ok "$T/esp/EFI/refind/grubx64.efi" && sbat_ok "$T/esp/EFI/refind/refind_x64.efi"'
 check "sign: drivers get one too" 'sbat_ok "$T/esp/EFI/refind/drivers_x64/ext4_x64.efi"'
 check "SBAT section sits after the others, page aligned" '[[ $(objdump -h "$T/esp/EFI/refind/grubx64.efi" | awk '"'"'$2 == ".sbat" {print $4}'"'"' | sed "s/^0*//; s/.*\(...\)$/\1/") == 000 ]]'
@@ -141,7 +143,8 @@ check "install keeps the PIN next to the VM key files unless SB_RESEAL_PIN=ask" 
 
 # ---- re-seal only from a start that came through the picker (Gamma, Dec 31) ----
 via_run() { # via_run BOOTCURRENT [at_boot]: cmd_reseal with one volume to re-seal; prints what happened
-  ( for f in sb_on keep_pin cmd_reseal came_via_picker picker_entry restart_via_picker; do eval "$(sb_in $f)"; done
+  ( for f in sb_on keep_pin cmd_reseal came_via_picker picker_entry restart_via_picker pcr7_vars vars_changed restart_after_vars; do eval "$(sb_in $f)"; done
+    SNAP=$T/run/none
     say() { echo "$*"; }; news() { mkdir -p "$STATE"; echo "$*" >>"$STATE/news.txt"; echo "NOTE: $*"; }
     KEYS=$T/keys STATE=$T/state LOG=$T/sb.log SBVAR=$T/sbvar RF=$T/esp/EFI/refind quiet=yes RESEAL_PIN=keep DBX_PCR_DIR=$T/pcr
     at_boot=${2:-no}; n=0; export CUR=$1
@@ -169,6 +172,54 @@ check "back through the picker: sealed, the one-restart guard is cleared" '[[ $o
 out=$(via_run 0007 no)
 check "sudo donkeybox-secureboot reseal by hand never restarts the laptop" '[[ $out != *reboot* && $out != *sealed* ]]'
 rm -f "$T/state/picker-restart"
+
+# ---- Ubuntu updates dbx during a start (Gamma, Jan 1: the real first-start cause) ----
+mkdir -p "$T/efivars"
+ev() { printf '%s' "$2" >"$T/efivars/$1"; }
+ev SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c on; ev dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f "old dbx, 76 bytes"
+ev db-d719b2cb-3d3a-4596-a3bc-dad00e67656f db; ev MokListRT-605dab50-e046-4300-abb6-3dd810dd8b23 mok
+rb() { grep -qx reboot <<<"$out"; }   # the stand-in reboot's own line ("secureboot" has "reboot" in it)
+vars_run() { # vars_run [at_boot]: cmd_reseal at 0009 (through the picker), one volume whose seal matches now
+  ( for f in sb_on keep_pin cmd_reseal came_via_picker picker_entry restart_via_picker pcr7_vars cmd_snapshot vars_changed restart_after_vars; do eval "$(sb_in $f)"; done
+    say() { echo "$*"; }; news() { mkdir -p "$STATE"; echo "$*" >>"$STATE/news.txt"; echo "NOTE: $*"; }
+    KEYS=$T/keys STATE=$T/state LOG=$T/sb.log SBVAR=$T/sbvar RF=$T/esp/EFI/refind quiet=yes RESEAL_PIN=keep DBX_PCR_DIR=$T/pcr
+    EFIVARS=$T/efivars SNAP=$T/run/pcr7-vars at_boot=${1:-no}; export CUR=0009
+    vol_dev() { [[ $1 == win ]] && echo /dev/fake-win; }
+    tpm_token() { echo '{"tpm2-pin":true}'; }
+    seal_matches() { [[ -f $T/mismatch ]] && return 1; return 0; }
+    test_pin() { echo 1234; }
+    done_right() { return 0; }; mok_state() { echo enrolled; }
+    efibootmgr() { if [[ $1 == -v ]]; then printf 'BootCurrent: %s\nBoot0009* DonkeyBox\tHD(15)/File(\\EFI\\refind\\shimx64.efi)\n' "$CUR"; else echo "efibootmgr $*" >>"$T/actions"; fi; }
+    systemd-cryptenroll() { echo sealed >>"$T/actions"; }
+    fake_reboot() { echo reboot >>"$T/actions"; }; DBX_REBOOT=fake_reboot
+    [[ ${SNAPSHOT:-} == yes ]] && cmd_snapshot
+    cmd_reseal >>"$T/actions" 2>&1; true ) ; cat "$T/actions" 2>/dev/null; rm -f "$T/actions"
+}
+rm -f "$T/state/vars-restart" "$T/state/picker-restart"; : >"$T/mismatch"
+SNAPSHOT=yes vars_run yes >/dev/null   # start 1 as it began: the snapshot is taken before sbkeysync runs
+rm -f "$T/actions"; : >"$T/mismatch"
+out=$(SNAPSHOT=yes vars_run yes)
+check "snapshot taken early, nothing changed: the seal is made as before" '[[ $out == *sealed* ]] && ! rb'
+ev dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f "new dbx, 17,864 bytes"    # secureboot-db.service applied dbxupdate_x64.bin
+out=$(vars_run yes)
+check "dbx changed during this start: NOT sealed, one restart through the picker" \
+  '[[ $out != *sealed* && $out == *"efibootmgr -q -n 0009"* && $out == *"dbx"* && -f $T/state/vars-restart ]] && rb'
+rm -f "$T/mismatch" "$T/state/vars-restart"
+out=$(vars_run yes)
+check "  even when the seal still matches this start (it would fail at the next one)" 'rb && [[ -f $T/state/vars-restart ]]'
+out=$(SNAPSHOT=yes vars_run yes <<<"")
+: >"$T/mismatch"; out=$(SNAPSHOT=yes vars_run yes)
+check "the start after it (new dbx measured): sealed, the one-restart guard cleared" '[[ $out == *sealed* && ! -f $T/state/vars-restart ]] && ! rb'
+SNAPSHOT=yes vars_run yes >/dev/null; ev dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f "dbx again"; out=$(vars_run no)
+check "by hand (sudo donkeybox-secureboot reseal): says to restart, never restarts, never seals" '[[ $out != *sealed* && $out == *"Restart, then"* ]] && ! rb'
+: >"$T/state/vars-restart"; out=$(vars_run yes)
+check "changed again right after such a restart: no second restart (no loop), a note" '! rb && grep -q "changed again" "$T/state/news.txt"'
+rm -f "$T/state/vars-restart" "$T/mismatch"
+check "services: the snapshot runs before Ubuntu's dbx update; the re-seal after it" \
+  'grep -q "^Before=secureboot-db.service donkeybox-secureboot.service" scripts/systemd/donkeybox-pcr7-snapshot.service && grep -q "^After=.*secureboot-db.service donkeybox-pcr7-snapshot.service" scripts/systemd/donkeybox-secureboot.service && grep -q "donkeybox-pcr7-snapshot.service" scripts/donkeybox.sh'
+check "the offline stick carries the signing tools (binutils for objcopy)" 'grep -q "sbsigntool mokutil binutils\").split()" tools/payload.py'
+check "tools that won't install leave Secure Boot off, the install goes on" \
+  'sed -n "/^p_secureboot() {/,/^}/p" scripts/donkeybox.sh | grep -A2 "run_apt \"Secure Boot tools\"" | grep -q "return 0"'
 
 # ---- the pieces DonkeyBox wires up ----
 check "service: runs before the login screen (the PIN prompt shows on the start screen)" \

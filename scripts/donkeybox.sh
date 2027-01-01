@@ -2170,14 +2170,20 @@ CONF
 # Ubuntu's own signed shim, GRUB and kernel, so they need no key of ours. With Secure Boot off all of this boots as before.
 p_secureboot() {
   install -m 755 "$REPO/scripts/boot/donkeybox-secureboot" /usr/local/sbin/donkeybox-secureboot
-  install -m 644 "$REPO/scripts/systemd/donkeybox-secureboot.service" /etc/systemd/system/
+  install -m 644 "$REPO/scripts/systemd/donkeybox-secureboot.service" "$REPO/scripts/systemd/donkeybox-pcr7-snapshot.service" /etc/systemd/system/
   install -D -m 644 "$REPO/scripts/boot/donkeybox-secureboot-note.desktop" /etc/xdg/autostart/donkeybox-secureboot-note.desktop
-  systemctl daemon-reload; systemctl enable donkeybox-secureboot.service >>"$LOG_FILE" 2>&1 || warn "Couldn't enable the Secure Boot service."
+  systemctl daemon-reload; systemctl enable donkeybox-secureboot.service donkeybox-pcr7-snapshot.service >>"$LOG_FILE" 2>&1 || warn "Couldn't enable the Secure Boot service."
   if [[ ${BOOT_PICKER:-refind} != refind || ! -f /boot/efi/EFI/refind/refind.conf ]]; then
     ok "Secure Boot: nothing to sign (no rEFInd; Ubuntu's own signed boot files); the TPM re-seal service is on"; return 0
   fi
-  command -v sbsign >/dev/null && command -v mokutil >/dev/null && command -v objcopy >/dev/null ||
-    run_apt "Secure Boot tools" install -y sbsigntool mokutil binutils   # binutils: objcopy adds rEFInd's SBAT section (Gamma, Dec 31)
+  # binutils: objcopy adds rEFInd's SBAT section (Gamma, Dec 31). Tools that won't install only leave Secure Boot
+  # off (everything boots as before): never a reason to stop the install.
+  if ! { command -v sbsign >/dev/null && command -v mokutil >/dev/null && command -v objcopy >/dev/null; }; then
+    if ! run_apt "Secure Boot tools" install -y sbsigntool mokutil binutils; then
+      warn "Couldn't install the Secure Boot tools (sbsigntool, mokutil, binutils): keep Secure Boot off. Everything boots as before; sudo donkeybox-secureboot sign once they're in."
+      return 0
+    fi
+  fi
   if ! DBX_KEYS=$KEYS donkeybox-secureboot sign >>"$LOG_FILE" 2>&1; then
     warn "Couldn't sign rEFInd (see /var/log/donkeybox-secureboot.log): keep Secure Boot off. Everything boots as before."; return 0
   fi
